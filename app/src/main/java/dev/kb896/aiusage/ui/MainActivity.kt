@@ -1,0 +1,803 @@
+package dev.kb896.aiusage.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.ArtConfig
+import dev.kb896.aiusage.data.ArtImport
+import dev.kb896.aiusage.data.BackdropKind
+import dev.kb896.aiusage.data.ConfigStore
+import dev.kb896.aiusage.data.DashboardState
+import dev.kb896.aiusage.data.MaterialYouPalette
+import dev.kb896.aiusage.data.PanelConfig
+import dev.kb896.aiusage.data.PanelFont
+import dev.kb896.aiusage.data.PanelTheme
+import dev.kb896.aiusage.data.PortalApps
+import dev.kb896.aiusage.data.StatePayload
+import dev.kb896.aiusage.rear.Parallax
+import dev.kb896.aiusage.rear.RearActivity
+import dev.kb896.aiusage.rear.RearDialView
+import dev.kb896.aiusage.rear.ShizukuBridge
+import dev.kb896.aiusage.service.Graph
+import dev.kb896.aiusage.service.PortalAppsLoader
+import dev.kb896.aiusage.service.UsagePollService
+import dev.kb896.aiusage.service.WeatherPoll
+import dev.kb896.aiusage.ui.video.RearSize
+import dev.kb896.aiusage.ui.video.VideoEditor
+import dev.kb896.aiusage.ui.video.VideoFiles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * The control surface: everything else in the app runs headless (the service,
+ * the rear activity in its own process). This is the only screen a human ever
+ * looks at, and the only place that starts the poll loop — see onCreate().
+ *
+ * The front-screen UI is rendered in Compose with MiuiX ([MiuixSettingsApp])
+ * on a plain surface with no custom dynamic background; rear-screen content and
+ * [PanelPreviewView] remain unchanged.
+ */
+class MainActivity : ComponentActivity() {
+
+    private val graph by lazy { Graph.of(this) }
+
+    internal val graphPub get() = graph
+
+    // ── Reactive state observed by MiuiX Compose UI ──────────────────────────
+    internal val uiConfigState = mutableStateOf(PanelConfig())
+    internal val uiShizukuState = mutableStateOf(ShizukuBridge.Status(running = false, granted = false, rearDisplayId = -1))
+    internal val uiSetupSteps = mutableStateOf<List<Setup.Step>>(emptyList())
+    internal val uiShowLabel = mutableStateOf("Show on the back")
+    internal val uiHasNotificationAccess = mutableStateOf(false)
+    internal val uiGeocodingPlace = mutableStateOf(false)
+    internal val activeDialog = mutableStateOf<ActiveDialog?>(null)
+
+    private var previewView: PanelPreviewView? = null
+    private var currentTab = TAB_GENERAL
+    private var panelHidden = false
+    private var stopWatchingConfig: (() -> Unit)? = null
+    private var geocodeJob: Job? = null
+
+    private val portalPreviewApps = PortalPreviewApps<android.graphics.Bitmap>()
+    private var portalPreviewFor: List<String>? = null
+    private var portalPreviewJob: Job? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        uiConfigState.value = loadConfig()
+        uiHasNotificationAccess.value = Setup.notificationAccess(this)
+
+        setContent {
+            MiuixSettingsApp(activity = this)
+        }
+
+        // Starts the poll loop once across the app.
+        UsagePollService.start(this)
+
+        bindPreview()
+        refreshStatus()
+
+        if (noticeDue()) {
+            activeDialog.value = ActiveDialog.PrivacyNotice {
+                buildSetupRows(autoOpen = true)
+            }
+        } else {
+            buildSetupRows(autoOpen = true)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        stopWatchingConfig?.invoke()
+        stopWatchingConfig = null
+        // Backgrounding re-locks revealed account details.
+        Unlock.lockForBackground()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        uiHasNotificationAccess.value = Setup.notificationAccess(this)
+        syncFromConfig(force = true)
+        stopWatchingConfig = ConfigStore(this).listen {
+            runOnUiThread { syncFromConfig(force = false) }
+        }
+
+        loadPortalPreview(ConfigStore(this).load().portalApps, again = true)
+
+        if (graph.bridge.status().granted) graph.bridge.bind()
+        refreshStatus()
+        buildSetupRows(autoOpen = false)
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(previewRelay) }
+        super.onDestroy()
+    }
+
+    // ── Config read/write ────────────────────────────────────────────────────
+
+    private fun withResolvedTheme(config: PanelConfig): PanelConfig {
+        val resolved = dev.kb896.aiusage.rear.RearThemeLook.resolveMaterialYou(this, config.materialYouPreset)
+        if (config.theme.isMaterialYou &&
+            config.materialYouPreset == MaterialYouPalette.DYNAMIC &&
+            resolved != config.materialYouColors
+        ) {
+            return dev.kb896.aiusage.rear.RearThemeLook.applyThemePreset(
+                this, config, PanelTheme.MATERIAL_YOU, MaterialYouPalette.DYNAMIC,
+            )
+        }
+        return config.copy(materialYouColors = resolved)
+    }
+
+    fun loadConfig(): PanelConfig = withResolvedTheme(ConfigStore(this).load())
+
+    internal fun writeConfig(edit: (PanelConfig) -> PanelConfig) {
+        val store = ConfigStore(this)
+        val config = withResolvedTheme(edit(store.load()))
+        store.save(config)
+        uiConfigState.value = config
+        graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, config, WeatherPoll.latest))
+        refreshPreview()
+        sendBroadcast(
+            Intent(RearActivity.ACTION_MEDIA_COMMAND)
+                .setPackage(packageName)
+                .putExtra(RearActivity.EXTRA_MEDIA_COMMAND, RearActivity.MEDIA_SYNC),
+        )
+    }
+
+    private fun syncFromConfig(force: Boolean) {
+        val config = withResolvedTheme(ConfigStore(this).load())
+        if (force || uiConfigState.value != config) {
+            uiConfigState.value = config
+            refreshPreview()
+        }
+    }
+
+    // ── Preview wiring ───────────────────────────────────────────────────────
+
+    internal fun obtainPreviewView(context: Context): PanelPreviewView {
+        val v = previewView ?: PanelPreviewView(context).also { previewView = it }
+        refreshPreview()
+        applyTabToPreview(v, currentTab)
+        return v
+    }
+
+    private fun bindPreview() {
+        refreshPreview()
+        ContextCompat.registerReceiver(
+            this,
+            previewRelay,
+            IntentFilter().apply {
+                addAction(RearActivity.ACTION_NOTIFICATION)
+                addAction(RearActivity.ACTION_MEDIA)
+                addAction(RearActivity.ACTION_MIRROR)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        sendBroadcast(
+            Intent(RearActivity.ACTION_MEDIA_COMMAND)
+                .setPackage(packageName)
+                .putExtra(RearActivity.EXTRA_MEDIA_COMMAND, RearActivity.MEDIA_SYNC),
+        )
+        sendBroadcast(Intent(RearActivity.ACTION_MIRROR_SYNC).setPackage(packageName))
+    }
+
+    private fun refreshPreview() {
+        val preview = previewView ?: return
+        val config = loadConfig()
+        preview.config = config
+        preview.state = DashboardState.EMPTY
+        preview.weather = WeatherPoll.latest
+        loadPortalPreview(config.portalApps)
+    }
+
+    internal fun onTabChanged(tab: Int) {
+        currentTab = tab
+        previewView?.let { applyTabToPreview(it, tab) }
+    }
+
+    private fun applyTabToPreview(preview: PanelPreviewView, tab: Int) {
+        when (tab) {
+            TAB_INFO -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            TAB_MEDIA -> preview.show(RearDialView.PAGE_MEDIA, aod = false)
+            TAB_AOD -> preview.show(null, aod = true)
+            TAB_PORTAL -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            else -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+        }
+        preview.portal(tab == TAB_PORTAL)
+    }
+
+    internal fun setPreviewPeek(notice: Boolean, live: Boolean) {
+        val preview = previewView ?: return
+        preview.live(live)
+        preview.notice(notice)
+    }
+
+    private val previewRelay = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val preview = previewView ?: return
+            when (intent?.action) {
+                RearActivity.ACTION_NOTIFICATION -> preview.showNotification(
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_APP).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_PKG).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_TITLE).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_TEXT).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_MORE_TITLE).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_MORE_TEXT).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_KEY).orEmpty(),
+                )
+                RearActivity.ACTION_MIRROR -> preview.mirror(
+                    RearDialView.Mirror(
+                        page = intent.getIntExtra(RearActivity.EXTRA_MIRROR_PAGE, 1),
+                        aod = intent.getBooleanExtra(RearActivity.EXTRA_MIRROR_AOD, false),
+                        locked = intent.getBooleanExtra(RearActivity.EXTRA_MIRROR_LOCKED, false),
+                        ringsClosed = intent.getBooleanExtra(RearActivity.EXTRA_MIRROR_RINGS, false),
+                        tableGlow = intent.getBooleanExtra(RearActivity.EXTRA_MIRROR_TABLE, false),
+                        corner = intent.getFloatExtra(RearActivity.EXTRA_MIRROR_CORNER, 97f),
+                    ),
+                    dim = intent.getBooleanExtra(RearActivity.EXTRA_MIRROR_DIM, false),
+                )
+                RearActivity.ACTION_MEDIA -> preview.showMedia(
+                    intent.getBooleanExtra(RearActivity.EXTRA_MEDIA_ACTIVE, false),
+                    intent.getStringExtra(RearActivity.EXTRA_MEDIA_TITLE).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_MEDIA_ARTIST).orEmpty(),
+                    intent.getBooleanExtra(RearActivity.EXTRA_MEDIA_PLAYING, false),
+                    intent.getStringExtra(RearActivity.EXTRA_MEDIA_ART).orEmpty(),
+                    intent.getLongExtra(RearActivity.EXTRA_MEDIA_DURATION, 0L),
+                    intent.getLongExtra(RearActivity.EXTRA_MEDIA_POSITION, 0L),
+                    intent.getLongExtra(RearActivity.EXTRA_MEDIA_POSITION_AT, 0L),
+                    intent.getFloatExtra(RearActivity.EXTRA_MEDIA_SPEED, 1f),
+                    intent.getStringExtra(RearActivity.EXTRA_MEDIA_LYRICS).orEmpty(),
+                    intent.getStringExtra(RearActivity.EXTRA_MEDIA_LYRICS_FOR).orEmpty(),
+                )
+            }
+        }
+    }
+
+    private fun loadPortalPreview(pinned: List<String>, again: Boolean = false) {
+        if (!again && pinned == portalPreviewFor) return
+        portalPreviewFor = pinned
+        portalPreviewJob?.cancel()
+        val pm = packageManager
+        portalPreviewJob = lifecycleScope.launch {
+            val shown = withContext(Dispatchers.IO) { PortalAppsLoader.shown(pm, pinned) }
+            val missing = portalPreviewApps.missing(shown.map { it.first }).toSet()
+            val read = withContext(Dispatchers.IO) { PortalAppsLoader.read(pm, shown.filter { it.first in missing }) }
+            read.forEach { portalPreviewApps.put(it.pkg, it.label, it.icon) }
+            val (labels, icons) = portalPreviewApps.arranged(shown.map { it.first })
+            previewView?.portalApps(labels, icons)
+        }
+    }
+
+    // ── Control / Setup / Recovery / Privacy ─────────────────────────────────
+
+    private fun noticeDue(): Boolean = Privacy.noticeDue(this)
+
+    internal fun markPrivacyNoticeSeen() {
+        getSharedPreferences("privacy", MODE_PRIVATE).edit()
+            .putInt("notice_version_seen", Privacy.NOTICE_VERSION)
+            .apply()
+    }
+
+    private fun refreshStatus() {
+        uiShizukuState.value = graph.bridge.status()
+    }
+
+    private fun refreshControl(steps: List<Setup.Step>) {
+        val done = Setup.allDone(steps)
+        if (!done) {
+            uiShowLabel.value = "Setup"
+            return
+        }
+        val hidden = when (Setup.xiaomiRearAppInstalled(this)) {
+            true -> true
+            false -> false
+            null -> panelHidden
+        }
+        uiShowLabel.value = if (hidden) "Show on the back" else "Hide"
+    }
+
+    private fun buildSetupRows(autoOpen: Boolean = false) {
+        val status = graph.bridge.status()
+        val steps = Setup.steps(this, status.granted, status.running)
+        uiSetupSteps.value = steps
+        refreshControl(steps)
+        val done = Setup.allDone(steps)
+        if (autoOpen && !done && activeDialog.value == null) {
+            activeDialog.value = ActiveDialog.SetupChecklist
+        }
+    }
+
+    internal fun onShowHideClicked() {
+        val status = graph.bridge.status()
+        val steps = Setup.steps(this, status.granted, status.running)
+        uiSetupSteps.value = steps
+        if (!Setup.allDone(steps)) {
+            activeDialog.value = ActiveDialog.SetupChecklist
+            return
+        }
+        when (Setup.xiaomiRearAppInstalled(this)) {
+            true -> activeDialog.value = ActiveDialog.ConfirmRemoveXiaomiApp
+            false -> setXiaomiRearAppPub(installed = true)
+            null -> if (panelHidden) {
+                panelHidden = false
+                graph.bridge.show(StatePayload.encode(DashboardState.EMPTY, loadConfig(), WeatherPoll.latest))
+                refreshControl(steps)
+            } else {
+                panelHidden = true
+                graph.bridge.hide()
+                refreshControl(steps)
+            }
+        }
+    }
+
+    internal fun handleSetupStepClick(step: Setup.Step) {
+        fun go() {
+            val intent = step.open?.invoke()
+            if (intent == null) {
+                graph.bridge.requestPermission(this)
+                return
+            }
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+                toast("Could not open that settings page")
+            }
+        }
+
+        if (step.kind == Setup.Kind.XIAOMI_APP) {
+            if (step.satisfied == true) setXiaomiRearAppPub(installed = true)
+            else activeDialog.value = ActiveDialog.ConfirmRemoveXiaomiApp
+            return
+        }
+        if (step.kind == Setup.Kind.SHIZUKU && !graph.bridge.status().running) {
+            toast("Start Shizuku first — the row above")
+            return
+        }
+        val access = step.access
+        if (access == null) {
+            go()
+        } else {
+            activeDialog.value = ActiveDialog.PrivacyDisclosure(
+                access = access,
+                next = step.next,
+                onConfirm = { go() },
+            )
+        }
+    }
+
+    internal fun askNotificationAccessPub(feature: String, declined: () -> Unit) {
+        if (Setup.notificationAccess(this)) return
+        activeDialog.value = ActiveDialog.PrivacyDisclosure(
+            access = Privacy.Access.NOTIFICATIONS,
+            lead = "$feature needs Android's notification access.",
+            next = "Allow it for this app on the next screen.",
+            onCancel = declined,
+            onConfirm = { openNotificationAccess() },
+        )
+    }
+
+    internal fun discloseNotificationAccessPub() {
+        activeDialog.value = ActiveDialog.PrivacyDisclosure(
+            access = Privacy.Access.NOTIFICATIONS,
+            next = "Allow it for this app on the next screen.",
+            onConfirm = { openNotificationAccess() },
+        )
+    }
+
+    private fun openNotificationAccess() {
+        try {
+            startActivity(Setup.notificationAccessIntent())
+        } catch (_: Exception) {
+            toast("Could not open that settings page")
+        }
+    }
+
+    // ── Pickers / Editors / Weather / Portal ─────────────────────────────────
+
+    internal fun openColorPicker(initial: Int, onPick: (Int) -> Unit) {
+        activeDialog.value = ActiveDialog.ColorPicker(initial, onPick)
+    }
+
+    internal fun openChoicePicker(title: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+        activeDialog.value = ActiveDialog.ChoicePicker(title, options, selected, onSelect)
+    }
+
+    internal fun onPlaceTyped(typed: String) {
+        writeConfig { it.copy(weatherPlace = typed) }
+        geocodeJob?.cancel()
+        if (typed.isBlank()) {
+            uiGeocodingPlace.value = false
+            geocodeJob = lifecycleScope.launch {
+                writeConfig {
+                    it.copy(
+                        weatherPlaceLabel = "",
+                        weatherLat = null,
+                        weatherLon = null,
+                    )
+                }
+            }
+            return
+        }
+        uiGeocodingPlace.value = true
+        geocodeJob = lifecycleScope.launch {
+            delay(600)
+            val place = withContext(Dispatchers.IO) { graph.weatherApi.geocode(typed) }
+            uiGeocodingPlace.value = false
+            writeConfig {
+                it.copy(
+                    weatherPlaceLabel = place?.label.orEmpty(),
+                    weatherLat = place?.latitude,
+                    weatherLon = place?.longitude,
+                )
+            }
+            if (place != null) WeatherPoll.nudge()
+        }
+    }
+
+    internal fun onLocationToggle(on: Boolean) {
+        val allowed = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        when {
+            !on -> writeConfig { it.copy(weatherUseDevice = false) }
+            allowed -> {
+                writeConfig { it.copy(weatherUseDevice = true) }
+                WeatherPoll.nudge()
+            }
+            else -> activeDialog.value = ActiveDialog.PrivacyDisclosure(
+                access = Privacy.Access.LOCATION,
+                onConfirm = { askLocation.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION) },
+            )
+        }
+    }
+
+    private val askLocation = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        writeConfig { it.copy(weatherUseDevice = granted) }
+        if (granted) WeatherPoll.nudge()
+    }
+
+    internal fun openFontPickerPub() {
+        val config = ConfigStore(this).load()
+        FontPicker.show(
+            this, config.theme, config.font,
+            onPick = ::setFont,
+            onImport = { pickFont.launch(arrayOf("font/*", "application/*")) },
+            onRemove = { font ->
+                val wasSet = ConfigStore(this).load().font == font
+                PanelFonts.remove(font)
+                if (wasSet) setFont(null)
+                toast("${font.name} removed")
+            },
+        )
+    }
+
+    private val pickFont = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val font = PanelFonts.import(this, uri)
+        if (font == null) {
+            toast("That file is not a font the panel can use")
+            return@registerForActivityResult
+        }
+        setFont(font)
+        toast("${font.name} imported")
+    }
+
+    private fun setFont(font: PanelFont?) {
+        writeConfig { it.copy(font = font) }
+    }
+
+    internal fun pickArtPub() = pickArt.launch("image/*")
+
+    private val pickArt = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val path = ArtImport.store(this, uri)
+        if (path == null) {
+            toast("Could not read that image")
+            return@registerForActivityResult
+        }
+        cropArtworkPub(path)
+    }
+
+    internal fun cropArtworkPub(path: String, reuseTransform: Boolean = false) {
+        val bitmap = BitmapFactory.decodeFile(path)
+        if (bitmap == null) {
+            toast("Could not read that image")
+            return
+        }
+        val existing = ConfigStore(this).load().art
+        val view = ArtCropView(this).apply {
+            setImage(
+                bitmap,
+                if (reuseTransform) existing.panX else 0f,
+                if (reuseTransform) existing.panY else 0f,
+                if (reuseTransform) existing.zoom else 1f,
+            )
+        }
+        Modal.show(
+            Modal.builder(this)
+                .setTitle("Drag to move, pinch to zoom")
+                .setView(view)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Use it") { _, _ ->
+                    writeConfig {
+                        it.copy(art = ArtConfig(imagePath = path, panX = view.panX, panY = view.panY, zoom = view.zoom))
+                    }
+                    toast("Artwork set")
+                },
+        )
+    }
+
+    internal fun pickBackdropPub() = pickBackdrop.launch("image/*")
+
+    private val pickBackdrop = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val path = ArtImport.store(this, uri, ArtImport.Slot.BACKGROUND_PENDING)
+        if (path == null) {
+            toast("Could not read that image")
+            return@registerForActivityResult
+        }
+        cropBackdropPub(path, pending = true)
+    }
+
+    internal fun cropBackdropPub(path: String, reuseTransform: Boolean = false, pending: Boolean = false) {
+        val bitmap = BitmapFactory.decodeFile(path)
+        if (bitmap == null) {
+            toast("Could not read that image")
+            return
+        }
+        val config = ConfigStore(this).load()
+        val existing = config.backdrop
+        activeDialog.value = ActiveDialog.CropBackdrop(
+            path = path,
+            bitmap = bitmap,
+            pending = pending,
+            initialPanX = if (reuseTransform) existing.panX else 0f,
+            initialPanY = if (reuseTransform) existing.panY else 0f,
+            initialZoom = if (reuseTransform) existing.zoom else 1f,
+            initialOpacity = if (reuseTransform) existing.opacity else 1f,
+            initialBehind = config.background,
+            movingParallax = config.parallaxTilt,
+        )
+    }
+
+    internal fun pickVideoPub() = pickVideo.launch(arrayOf("video/*"))
+
+    private val pickVideo = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        VideoFiles.hold(this, uri)
+        val keep = ConfigStore(this).load().video
+        editVideoPub(
+            uri,
+            dev.kb896.aiusage.data.VideoConfig(
+                loop = keep.loop, playback = keep.playback,
+                easeIn = keep.easeIn, easeOut = keep.easeOut,
+                easeInMs = keep.easeInMs, easeOutMs = keep.easeOutMs,
+            ),
+        )
+    }
+
+    internal fun editVideoPub(
+        uri: Uri,
+        initial: dev.kb896.aiusage.data.VideoConfig = ConfigStore(this).load().video,
+    ) {
+        VideoEditor.show(this, uri, initial, ConfigStore(this).load().background) { video, behind ->
+            writeConfig {
+                it.copy(video = video, background = behind, backdropKind = BackdropKind.VIDEO)
+            }
+            VideoFiles.keepOnly(this, video.clipPath, video.reversePath)
+            toast("Background set")
+        }
+    }
+
+    internal fun openAppPickerPub() {
+        val store = ConfigStore(this)
+        AppPicker.show(
+            this,
+            object : AppPicker.Actions {
+                override fun pinned() = store.load().portalApps
+                override fun pin(pkg: String, on: Boolean): Boolean {
+                    val next = PortalApps.pinned(store.load().portalApps, pkg, on)
+                    if (on && pkg !in next) return false
+                    writeConfig {
+                        if (on) it.copy(portalApps = next)
+                        else it.copy(
+                            portalApps = next, portalDpi = it.portalDpi - pkg,
+                            portalWidth = it.portalWidth - pkg, portalConfined = it.portalConfined - pkg,
+                        )
+                    }
+                    return true
+                }
+                override fun moveUp(pkg: String) {
+                    writeConfig { it.copy(portalApps = PortalApps.movedUp(it.portalApps, pkg)) }
+                }
+                override fun settings(pkg: String, label: String, changed: () -> Unit) {
+                    val now = store.load()
+                    PortalAppSheet.show(
+                        this@MainActivity, pkg, label,
+                        now.portalDpi[pkg], pkg in now.portalConfined, now.portalWidth[pkg],
+                        onDpi = { dpi ->
+                            writeConfig { c -> c.copy(portalDpi = if (dpi == null) c.portalDpi - pkg else c.portalDpi + (pkg to dpi)) }
+                        },
+                        onWidth = { w ->
+                            writeConfig { c ->
+                                if (w == null) c.copy(portalWidth = c.portalWidth - pkg)
+                                else c.copy(portalWidth = c.portalWidth + (pkg to w), portalConfined = c.portalConfined + pkg)
+                            }
+                        },
+                        onConfined = { on ->
+                            writeConfig { c ->
+                                c.copy(portalConfined = if (on) c.portalConfined + pkg else c.portalConfined - pkg)
+                            }
+                        },
+                        onUnpin = if (pkg in now.portalApps) ({ pin(pkg, false); changed() }) else null,
+                    )
+                }
+            },
+        ) { syncFromConfig(force = true) }
+    }
+
+    internal fun askPortalTilePub() {
+        activeDialog.value = ActiveDialog.PrivacyDisclosure(
+            access = Privacy.Access.TILE,
+            onConfirm = {
+                PortalGuideCard.requestTile(this) { added ->
+                    when (added) {
+                        true -> {
+                            val config = ConfigStore(this).load()
+                            if (!config.portalTileAdded) {
+                                writeConfig { PortalGuide.settled(it.copy(portalTileAdded = true)) }
+                            }
+                        }
+                        false -> Unit
+                        null -> Toast.makeText(
+                            this,
+                            "Couldn't ask here: add “Send to back” from Quick Settings' edit list",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            },
+        )
+    }
+
+    // ── Advanced / Debug / Xiaomi Rear App ───────────────────────────────────
+
+    internal fun resetEverythingPub() {
+        val store = ConfigStore(this)
+        ArtImport.clear(this)
+        store.save(PanelConfig.DEFAULT)
+        uiConfigState.value = PanelConfig.DEFAULT
+        graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, PanelConfig.DEFAULT, WeatherPoll.latest))
+        refreshPreview()
+        toast("Every setting reset")
+    }
+
+    internal fun copyRearReportPub() {
+        if (!graph.bridge.status().ready) {
+            toast("Shizuku first — this needs its privilege")
+            return
+        }
+        toast("Gathering…")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val report = graph.bridge.rearReport()
+            withContext(Dispatchers.Main) {
+                if (report.isNullOrBlank()) {
+                    toast("Shizuku's service did not answer — is Shizuku running?")
+                    return@withContext
+                }
+                val text = "New Rear UI ${dev.kb896.aiusage.BuildConfig.VERSION_NAME}\n$report"
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("rear-display report", text))
+                activeDialog.value = ActiveDialog.RearReport(text)
+            }
+        }
+    }
+
+    internal fun setXiaomiRearAppPub(installed: Boolean) {
+        if (!graph.bridge.status().ready) {
+            toast("Shizuku first — this needs its privilege")
+            return
+        }
+        toast(if (installed) "Restoring…" else "Removing…")
+        lifecycleScope.launch(Dispatchers.IO) {
+            val result = graph.bridge.setXiaomiRearApp(installed)
+            withContext(Dispatchers.Main) {
+                when (result) {
+                    null -> toast("Shizuku's service did not answer — is Shizuku running?")
+                    true -> {
+                        toast(if (installed) "Xiaomi's rear-screen app restored" else "Xiaomi's rear-screen app removed")
+                        graph.bridge.show(
+                            StatePayload.encode(DashboardState.EMPTY, loadConfig(), WeatherPoll.latest),
+                        )
+                    }
+                    false -> toast("That did not work — see the log")
+                }
+                buildSetupRows(autoOpen = false)
+            }
+        }
+    }
+
+    internal fun sendFakeNotificationsPub() {
+        val fakes = listOf(
+            Triple("Messages", "Ana", "Are we still on for tonight?"),
+            Triple("Mail", "Your order has shipped", "Arriving Tuesday between 10:00 and 14:00"),
+            Triple("Calendar", "Stand-up in 10 minutes", "Room 4 · with the team"),
+            Triple("Music", "New release", "An album you follow is out now"),
+        )
+        val handler = Handler(Looper.getMainLooper())
+        fakes.forEachIndexed { i, (app, title, text) ->
+            handler.postDelayed({
+                val key = "fake:${System.currentTimeMillis()}:$i"
+                sendBroadcast(
+                    Intent(RearActivity.ACTION_NOTIFICATION).setPackage(packageName)
+                        .putExtra(RearActivity.EXTRA_NOTIFICATION_APP, app)
+                        .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, packageName)
+                        .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key)
+                        .putExtra(RearActivity.EXTRA_NOTIFICATION_TITLE, title)
+                        .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, text),
+                )
+                dev.kb896.aiusage.service.BackNotices.posted(
+                    this, dev.kb896.aiusage.rear.NoticeShade.Item(key, packageName, app, title, text),
+                )
+            }, i * 1_500L)
+        }
+        toast("Four notifications on their way to the back")
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private const val TAB_GENERAL = 0
+        private const val TAB_INFO = 1
+        private const val TAB_MEDIA = 2
+        private const val TAB_PORTAL = 3
+        private const val TAB_AOD = 4
+
+        /**
+         * Copy-pasted by the user out of this app, verbatim, onto their Mac's
+         * terminal — it MUST stay exactly one line with no `sh -c` wrapper.
+         */
+        const val SHIZUKU_START_COMMAND =
+            "adb shell 'SRC=\$(pm path moe.shizuku.privileged.api | sed s/package://); " +
+                "TOKEN=\$(cat /proc/sys/kernel/random/uuid); \$(dirname \$SRC)/lib/arm64/libshizuku.so " +
+                "--apk=\$SRC --token=\$TOKEN --package=moe.shizuku.privileged.api &'"
+
+        const val SHIZUKU_GRANT_COMMAND =
+            "adb shell pm grant dev.kb896.aiusage moe.shizuku.manager.permission.API_V23"
+    }
+}

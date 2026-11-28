@@ -1,0 +1,29 @@
+{
+  "limits": [
+    {
+      "kind": "session",
+      "percent": 33,
+      "resets_at": "2026-08-14T10:49:59.932026+00:00",
+      "scope": null,
+      "is_active": true
+    },
+    {
+      "kind": "weekly_all",
+      "percent": 19,
+      "resets_at": "2026-08-19T02:59:59.932055+00:00",
+      "scope": null,
+      "is_active": false
+    },
+    {
+      "kind": "weekly_scoped",
+      "percent": 1,
+      "resets_at": "2026-08-19T02:59:59.932354+00:00",
+      "scope": {
+        "model": {
+          "display_name": "Example model"
+        }
+      },
+      "is_active": false
+    }
+  ]
+}

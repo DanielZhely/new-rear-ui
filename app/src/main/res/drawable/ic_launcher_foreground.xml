@@ -1,11 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The icon's silhouette for themed icons: the back's glass, its two lenses, a wand. -->
+<!-- Rear-display icon: dark glass island, crosshair, two simple camera circles, and concentric dial rings. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5" android:fillColor="#00000000"
-        android:pathData="M39,34H69A15,15 0 0 1 84,49V59A15,15 0 0 1 69,74H39A15,15 0 0 1 24,59V49A15,15 0 0 1 39,34z"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M42,45.5m-7,0a7,7 0 1,1 14,0a7,7 0 1,1 -14,0M42,62.5m-7,0a7,7 0 1,1 14,0a7,7 0 1,1 -14,0"/>
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4" android:strokeLineCap="round" android:pathData="M56,65L74,47"/>
-    <path android:fillColor="#FFFFFFFF" android:pathData="M61,42l1.6,3.4 3.4,1.6 -3.4,1.6 -1.6,3.4 -1.6,-3.4 -3.4,-1.6 3.4,-1.6z"/>
+    <!-- Rear display glass body -->
+    <path
+        android:fillColor="#FF0D0F14"
+        android:strokeColor="#FFE6EAF2"
+        android:strokeWidth="3.6"
+        android:pathData="M39,35H69A13,13 0 0 1 82,48V60A13,13 0 0 1 69,73H39A13,13 0 0 1 26,60V48A13,13 0 0 1 39,35z" />
+    <!-- Thin 4-way crosshair centered on the concentric rings -->
+    <path
+        android:strokeColor="#80E6EAF2"
+        android:strokeWidth="0.6"
+        android:pathData="M63.5,36.8V71.2M27.8,54H80.2" />
+    <!-- Two simple camera circles matching the screen outline -->
+    <path
+        android:fillColor="#FFE6EAF2"
+        android:pathData="M40.5,46.5m-5.0,0a5.0,5.0 0 1,1 10.0,0a5.0,5.0 0 1,1 -10.0,0M40.5,61.5m-5.0,0a5.0,5.0 0 1,1 10.0,0a5.0,5.0 0 1,1 -10.0,0" />
+    <!-- Concentric target rings on the usable rear display area -->
+    <path
+        android:strokeColor="#FFD255FF"
+        android:strokeWidth="1.15"
+        android:fillColor="#00000000"
+        android:pathData="M63.5,54m-11.8,0a11.8,11.8 0 1,1 23.6,0a11.8,11.8 0 1,1 -23.6,0" />
+    <path
+        android:strokeColor="#FFFF3B30"
+        android:strokeWidth="1.15"
+        android:fillColor="#00000000"
+        android:pathData="M63.5,54m-10.1,0a10.1,10.1 0 1,1 20.2,0a10.1,10.1 0 1,1 -20.2,0" />
+    <path
+        android:strokeColor="#FFFF9F0A"
+        android:strokeWidth="1.15"
+        android:fillColor="#00000000"
+        android:pathData="M63.5,54m-8.4,0a8.4,8.4 0 1,1 16.8,0a8.4,8.4 0 1,1 -16.8,0" />
+    <path
+        android:strokeColor="#FF00E5FF"
+        android:strokeWidth="1.15"
+        android:fillColor="#00000000"
+        android:pathData="M63.5,54m-6.7,0a6.7,6.7 0 1,1 13.4,0a6.7,6.7 0 1,1 -13.4,0" />
 </vector>

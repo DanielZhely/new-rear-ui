@@ -1,5 +1,8 @@
 package dev.kb896.aiusage.rear
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
@@ -335,6 +338,7 @@ class RearActivity : Activity() {
          * on a desk is not costing a core.
          */
         const val AWAKE_MS = 30_000L
+        private const val AOD_REFRESH_RATE_CAP = 60f
         /**
          * How long the rear proximity sensor has to stay covered before pocket mode switches
          * the back off (PocketWatch): a finger passing over the lens, or a hand brushing it on
@@ -374,6 +378,36 @@ class RearActivity : Activity() {
          * the restore happens behind a dark screen rather than in front of somebody.
          */
         const val SLEEP_FALLBACK_MS = 30_000L
+    }
+
+    /** Cap the rear panel at 60 Hz for all of AOD, including the lock slider and notification peek. */
+    private fun updateAodRefreshRate() {
+        val desiredMode = if (inAod) {
+            val modes = window.decorView.display?.supportedModes
+                ?.map { AodRefreshRate.Mode(it.modeId, it.refreshRate) }
+                .orEmpty()
+            val mode = AodRefreshRate.highestModeAtOrBelow(modes, AOD_REFRESH_RATE_CAP) ?: run {
+                Log.w(TAG, "always-on: display has no supported mode at or below $AOD_REFRESH_RATE_CAP Hz; leaving refresh policy unchanged")
+                return
+            }
+            mode
+        } else {
+            null
+        }
+        val attributes = window.attributes
+        val targetModeId = desiredMode?.id ?: normalPreferredDisplayModeId
+        val targetRefreshRate = desiredMode?.refreshRate ?: normalPreferredRefreshRate
+        if (attributes.preferredDisplayModeId == targetModeId &&
+            attributes.preferredRefreshRate == targetRefreshRate
+        ) return
+        attributes.preferredDisplayModeId = targetModeId
+        attributes.preferredRefreshRate = targetRefreshRate
+        window.attributes = attributes
+        Log.i(
+            TAG,
+            "display refresh mode preference: " +
+                (desiredMode?.let { "AOD cap ${it.refreshRate} Hz (mode ${it.id})" } ?: "system default"),
+        )
     }
 
     private lateinit var dial: RearDialView
@@ -551,6 +585,8 @@ class RearActivity : Activity() {
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
                 WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
         )
+        normalPreferredDisplayModeId = window.attributes.preferredDisplayModeId
+        normalPreferredRefreshRate = window.attributes.preferredRefreshRate
         setShowWhenLocked(true)
         // The display is LIVE inside the reported cutout — render across all 904px.
         window.attributes = window.attributes.apply {
@@ -667,6 +703,7 @@ class RearActivity : Activity() {
         dial.publishNotices()
         dial.onUnlocked = {
             guardedAfterWake = false
+            if (!unlockingBySpent) dial.wakeBlackout = false
             // A swipe ends the double tap's guard on later wakes; a spent lock's hand-back does not.
             sleepStage.unlocked(bySwipe = !unlockingBySpent)
             if (inAod && !unlockingBySpent) exitAod()
@@ -847,6 +884,7 @@ class RearActivity : Activity() {
      */
     private val sleepStage = DoubleTapSleep()
     private var veil: View? = null
+    private var dimAnimator: ValueAnimator? = null
     /**
      * Put to sleep by the double tap, and not yet woken by anything real. While this is
      * set, requests to hold the screen are refused: the display group is still awake after
@@ -869,7 +907,10 @@ class RearActivity : Activity() {
                 if (dial.snapDoubleTap(e.x, e.y)) return false
                 if (aodOn) {
                     // always-on: the full panel drops into it; a dimmed page raises the slider
-                    if (!inAod) enterAod() else if (!dial.isLocked) dial.lock()
+                    if (!inAod) enterAod() else if (!dial.isLocked) {
+                        dial.lock()
+                        updateAodRefreshRate()
+                    }
                     return false
                 }
                 // a second double tap during the dim calls it off; a single touch does not,
@@ -912,7 +953,10 @@ class RearActivity : Activity() {
                     MotionEvent.ACTION_UP -> {
                         val tapped = aodTapDown && ev.eventTime - aodTapAt < 500L
                         aodTapDown = false
-                        if (tapped) dial.lock()
+                        if (tapped) {
+                            dial.lock()
+                            updateAodRefreshRate()
+                        }
                     }
                     MotionEvent.ACTION_CANCEL -> aodTapDown = false
                 }
@@ -1027,10 +1071,35 @@ class RearActivity : Activity() {
         if (v.parent == null) addContentView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // Faded in, as the backlight's ramp used to fade the old dim; put up at once it
         // read as a cut. From wherever it is, should a called-off dim still be fading out.
-        v.animate().cancel()
-        v.animate().alpha(DoubleTapSleep.VEIL_ALPHA).setDuration(DoubleTapSleep.VEIL_IN_MS)
-            .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        animateDimVeil(v, DoubleTapSleep.VEIL_ALPHA, 0f, DoubleTapSleep.VEIL_IN_MS)
         Log.i(TAG, "double tap: dimmed and let go — HyperOS powers the display down on its rear timeout")
+    }
+
+    private fun animateDimVeil(v: View, targetAlpha: Float, targetSliderAlpha: Float, durationMs: Long) {
+        dimAnimator?.cancel()
+        val fromAlpha = v.alpha
+        val fromSliderAlpha = dial.sleepSliderAlpha
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                val progress = it.animatedFraction
+                v.alpha = fromAlpha + (targetAlpha - fromAlpha) * progress
+                dial.sleepSliderAlpha =
+                    fromSliderAlpha + (targetSliderAlpha - fromSliderAlpha) * progress
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (dimAnimator !== animation) return
+                    dimAnimator = null
+                    if (targetAlpha == 0f && !sleepStage.dimming) {
+                        (v.parent as? ViewGroup)?.removeView(v)
+                    }
+                }
+            })
+        }
+        dimAnimator = animator
+        animator.start()
     }
 
     /**
@@ -1042,15 +1111,15 @@ class RearActivity : Activity() {
     private fun endDimInner(off: Boolean) {
         sleepStage.reset()
         veil?.let { v ->
-            v.animate().cancel()
+            dimAnimator?.cancel()
+            dimAnimator = null
             if (off) {
                 // Dark already: nothing to see it go.
                 v.alpha = 0f
                 (v.parent as? ViewGroup)?.removeView(v)
             } else {
                 // Called off in front of somebody: faded out, as it came.
-                v.animate().alpha(0f).setDuration(DoubleTapSleep.VEIL_OUT_MS)
-                    .withEndAction { if (!sleepStage.dimming) (v.parent as? ViewGroup)?.removeView(v) }.start()
+                animateDimVeil(v, 0f, 1f, DoubleTapSleep.VEIL_OUT_MS)
             }
         }
         if (off) {
@@ -1174,6 +1243,8 @@ class RearActivity : Activity() {
      */
     private var aodOn = false
     private var inAod = false
+    private var normalPreferredDisplayModeId = 0
+    private var normalPreferredRefreshRate = 0f
     /** What the back was when an alarm or a call took it; null with none on it. */
     private enum class UrgentFrom { AOD, LOCKED, OPEN }
     private var urgentFrom: UrgentFrom? = null
@@ -1188,6 +1259,7 @@ class RearActivity : Activity() {
     private fun enterAod() {
         if (inAod) return
         inAod = true
+        dial.clearWakeBlackoutImmediately()
         aodTapDown = false
         window.decorView.removeCallbacks(sleepPanel)
         // A spent lock still handing back is over: hide any existing slider before settling into AOD.
@@ -1200,6 +1272,7 @@ class RearActivity : Activity() {
             unlockingBySpent = true
             try { dial.unlock() } finally { unlockingBySpent = false }
         }
+        updateAodRefreshRate()
         Log.i(TAG, "always-on: dimmed and frozen, waiting for tap to wake")
     }
 
@@ -1211,6 +1284,7 @@ class RearActivity : Activity() {
         dial.aod = false
         dial.ringsClosed = false
         restoreBrightness.run()
+        updateAodRefreshRate()
         if (!holding) holdScreen(true)
         armSleep()
         Log.i(TAG, "always-on: unlocked — the full panel is back")
@@ -1268,6 +1342,7 @@ class RearActivity : Activity() {
             return@Runnable
         }
         dial.aodPeek = false
+        updateAodRefreshRate()
     }
 
     /** [endPeek] re-arming itself needs a name for itself. */
@@ -1278,6 +1353,7 @@ class RearActivity : Activity() {
         // (RearDialView.drawAodBadges, drawNoticeGlow).
         if (dial.config.aodNotices || dial.config.aodNoticeGlow) return
         dial.aodPeek = true
+        updateAodRefreshRate()
         window.decorView.removeCallbacks(endPeek)
         window.decorView.postDelayed(endPeek, NOTICE_GRACE_MS)
     }
@@ -1465,6 +1541,7 @@ class RearActivity : Activity() {
         if (!on) {
             tableWatch(false)
             if (sleepStage.dimming) endDim(off = true)
+            if (dial.wakeBlackout) dial.clearWakeBlackoutImmediately()
             if (!awaitingDoze) return
             awaitingDoze = false
             window.decorView.removeCallbacks(restorePanel)
@@ -1485,6 +1562,8 @@ class RearActivity : Activity() {
         if (!aodOn && wokeFromSleep) {
             // the slider up, the page guarded, until the swipe — see guardedAfterWake
             guardedAfterWake = true
+            dial.wakeBlackout = true
+            dial.sleepSliderAlpha = 1f
             dial.lock()
         }
         if (!holding && !awaitingDoze) holdScreen(true)

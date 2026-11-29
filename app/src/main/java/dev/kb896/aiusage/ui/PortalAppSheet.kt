@@ -28,7 +28,7 @@ object PortalAppSheet {
     /** The slider's first stop counted from: the step at or below the minimum (70 for 72). */
     private val BASE = RearDensity.MIN / RearDensity.STEP * RearDensity.STEP
 
-    /** The slider's position for [dpi]; an unset app starts mid-range, labelled "Default". */
+    /** The slider's position for [dpi]; an unset app starts at its built-in default or mid-range. */
     private fun progressOf(dpi: Int?): Int =
         ((dpi?.let { RearDensity.clamp(it) } ?: DEFAULT_GUESS) - BASE) / RearDensity.STEP
 
@@ -40,6 +40,7 @@ object PortalAppSheet {
         pkg: String,
         label: String,
         currentDpi: Int?,
+        defaultDpi: Int?,
         confined: Boolean,
         currentWidth: Int?,
         onDpi: (Int?) -> Unit,
@@ -48,22 +49,35 @@ object PortalAppSheet {
         /** Null for an app that isn't pinned: the sheet has no Unpin then. */
         onUnpin: (() -> Unit)?,
     ) {
-        // Until the slider is touched an unset app reads "Default"; after, the number.
+        val startingDpi = currentDpi ?: defaultDpi
+        // Until the slider is touched an unset app shows its built-in DPI, if it has one.
         var touched = currentDpi != null
         val column = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(activity, 20), dp(activity, 4), dp(activity, 20), 0)
         }
-        SettingsRows.note(column, "Density of the back while ${label.trim()} is open there. Other times it keeps its own.")
+        SettingsRows.note(column, "Separate per-app settings: adjust DPI and rear width independently.")
+        SettingsRows.note(
+            column,
+            if (defaultDpi != null) {
+                "Built-in density for ${label.trim()} is $defaultDpi dpi. Change it below; Default restores this value."
+            } else {
+                "Density of the back while ${label.trim()} is open there. Other times it keeps its own."
+            },
+        )
         SettingsRows.slider(
             column,
             max = (RearDensity.MAX - BASE) / RearDensity.STEP,
-            progress = progressOf(currentDpi),
-            text = { if (touched) "${dpiOf(it)} dpi" else "Default" },
+            progress = progressOf(startingDpi),
+            text = {
+                if (touched) "${dpiOf(it)} dpi"
+                else if (defaultDpi != null) "Built-in · ${dpiOf(it)} dpi"
+                else "Default"
+            },
             onMove = { touched = true },
             onDone = {
                 // A tap on the thumb without moving it must not save the guess as a choice.
-                val untouchedTap = currentDpi == null && !touched && it == progressOf(null)
+                val untouchedTap = currentDpi == null && !touched && it == progressOf(defaultDpi)
                 touched = true
                 if (!untouchedTap) onDpi(dpiOf(it))
             },

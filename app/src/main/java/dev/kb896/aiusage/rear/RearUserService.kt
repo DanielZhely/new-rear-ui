@@ -2757,7 +2757,7 @@ class RearUserService : IRearService.Stub {
             s.onTick = { now -> tickSheetAnim(now) }
             sheetLook?.let { (theme, style, palette) -> s.theme(theme, style, palette) }
             s.apps(portalApps)
-            s.dpiValues(portalDpi)
+            s.dpiValues(RearDensity.withDefaults(portalDpi))
             s.widthValues(portalWidth)
             s.frameColor(portalFrameColor)
             s.dpiDefault(sliderDefault())
@@ -2768,7 +2768,7 @@ class RearUserService : IRearService.Stub {
             shellSheet = s
             // Again, now that it is published: a setPortalDpi between the first and here told
             // no sheet. The lock makes this one see that write.
-            synchronized(dpiLock) { s.dpiValues(portalDpi); s.widthValues(portalWidth) }
+            synchronized(dpiLock) { s.dpiValues(RearDensity.withDefaults(portalDpi)); s.widthValues(portalWidth) }
             // And the grid and the names: a payload between the first and here told no sheet.
             s.grid(portalGrid)
             s.names(portalNames)
@@ -3975,7 +3975,8 @@ class RearUserService : IRearService.Stub {
     private fun sliderGuest(): String? = guest?.takeIf { it.sheetOnTop != null }?.pkg
 
     /** The thumb's DPI for [pkg] as it stands: its own, else the display's as read, else as its geometry says. */
-    private fun thumbOf(pkg: String) = portalDpi[pkg] ?: sliderDefault() ?: geometry.dpi
+    private fun thumbOf(pkg: String) =
+        portalDpi[pkg] ?: RearDensity.appDefault(pkg) ?: sliderDefault() ?: geometry.dpi
 
     /**
      * A sideways drag begins: on the settled sheet's slider row it drags the slider's thumb,
@@ -4382,7 +4383,7 @@ class RearUserService : IRearService.Stub {
     private fun setPortalDpi(make: () -> Map<String, Int>) {
         synchronized(dpiLock) {
             portalDpi = make()
-            shellSheet?.dpiValues(portalDpi)
+            shellSheet?.dpiValues(RearDensity.withDefaults(portalDpi))
         }
     }
 
@@ -5181,6 +5182,7 @@ class RearUserService : IRearService.Stub {
             locked = { backLockedNow },
             onLocked = { openLockPrompt("a switch over a guest") },
             onCapture = { record -> capture(record) },
+            onAutoBlocked = { context?.let { AutoBrightnessFeedback.vibrate(it) } },
             recording = { recordPid > 0 },
         )
     }

@@ -120,10 +120,28 @@ object AppPicker {
                 super.onMeasure(w, MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY))
             }
         }.apply { addView(column) }
+        val settingsHint = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 4))
+        }
+        settingsHint.addView(ImageView(activity).apply {
+            setImageResource(R.drawable.ic_arrow_up)
+            imageTintList = android.content.res.ColorStateList.valueOf(Ink.secondary(0f))
+            contentDescription = "App settings are above"
+        }, LinearLayout.LayoutParams(dp(activity, 20), dp(activity, 20)))
+        settingsHint.addView(TextView(activity).apply {
+            text = "Tap an app’s gear for its separate DPI and width settings."
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(Ink.secondary(0f))
+            UiType.dress(this)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val sheet = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             addView(top)
             addView(scroll)
+            addView(settingsHint)
         }
         val dialog = Modal.builder(activity)
             .setTitle("Apps in the portal")

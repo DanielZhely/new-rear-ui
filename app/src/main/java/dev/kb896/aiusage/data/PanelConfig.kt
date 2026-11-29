@@ -761,12 +761,6 @@ data class PanelConfig(
     /** The portal frame's colour (see PortalFrame). Default the app's purple. */
     val portalFrameColor: Int = 0xFFB14CFF.toInt(),
     /**
-     * App Portal: a density of its own for an app on the back, by package, in dpi. Some apps
-     * are unreadable at the rear's default density; the shell applies an entry only while
-     * that app is the guest on top, and the display goes back to its default otherwise.
-     * No entry means the default. See RearDensity for the bounds.
-     */
-    /**
      * App Portal: how wide an app kept right of the cameras is, in the rear's pixels, by package
      * (GuestWidth). None is the whole width right of the lenses.
      */
@@ -782,6 +776,11 @@ data class PanelConfig(
     /** Resolved Material You tonal palette synced across processes. */
     val materialYouColors: MaterialYouPalette = MaterialYouPalette.DEFAULT,
     val portalWidth: Map<String, Int> = emptyMap(),
+    /**
+     * User-selected App Portal density overrides, by package, in dpi. Curated app defaults
+     * (RearDensity) apply when there is no entry; clearing an entry restores that app's
+     * curated default, or the display default if it has none.
+     */
     val portalDpi: Map<String, Int> = emptyMap(),
     /** App Portal: how many apps a page of the back's grid holds. See PortalGrid. */
     val portalGrid: PortalGrid = PortalGrid.R3C4,

@@ -24,6 +24,21 @@ class RearDensityTest {
         assertEquals(600, RearDensity.target("b.app", true, dpi))
     }
 
+    @Test fun `Gemini gets its built-in density unless the user overrides it`() {
+        val pkg = RearDensity.GEMINI_PACKAGE
+        assertEquals(220, RearDensity.target(pkg, true, emptyMap()))
+        assertEquals(310, RearDensity.target(pkg, true, mapOf(pkg to 310)))
+        assertEquals(220, RearDensity.withDefaults(emptyMap())[pkg])
+        assertEquals(310, RearDensity.withDefaults(mapOf(pkg to 310))[pkg])
+    }
+
+    @Test fun `Firefox gets its built-in density unless the user overrides it`() {
+        val pkg = RearDensity.FIREFOX_PACKAGE
+        assertEquals(250, RearDensity.target(pkg, true, emptyMap()))
+        assertEquals(320, RearDensity.target(pkg, true, mapOf(pkg to 320)))
+        assertEquals(250, RearDensity.withDefaults(emptyMap())[pkg])
+    }
+
     @Test fun `clamp rounds to the step`() {
         assertEquals(320, RearDensity.clamp(324))
         assertEquals(330, RearDensity.clamp(326))
@@ -46,5 +61,9 @@ class RearDensityTest {
     @Test fun `a private display takes the app's own DPI, clamped`() {
         assertEquals(380, RearDensity.ofPrivate("a", mapOf("a" to 380), RearGeometry.PRO17))
         assertEquals(72, RearDensity.ofPrivate("a", mapOf("a" to 40), RearGeometry.PRO17))
+    }
+
+    @Test fun `Gemini gets its built-in density on a private display too`() {
+        assertEquals(220, RearDensity.ofPrivate(RearDensity.GEMINI_PACKAGE, emptyMap(), RearGeometry.PRO17))
     }
 }

@@ -1137,6 +1137,7 @@ class RearDialView(context: Context) : View(context) {
             if (field == value) return
             field = value
             val now = SystemClock.uptimeMillis()
+            aodSliderRevealAt = 0L
             if (value) {
                 closeControlCenterNow() // nothing stays open into always-on
                 aodSince = now; aodWallAt = System.currentTimeMillis(); aodRealAt = SystemClock.elapsedRealtime()
@@ -1166,6 +1167,48 @@ class RearDialView(context: Context) : View(context) {
     private var aodUntil = 0L
     private var aodWallAt = 0L
     private var aodRealAt = 0L
+    private var wakeBlackoutSince = 0L
+
+    /**
+     * A non-AOD wake can still be guarded by the unlock slider. Keep the clock page
+     * selected beneath it, then reveal its wallpaper when the slider is released.
+     */
+    var wakeBlackout: Boolean = false
+        set(value) {
+            if (field == value) return
+            removeCallbacks(finishWakeBlackout)
+            field = value
+            wakeBlackoutSince = if (value) 0L else SystemClock.uptimeMillis()
+            if (value) pager.jumpTo(PAGE_NOTICES)
+            syncVideo(fresh = !value)
+            invalidate()
+            if (!value) postDelayed(finishWakeBlackout, AOD_FADE_MS)
+        }
+
+    private val finishWakeBlackout = Runnable {
+        if (wakeBlackout) return@Runnable
+        wakeBlackoutSince = 0L
+        invalidate()
+    }
+
+    fun clearWakeBlackoutImmediately() {
+        removeCallbacks(finishWakeBlackout)
+        val wasBlackened = wakeBlackout
+        wakeBlackout = false
+        removeCallbacks(finishWakeBlackout)
+        wakeBlackoutSince = 0L
+        if (wasBlackened) syncVideo(fresh = true)
+        invalidate()
+    }
+
+    private fun wakeBlackoutAlpha(now: Long): Float {
+        if (wakeBlackout) return 1f
+        if (wakeBlackoutSince == 0L) return 0f
+        return (1f - (now - wakeBlackoutSince) / AOD_FADE_MS.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun backdropFade(now: Long): Float =
+        maxOf(aodFade(now), wakeBlackoutAlpha(now))
 
     /**
      * A notification lifting the dim while always-on stays on: the veil, the backdrop,
@@ -1234,6 +1277,17 @@ class RearDialView(context: Context) : View(context) {
      * the veil and stays as it is. The slider gets its own lighter veil after it is drawn.
      */
     private fun drawAodVeil(canvas: Canvas) {
+        val wakeAlpha = wakeBlackoutAlpha(frameNowMs)
+        if (wakeAlpha > 0f) {
+            if (wakeBlackout) {
+                canvas.save()
+                canvas.clipOutRect(aodClockBand())
+                analogBatteryBand()?.let { canvas.clipOutRect(it) }
+                canvas.drawColor((wakeAlpha * 255f).toInt().coerceIn(0, 255) shl 24)
+                canvas.restore()
+            }
+            return
+        }
         if (!aod && aodUntil == 0L) return
         val a = (255 * AOD_VEIL_ALPHA * aodFade(frameNowMs)).toInt()
         if (a <= 0) return
@@ -1546,6 +1600,7 @@ class RearDialView(context: Context) : View(context) {
 
     /** The slider's own, lighter veil in always-on: dimmed a little, never as much as the page. */
     private fun drawAodSliderVeil(canvas: Canvas) {
+        if (wakeBlackoutAlpha(frameNowMs) > 0f) return
         if (!aod && aodUntil == 0L) return
         if (!locked) return
         val a = (255 * AOD_SLIDER_VEIL_ALPHA * aodFade(frameNowMs)).toInt()
@@ -4134,7 +4189,11 @@ class RearDialView(context: Context) : View(context) {
     private fun scheduleNext() {
         publishMirror()
         if (animating && displayAwake && !frozen(frameNowMs)) {
-            postInvalidateOnAnimation()
+            // While AOD is dim and no unlock slider or notification peek is up, the
+            // panel only needs a 5 fps animation cadence. A double tap that raises the
+            // slider, or a bright notification peek, returns to the display's normal vsync.
+            if (aod && !aodPeek && !locked) postInvalidateDelayed(AOD_DIM_FRAME_MS)
+            else postInvalidateOnAnimation()
         }
         removeCallbacks(lockExpiryTick)
         if (aod && locked && !lockExpiredSent && !lockGrabbed && lockSpringAt == 0L && displayAwake) {
@@ -4657,12 +4716,16 @@ class RearDialView(context: Context) : View(context) {
             swept(canvas) { drawPendingOver(it) }
             swept(canvas) { drawPendingButtons(it) }
             drawAodVeil(canvas)
-            drawNoticeGlow(canvas)
-            drawAodBadges(canvas)
+            if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
+                drawNoticeGlow(canvas)
+                drawAodBadges(canvas)
+            }
             drawLockOverlay(canvas)
-            drawAodSliderVeil(canvas)
-            drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
-            drawCharge(canvas)
+            if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
+                drawAodSliderVeil(canvas)
+                drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
+                drawCharge(canvas)
+            }
             return
         }
 
@@ -4740,9 +4803,17 @@ class RearDialView(context: Context) : View(context) {
             GROUP_RINGS -> swept(canvas) { drawPendingRings(it) }
             GROUP_OVER -> swept(canvas) { drawPendingOver(it) }
             GROUP_BUTTONS -> swept(canvas) { drawPendingButtons(it) }
-            GROUP_LOCK -> { drawAodVeil(canvas); drawNoticeGlow(canvas); drawAodBadges(canvas); drawLockOverlay(canvas); drawAodSliderVeil(canvas) }
-            GROUP_NOTICE -> drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
-            else -> drawCharge(canvas)
+            GROUP_LOCK -> {
+                drawAodVeil(canvas)
+                if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
+                    drawNoticeGlow(canvas)
+                    drawAodBadges(canvas)
+                }
+                drawLockOverlay(canvas)
+                if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
+            }
+            GROUP_NOTICE -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
+            else -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawCharge(canvas)
         }
     }
 
@@ -5451,7 +5522,7 @@ class RearDialView(context: Context) : View(context) {
             val alpha = animateTo("bg:alpha", 255f)
             // always-on rests on true black: an OLED spends nothing on it
             val hue = androidx.core.graphics.ColorUtils.blendARGB(
-                colorFor("bg", config.background or (0xFF shl 24)), 0xFF000000.toInt(), aodFade(frameNowMs),
+                colorFor("bg", config.background or (0xFF shl 24)), 0xFF000000.toInt(), backdropFade(frameNowMs),
             )
             val ground = (hue and 0x00FFFFFF) or (alpha.toInt().coerceIn(0, 255) shl 24)
 
@@ -6183,11 +6254,19 @@ class RearDialView(context: Context) : View(context) {
         // The same things in the same order as GLASS's (drawOverlays, GROUP_LOCK). The margins'
         // glow and always-on's notification icons were added there and not here: on ORIGINAL
         // neither was drawn at all (the owner, 2026-11-14).
-        if (overlays) { drawAodVeil(canvas); drawNoticeGlow(canvas); drawAodBadges(canvas); drawLockOverlay(canvas); drawAodSliderVeil(canvas) }
+        if (overlays) {
+            drawAodVeil(canvas)
+            if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
+                drawNoticeGlow(canvas)
+                drawAodBadges(canvas)
+            }
+            drawLockOverlay(canvas)
+            if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
+        }
 
         // Over everything, and outside the readout's ripple clip: a notification arriving
         // while the panel is closing should still be readable.
-        if (overlays) drawNotice(canvas, noticeSlideHeld, nowReal)
+        if (overlays && wakeBlackoutAlpha(frameNowMs) <= 0f) drawNotice(canvas, noticeSlideHeld, nowReal)
 
         // The mascot is outside the readout's clip because it belongs to the other side
         // of the ripple. The BUTTON is not — it is part of the readout and is swept away
@@ -6228,7 +6307,7 @@ class RearDialView(context: Context) : View(context) {
         // the charger going in is a fact about the phone rather than about whichever page
         // you happen to be looking at, so it appears where it appears and the panel
         // carries on underneath.
-        if (overlays) drawCharge(canvas)
+        if (overlays && wakeBlackoutAlpha(frameNowMs) <= 0f) drawCharge(canvas)
 
         // Next frame only while something is still moving. When everything has settled
         // this stops entirely and the view falls back to the 15s idle tick — an
@@ -6246,6 +6325,7 @@ class RearDialView(context: Context) : View(context) {
         // woken up to do nothing.
         // fading in or out of always-on is itself a second of frames
         if (aod || aodUntil > 0) { if (aodFade(frameNowMs) in 0.001f..0.999f) animating = true }
+        if (wakeBlackoutAlpha(frameNowMs) in 0.001f..0.999f) animating = true
         if (ringsAt != 0L && frameNowMs - ringsAt < AOD_FADE_MS) animating = true
         // The next frame is asked for at the end of onDraw, not here: see scheduleNext.
 
@@ -8542,6 +8622,16 @@ class RearDialView(context: Context) : View(context) {
     /** Whether the panel is refusing input, and when the slider began arriving. */
     private var locked = false
     private var lockAt = 0L
+    private var aodSliderRevealAt = 0L
+
+    /** Fades the lock slider with the activity's double-tap dim, leaving the clock untouched. */
+    var sleepSliderAlpha: Float = 1f
+        set(value) {
+            val alpha = value.coerceIn(0f, 1f)
+            if (field == alpha) return
+            field = alpha
+            invalidate()
+        }
 
     /**
      * When the lock was last given a reason, which is NOT when the slider arrived.
@@ -8642,6 +8732,7 @@ class RearDialView(context: Context) : View(context) {
         locked = true
         syncVideo()
         lockAt = now
+        if (aod) aodSliderRevealAt = now
         lockProgress = 0f
         lockSpringAt = 0L
         lockGrabbed = false
@@ -10501,6 +10592,18 @@ class RearDialView(context: Context) : View(context) {
     private fun drawLockOverlay(canvas: Canvas) {
         val lock = lockSwap(frameNowMs)
         if (lock <= 0.001f) return
+        val aodReveal = if (aodSliderRevealAt == 0L) 1f else {
+            val t = ((frameNowMs - aodSliderRevealAt) / AOD_FADE_MS.toFloat()).coerceIn(0f, 1f)
+            if (t < 1f) animating = true
+            t
+        }
+        val alpha = (sleepSliderAlpha * aodReveal).coerceIn(0f, 1f)
+        if (alpha <= 0.001f) return
+        val alphaLayer = if (alpha < 0.999f) {
+            canvas.saveLayerAlpha(null, (alpha * 255f).toInt())
+        } else {
+            -1
+        }
         val region = markRegion()
         canvas.save()
         // THE BAND IS FOR THE ARRIVAL, AND NOTHING ELSE. It clips the slider to the slot
@@ -10519,6 +10622,7 @@ class RearDialView(context: Context) : View(context) {
         }
         drawLock(canvas, region, lockKnob(frameNowMs))
         canvas.restore()
+        if (alphaLayer >= 0) canvas.restoreToCount(alphaLayer)
     }
 
     /**
@@ -11393,6 +11497,7 @@ class RearDialView(context: Context) : View(context) {
                             android.graphics.RectF(
                                 px, clockBase - CLOCK_SIZE, px + w, clockBase + CLOCK_SIZE * 0.35f,
                             ),
+                            animate = !aod || locked,
                         )
                     }
                     if (i >= 5) c.restore()
@@ -11818,6 +11923,7 @@ class RearDialView(context: Context) : View(context) {
                     if (drag == Drag.BRIGHT) {
                         if (brightAuto) {
                             autoStrobeAt = now
+                            AutoBrightnessFeedback.vibrate(context)
                             invalidate()
                         } else {
                             brightFrom = brightLevel.coerceAtLeast(ControlCenter.MIN_LEVEL)
@@ -12131,8 +12237,10 @@ class RearDialView(context: Context) : View(context) {
         val cell = CLOCK_SIZE * CLOCK_ROLL_CELL
         val was = clockRolls[key]
         if (was == null || was.first != ch) {
-            clockRolls[key] = ch to (if (was == null) 0L else frameNowMs)
-            if (was != null) clockRollUntil = frameNowMs + CLOCK_ROLL_MS.toLong() // a frozen page thaws for the roll
+            val animateRoll = was != null && (!aod || locked)
+            clockRolls[key] = ch to if (animateRoll) frameNowMs else 0L
+            clockLeaving[key] = if (animateRoll) was?.first ?: ch else ch
+            if (animateRoll) clockRollUntil = frameNowMs + CLOCK_ROLL_MS.toLong()
         }
         val state = clockRolls[key]!!
         val since = frameNowMs - state.second
@@ -14188,7 +14296,7 @@ class RearDialView(context: Context) : View(context) {
         if (weatherMode() == Weather.OFF || width <= 0 || height <= 0) return false
         // Nothing falls on a frozen page: the weather fades with the backdrop and is not
         // even prepared once always-on has settled — its shader is the dearest thing here.
-        if (aodFade(frameNowMs) >= 0.999f) return false
+        if (backdropFade(frameNowMs) >= 0.999f) return false
         // A background that moves cannot be a cached bitmap: the weather's ground is then
         // the live shader itself, rebuilt as cheaply as a shader object per frame.
         val live = liveGround()
@@ -14258,7 +14366,7 @@ class RearDialView(context: Context) : View(context) {
      * draw a node into at all.
      */
     private fun drawWeatheredGround(canvas: Canvas) {
-        val keep = 1f - aodFade(frameNowMs)
+        val keep = 1f - backdropFade(frameNowMs)
         if (weatherReady && keep > 0.001f) {
             // On the way into always-on the weather thins out over the plain ground, which
             // is itself fading to black underneath; the weather's own ground is a cached
@@ -14369,7 +14477,7 @@ class RearDialView(context: Context) : View(context) {
         if (config.effectiveBackdrop != dev.kb896.aiusage.data.BackdropKind.SHADER) { silkLastMs = 0L; return }
         // It slows to a stop going into always-on or the double tap's dim, and picks up
         // again coming out — always, as the videos do with their ease. See SpeedRamp.
-        silkSpeed.toward(if (aod || videoPaused) 0f else 1f, frameNowMs)
+        silkSpeed.toward(if (aod || videoPaused || wakeBlackout) 0f else 1f, frameNowMs)
         val speed = silkSpeed.at(frameNowMs)
         if (silkLastMs != 0L) silkTime += 0.1f * (frameNowMs - silkLastMs) / 1000f * speed
         val moving = speed > 0f || silkSpeed.turning(frameNowMs)
@@ -14412,7 +14520,7 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun drawSilkBackdrop(canvas: Canvas) {
-        val fade = aodFade(frameNowMs)
+        val fade = backdropFade(frameNowMs)
         if (fade >= 0.999f) return
         silkPaint.shader = shaderNow
         silkPaint.colorFilter = if (fade > 0f) {
@@ -14458,7 +14566,7 @@ class RearDialView(context: Context) : View(context) {
         val action = VideoState.decide(
             isVideo = config.effectiveBackdrop == dev.kb896.aiusage.data.BackdropKind.VIDEO,
             hasClip = clip != null, attached = isAttachedToWindow, displayAwake = displayAwake, visible = windowShown,
-            aod = aod, paused = videoPaused, locked = locked, mode = v.playable, preview = !interactive,
+            aod = aod, paused = videoPaused || wakeBlackout, locked = locked, mode = v.playable, preview = !interactive,
             fresh = fresh, changed = changed,
         )
         // The reversed copy only when the video goes backwards.
@@ -14499,7 +14607,7 @@ class RearDialView(context: Context) : View(context) {
     private fun drawVideoBackdrop(canvas: Canvas) {
         val frame = video.shown ?: return
         if (!canvas.isHardwareAccelerated) return
-        val fade = aodFade(frameNowMs)
+        val fade = backdropFade(frameNowMs)
         if (fade >= 0.999f) return
         panelRect.set(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
         val now = SystemClock.uptimeMillis()
@@ -14690,7 +14798,7 @@ class RearDialView(context: Context) : View(context) {
         // passed through the colour behind on its way to black — pink, under a picture with
         // no pink in it. The picture keeps its opacity and its colours go to black at the
         // ground's pace, so the two fade as the one picture they are.
-        val fade = aodFade(frameNowMs)
+        val fade = backdropFade(frameNowMs)
         if (fade >= 0.999f) return
         val opacity = config.backdrop.opacity.coerceIn(0f, 1f)
         canvas.save()
@@ -15206,6 +15314,7 @@ class RearDialView(context: Context) : View(context) {
 
     companion object {
         const val AOD_FADE_MS = 500L
+        private const val AOD_DIM_FRAME_MS = 200L
         /** the battery figure's distance above the clock's figures — see clockBatteryBaseline */
         const val AOD_BATTERY_GAP = 18f
         /** how dark always-on makes everything but the slider */

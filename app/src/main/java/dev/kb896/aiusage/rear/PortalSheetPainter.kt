@@ -218,6 +218,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             faded(canvas, layout.pagesLeft, sides = paging, top = PortalSheet.topFade(scroll)) { c ->
                 drawUpper(c, dy, g, layout, page, icons, labels, guestOnTop, pressed, guestIcon, names)
             }
+            if (guestOnTop && layout.slider != null && scroll < HINT_FADE_DISTANCE) {
+                drawSliderHint(canvas, layout.emptyX, dy, scroll)
+            }
             val s = layout.slider
             if (s != null && slider != null && scroll > 0.5f) drawSlider(canvas, s, dy, g, slider, pressed, PRESS_VALUE, PRESS_THUMB) { c, box ->
                 guestIcon?.let { drawAppMark(c, it, box.left, box.top, PortalSheet.SLIDER_ICON) }
@@ -231,6 +234,36 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         } finally {
             canvas.restoreToCount(saved)
         }
+    }
+
+    /** A joined-line up arrow marks the hidden per-app DPI and width controls. */
+    private fun drawSliderHint(canvas: Canvas, centerX: Float, dy: Float, scroll: Float) {
+        val label = "SWIPE UP FOR DPI + WIDTH"
+        val oldSize = text.textSize
+        val oldColor = text.color
+        val oldAlign = text.textAlign
+        val fade = (1f - scroll / HINT_FADE_DISTANCE).coerceIn(0f, 1f)
+        val alpha = (255f * fade).toInt()
+        val baseline = Panel.HEIGHT - HINT_BOTTOM_GAP + dy
+        text.textSize = HINT_TEXT_SIZE * face.scale
+        val labelWidth = text.measureText(label)
+        val totalWidth = HINT_ARROW_WIDTH + HINT_GAP + labelWidth
+        val left = centerX - totalWidth / 2f
+        val arrowX = left + HINT_ARROW_WIDTH / 2f
+        hintArrowPaint.color = (ink and 0x00FFFFFF) or (alpha shl 24)
+        hintArrow.rewind()
+        hintArrow.moveTo(arrowX, baseline)
+        hintArrow.lineTo(arrowX, baseline - HINT_ARROW_HEIGHT)
+        hintArrow.lineTo(arrowX - HINT_ARROW_HEAD, baseline - HINT_ARROW_HEIGHT + HINT_ARROW_HEAD)
+        hintArrow.moveTo(arrowX, baseline - HINT_ARROW_HEIGHT)
+        hintArrow.lineTo(arrowX + HINT_ARROW_HEAD, baseline - HINT_ARROW_HEIGHT + HINT_ARROW_HEAD)
+        canvas.drawPath(hintArrow, hintArrowPaint)
+        text.color = (ink and 0x00FFFFFF) or (alpha shl 24)
+        text.textAlign = Paint.Align.LEFT
+        canvas.drawText(label, left + HINT_ARROW_WIDTH + HINT_GAP, baseline - HINT_TEXT_LIFT, text)
+        text.textAlign = oldAlign
+        text.color = oldColor
+        text.textSize = oldSize
     }
 
     /** [block] drawn grown to [g] of its size about [cx], [cy]: one piece of the sheet arriving. */
@@ -1018,6 +1051,14 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         /** A page dot's radius, and how faint the dots of the pages not showing are. */
         private const val DOT_R = 4f
         private const val DOT_FAINT = 0.35f
+        private const val HINT_FADE_DISTANCE = 36f
+        private const val HINT_BOTTOM_GAP = 6f
+        private const val HINT_ARROW_WIDTH = 14f
+        private const val HINT_ARROW_HEIGHT = 12f
+        private const val HINT_ARROW_HEAD = 5f
+        private const val HINT_GAP = 6f
+        private const val HINT_TEXT_SIZE = 12f
+        private const val HINT_TEXT_LIFT = 1f
 
         /** The names' size in panel px, before the face's [PanelType.Face.scale]. */
         private const val TEXT_SIZE = 20f
@@ -1036,6 +1077,13 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         strokeWidth = SEP_WIDTH
         strokeCap = Paint.Cap.ROUND
+    }
+    private val hintArrow = Path()
+    private val hintArrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private var sepShaderTop = Float.NaN
     private var sepShaderBottom = Float.NaN

@@ -115,23 +115,15 @@ class ControlCenterModelTest {
         assertEquals(1f, m.look(21_000L).auto, 0f)
     }
 
-    @Test fun `a drag on the cell sets the brightness as it goes, at most every SEND_MS, and once more let go`() {
+    @Test fun `a brightness drag is blocked while automatic brightness is on`() {
         val m = opened()
         m.reading(128, auto = true, nowMs = 0L)
-        val from = ControlCenter.level(128)
         m.finger(Action.Down(ControlCenterLayout.CELL), 20_000L)
-        val first = m.finger(Action.Bright(-36f), 20_010L)
-        val want = ControlCenter.drag(from, -36f)
-        assertEquals(listOf(Effect.Brightness(ControlCenter.setting(want))), first)
-        // Set by hand: no longer automatic.
-        assertEquals(0f, m.look(30_000L).auto, 0f)
+        assertEquals(listOf(Effect.AutoBlocked), m.finger(Action.Bright(-36f), 20_010L))
+        assertEquals(1f, m.look(30_000L).auto, 0f)
         assertEquals(emptyList<Effect>(), m.finger(Action.Bright(-40f), 20_020L))
-        assertEquals(1, m.finger(Action.Bright(-72f), 20_010L + ControlCenter.SEND_MS).size)
-        val end = m.finger(Action.BrightEnd, 20_100L)
-        assertEquals(listOf(Effect.Brightness(ControlCenter.setting(ControlCenter.drag(from, -72f)))), end)
-        assertEquals(ControlCenter.drag(from, -72f), m.look(20_100L).level, 1e-5f)
-        // The figure is up while it changes.
-        assertTrue(m.look(20_100L + 500L).figureGrow > 0.9f)
+        assertEquals(emptyList<Effect>(), m.finger(Action.BrightEnd, 20_100L))
+        assertEquals(ControlCenter.level(128), m.look(20_100L).level, 1e-5f)
     }
 
     @Test fun `a new reading pours in rather than jumping`() {

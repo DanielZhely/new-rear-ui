@@ -95,7 +95,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
                 R.drawable.ic_tab_info to "Clock",
                 R.drawable.ic_tab_media to "Media",
                 R.drawable.ic_tab_portal to "App Drawer",
-                R.drawable.ic_tab_aod to "Always-on",
+                R.drawable.ic_tab_aod to "AOD",
             )
         }
         var selectedTab by remember { mutableIntStateOf(TAB_GENERAL) }

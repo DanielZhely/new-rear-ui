@@ -7,6 +7,7 @@ Has the rear screen on the Xiaomi 17 Pro/Max ever felt useless to you? Well gues
 ## FEATURING
 
 ### General Settings
+
 - 4 Rear Screen styles to choose from.
 
 &emsp;&emsp;<img src="assets/styles-showcase.gif" alt="Styles showcase" width="200">
@@ -27,12 +28,26 @@ Has the rear screen on the Xiaomi 17 Pro/Max ever felt useless to you? Well gues
 
 &emsp;&emsp;<img src="assets/extras-main-showcase.png" alt="Extras showcase" width="200">
 
-## Featuring Clock Customization
+### Clock
 
-- The clock face.
+- Clock face customization.
 
 &emsp;&emsp;<img src="assets/clock-showcase.png" alt="Clock showcase" width="200">
 
-- Granular customization.
+### Media
 
-&emsp;&emsp;<img src="assets/clock-granular-showcase.jpg" alt="Granular clock customization showcase" width="200">
+- Customization.
+
+&emsp;&emsp;<img src="assets/media-controls-customization.png" alt="Media controls customization showcase" width="200">
+
+### App Drawer
+
+- Customization.
+
+&emsp;&emsp;<img src="assets/app-drawer-showcase.png" alt="App drawer customization showcase" width="200">
+
+### AOD
+
+- Customization.
+
+&emsp;&emsp;<img src="assets/aod-showcase.jpg" alt="AOD showcase" width="200">

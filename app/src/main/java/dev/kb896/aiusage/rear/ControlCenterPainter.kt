@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import dev.kb896.aiusage.Panel
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
@@ -37,7 +38,7 @@ class ControlCenterPainter(
     var palette: MaterialYouPalette = MaterialYouPalette.DEFAULT
 
     /**
-     * The panel's face: the automatic button's A at the body weight, and the figure at the
+     * The panel's face: the automatic button's A beside the sun, and the figure at the
      * heaviest under GLASS (glass needs ink to be made of) and the body weight under
      * ORIGINAL — as RearDialView's extras and chargeFigure paints are told.
      */
@@ -88,6 +89,12 @@ class ControlCenterPainter(
     private val iconPaint = Paint()
     /** The sun, and every button's body over its pane (CcButton.drawBody), one paint as the panel had. */
     private val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    /** The auto mark uses the same fixed sans face regardless of the panel's configured font. */
+    private val autoMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
+    }
 
     init { applyFace() }
 
@@ -183,18 +190,18 @@ class ControlCenterPainter(
             figure = if (look.unavailable) "Needs Shizuku" else "",
             inside = { c, liquidBody ->
                 if (iconScale > 0.01f) {
-                    val size = rect.width() * 0.62f * iconScale
+                    val size = rect.width() * 0.46f * iconScale
                     val cx = rect.centerX()
                     val cy = rect.bottom - rect.width() * 0.62f
                     c.save()
                     c.clipOutPath(liquidBody)
-                    if (showLock) drawLockIcon(c, cx, cy, size * 0.78f, sunOut)
-                    else drawSun(c, cx, cy, size, level * 0.5f, level, sunOut)
+                    if (showLock) drawLockIcon(c, cx, cy, size, sunOut)
+                    else drawSun(c, cx, cy, size, 0f, 1f, sunOut, rayWidth = 0.11f)
                     c.restore()
                     c.save()
                     c.clipPath(liquidBody)
-                    if (showLock) drawLockIcon(c, cx, cy, size * 0.78f, sunIn)
-                    else drawSun(c, cx, cy, size, level * 0.5f, level, sunIn)
+                    if (showLock) drawLockIcon(c, cx, cy, size, sunIn)
+                    else drawSun(c, cx, cy, size, 0f, 1f, sunIn, rayWidth = 0.11f)
                     c.restore()
                 }
             },
@@ -260,11 +267,17 @@ class ControlCenterPainter(
             else -> look.auto
         }
         drawCcButton(canvas, rect, r, shape, on, lens, buttonGround) { c, color ->
-            body.textAlign = Paint.Align.CENTER
-            body.textSize = r * 0.9f
-            body.color = color
-            val m = body.fontMetrics
-            c.drawText("A", rect.centerX(), rect.centerY() - (m.ascent + m.descent) / 2f, body)
+            drawSun(
+                c, rect.centerX(), rect.centerY(), r * 0.68f, 0f, 1f, color,
+                hiddenRays = AUTO_SUN_HIDDEN_RAYS,
+            )
+            val markX = rect.centerX() + r * 0.28f
+            val markY = rect.centerY() + r * 0.14f
+            autoMarkPaint.textSize = r * 0.42f
+            autoMarkPaint.textScaleX = 0.78f
+            autoMarkPaint.color = color
+            val m = autoMarkPaint.fontMetrics
+            c.drawText("A", markX, markY - (m.ascent + m.descent) / 2f, autoMarkPaint)
         }
         if (look.autoStrobe > 0.01f) {
             sunPaint.color = 0x00FFFFFF or (Math.round(look.autoStrobe.coerceIn(0f, 1f) * 210f) shl 24)
@@ -307,19 +320,24 @@ class ControlCenterPainter(
      * A sun [size] across at ([cx], [cy]): a disc and eight rays, turned [turn] of the way
      * round, the rays as long as [shine] says — stubs at the dimmest, full at the brightest.
      */
-    private fun drawSun(canvas: Canvas, cx: Float, cy: Float, size: Float, turn: Float, shine: Float, color: Int) {
+    private fun drawSun(
+        canvas: Canvas, cx: Float, cy: Float, size: Float, turn: Float, shine: Float, color: Int,
+        hiddenRays: Int = 0, rayWidth: Float = 0.08f,
+    ) {
         sunPaint.color = color
         sunPaint.style = Paint.Style.FILL
-        canvas.drawCircle(cx, cy, size * 0.2f, sunPaint)
+        canvas.drawCircle(cx, cy, size * 0.22f, sunPaint)
         sunPaint.style = Paint.Style.STROKE
-        sunPaint.strokeWidth = size * 0.08f
+        sunPaint.strokeWidth = size * rayWidth
         sunPaint.strokeCap = Paint.Cap.ROUND
         val inner = size * 0.3f
         val outer = inner + size * (0.04f + 0.18f * shine.coerceIn(0f, 1f))
         canvas.save()
         canvas.rotate(turn * 360f, cx, cy)
         for (i in 0 until 8) {
-            canvas.drawLine(cx, cy - inner, cx, cy - outer, sunPaint)
+            if ((hiddenRays and (1 shl i)) == 0) {
+                canvas.drawLine(cx, cy - inner, cx, cy - outer, sunPaint)
+            }
             canvas.rotate(45f, cx, cy)
         }
         canvas.restore()
@@ -365,10 +383,11 @@ class ControlCenterPainter(
         val QUICK_ICONS = arrayOf(PanelIcons.SILENT, PanelIcons.BLUETOOTH, PanelIcons.MOBILE_DATA, PanelIcons.WIFI, PanelIcons.SCREENSHOT, PanelIcons.RECORD)
         val QUICK_NAMES = arrayOf("silent", "bluetooth", "data", "wifi")
 
-        private const val STROBE_CYCLE_MS = 320L
-        private const val STROBE_COUNT = 3
+        private const val STROBE_CYCLE_MS = 360L
+        private const val STROBE_COUNT = 2
+        private const val AUTO_SUN_HIDDEN_RAYS = (1 shl 2) or (1 shl 3)
 
-        /** Returns 0..1 intensity for 3 white strobes on the Auto button after [startedAtMs]. */
+        /** Returns 0..1 intensity for 2 white strobes on the Auto button after [startedAtMs]. */
         fun autoStrobe(nowMs: Long, startedAtMs: Long): Float {
             if (startedAtMs <= 0L) return 0f
             val elapsed = nowMs - startedAtMs

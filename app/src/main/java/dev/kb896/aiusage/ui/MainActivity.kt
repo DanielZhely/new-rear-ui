@@ -38,6 +38,7 @@ import dev.kb896.aiusage.data.StatePayload
 import dev.kb896.aiusage.rear.Parallax
 import dev.kb896.aiusage.rear.RearActivity
 import dev.kb896.aiusage.rear.RearDialView
+import dev.kb896.aiusage.rear.RearDensity
 import dev.kb896.aiusage.rear.ShizukuBridge
 import dev.kb896.aiusage.service.Graph
 import dev.kb896.aiusage.service.PortalAppsLoader
@@ -649,7 +650,8 @@ class MainActivity : ComponentActivity() {
                     val now = store.load()
                     PortalAppSheet.show(
                         this@MainActivity, pkg, label,
-                        now.portalDpi[pkg], pkg in now.portalConfined, now.portalWidth[pkg],
+                        now.portalDpi[pkg], RearDensity.appDefault(pkg),
+                        pkg in now.portalConfined, now.portalWidth[pkg],
                         onDpi = { dpi ->
                             writeConfig { c -> c.copy(portalDpi = if (dpi == null) c.portalDpi - pkg else c.portalDpi + (pkg to dpi)) }
                         },

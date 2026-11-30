@@ -508,25 +508,13 @@ data class PanelConfig(
     val demoMode: Boolean = false,
 
     /**
-     * Hold the rear display awake for as long as the panel is up.
-     *
-     * OFF BY DEFAULT, and that default is a measurement rather than a taste. Held awake
-     * with music playing, the panel costs about 110% of one core, sustained — it is the
-     * single largest thing this app does. Released, MIUI drops the rear screen into its
-     * own always-on doze after ten seconds (see subscreen_display_time), where the panel
-     * stops drawing entirely; the last frame stays lit and nothing is spent keeping it
-     * there.
-     *
-     * On is for people who would rather the readout kept moving than the battery lasted,
-     * which was the original behaviour and is a perfectly reasonable thing to want.
-     */
-    val keepPanelAwake: Boolean = false,
-    /**
      * Always-on: instead of going dark, the panel settles into a dim, frozen page — no
      * animation, the backdrop faded to black — and sleeps only in a pocket (pocketMode). A double tap
      * on it raises the unlock slider; the swipe brings the full panel back.
      */
     val alwaysOn: Boolean = false,
+    /** Wake straight to the main panel instead of showing the unlock slider after AOD or sleep. */
+    val skipWakeSlider: Boolean = false,
     /** In always-on, the battery level above the clock. */
     val aodBattery: Boolean = false,
     /**

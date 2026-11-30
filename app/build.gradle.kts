@@ -16,9 +16,9 @@ android {
         applicationId = "com.newrearui.launcher"
         minSdk = 34
         targetSdk = 36
-        // Version comes from the release tag when CI is building one, so a published APK
-        // cannot go on claiming an old number while the tags move past it. Locally it
-        // stays <version>-dev, which is a useful thing to see in an installed build.
+        // Version comes from the release tag when CI is building one. Local builds use the
+        // next release name too, so the version shown in settings matches the release being
+        // tested; bump this fallback for the next release when no tag is supplied.
         //
         // This is the ONLY place a version is written down. Everything that needs to say
         // what it is — the User-Agent this app sends, and anything added later — reads
@@ -30,7 +30,7 @@ android {
         // does not give a number to derive one from. CI_PIPELINE_IID is monotonic per
         // project, which is exactly the guarantee needed and nothing more.
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("CI_COMMIT_TAG")?.removePrefix("v") ?: "0.9.89-dev"
+        versionName = System.getenv("CI_COMMIT_TAG")?.removePrefix("v") ?: "beta4"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "New Rear UI"

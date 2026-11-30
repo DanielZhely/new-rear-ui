@@ -49,12 +49,19 @@ class GuestWidthOtherRearsTest {
         org.junit.Assert.assertEquals(336, GuestWidth.min(RearGeometry(976, 596, 296, 110, 450)))
     }
 
-    @Test fun `round keys stay round where panel units are stretched unevenly`() {
+    @Test fun `wide keys keep their proportions where panel units are stretched unevenly`() {
         val proMax = RearGeometry(976, 596, 296, 110, 450)
         val aspect = proMax.fitY / proMax.fitX
-        val k = PortalSheet.keypad(proMax.cutoutUnits, aspect)
+        val k = PortalSheet.keypad(
+            proMax.cutoutUnits,
+            aspect,
+            screenCornerX = proMax.cornerPx / proMax.fitX,
+            screenCornerY = proMax.cornerPx / proMax.fitY,
+        )
         val key = k.keys[0]
-        // On the glass: width × fitX equals height × fitY.
-        org.junit.Assert.assertEquals(key.height * proMax.fitY, key.width * proMax.fitX, 0.01f)
+        // On the glass: the pill remains 1.5 times as wide as it is tall.
+        org.junit.Assert.assertEquals(key.height * proMax.fitY * 1.5f, key.width * proMax.fitX, 0.01f)
+        org.junit.Assert.assertEquals(proMax.cornerPx.toFloat(), k.cornerRadiusX * proMax.fitX, 0.01f)
+        org.junit.Assert.assertEquals(proMax.cornerPx.toFloat(), k.cornerRadiusY * proMax.fitY, 0.01f)
     }
 }

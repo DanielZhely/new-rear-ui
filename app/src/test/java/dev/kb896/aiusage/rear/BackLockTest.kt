@@ -1,5 +1,6 @@
 package dev.kb896.aiusage.rear
 
+import dev.kb896.aiusage.Panel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -68,22 +69,28 @@ class BackLockTest {
         assertNull(BackLock.kindOf("nothing here"))
     }
 
-    @Test fun `the keypad is twelve round keys spread from the lenses to the edge, under the line`() {
+    @Test fun `the keypad uses wide keys across the usable area, under the line`() {
         val k = PortalSheet.keypad(296f)
         assertEquals(12, k.keys.size)
         assertTrue(k.keys.all { it.left >= 296f && it.top > k.titleY && it.bottom <= PortalSheet.FULL && it.right <= 904f })
-        assertTrue(k.keys.all { kotlin.math.abs(it.width - it.height) < 0.01f })
-        assertTrue(k.keys[0].height > 110f)
-        // The same gap across as down, the block centred under the line.
-        val across = k.keys[1].left - k.keys[0].right
-        val down = k.keys[3].top - k.keys[0].bottom
-        assertEquals(across, down, 0.01f)
-        assertEquals(k.centerX, (k.keys[0].left + k.keys[2].right) / 2, 0.01f)
+        assertTrue(k.keys.all { it.width > it.height })
+        assertTrue(k.keys[0].height > 100f)
+        assertEquals(k.keys[0].top, PortalSheet.FULL - k.keys[9].bottom, 0.01f)
+        // Wide pills leave visible gutters; the whole column remains tappable.
+        val area = PortalSheet.keypadArea(296f)
+        assertEquals(PortalSheet.FULL - area.bottom - 8f, Panel.WIDTH - area.right, 0.01f)
+        assertEquals(PortalSheet.lockArea(296f).left + 8f, area.left, 0.01f)
+        assertTrue(k.keys[0].width < area.width / 3)
+        assertEquals(area.left + area.width / 6, k.keys[0].centerX, 0.01f)
+        assertEquals(area.right - area.width / 6, k.keys[2].centerX, 0.01f)
         assertEquals('1', PortalSheet.keyDigit(0))
         assertEquals('0', PortalSheet.keyDigit(PortalSheet.KEY_ZERO))
         assertNull(PortalSheet.keyDigit(PortalSheet.KEY_OK))
         val five = k.keys[4]
         assertEquals(4, PortalSheet.keyAt(k, five.centerX, five.centerY))
+        assertEquals(0, PortalSheet.keyAt(k, area.left, k.keys[0].centerY, 296f))
+        assertEquals(2, PortalSheet.keyAt(k, area.right, k.keys[0].centerY, 296f))
+        assertEquals(4, PortalSheet.keyAt(k, five.centerX, (k.keys[4].bottom + k.keys[7].top) / 2, 296f))
         assertEquals(-1, PortalSheet.keyAt(k, 10f, 10f))
     }
 }

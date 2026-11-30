@@ -9,9 +9,18 @@ class PanelConfigAlwaysOnTest {
     @Test
     fun `always-on is off by default, and a config written before it still decodes`() {
         assertFalse(PanelConfig().alwaysOn)
+        assertFalse(PanelConfig().skipWakeSlider)
         val old = Json { ignoreUnknownKeys = true }.decodeFromString(PanelConfig.serializer(), "{}")
         assertFalse(old.alwaysOn)
+        assertFalse(old.skipWakeSlider)
         val on = Json.decodeFromString(PanelConfig.serializer(), Json.encodeToString(PanelConfig.serializer(), PanelConfig(alwaysOn = true)))
         assertEquals(true, on.alwaysOn)
+    }
+
+    @Test
+    fun `wake slider preference survives config serialization`() {
+        val saved = Json.encodeToString(PanelConfig.serializer(), PanelConfig(skipWakeSlider = true))
+        val restored = Json.decodeFromString(PanelConfig.serializer(), saved)
+        assertEquals(true, restored.skipWakeSlider)
     }
 }

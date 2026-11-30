@@ -49,6 +49,7 @@ import dev.kb896.aiusage.rear.BannerTime
 import dev.kb896.aiusage.rear.RearActivity
 import dev.kb896.aiusage.rear.RearThemeLook
 import dev.kb896.aiusage.rear.Weather
+import dev.kb896.aiusage.service.UpdateCheck
 import dev.kb896.aiusage.ui.glass.Silk
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -231,6 +232,58 @@ private fun MiuixPinnedHeader(activity: MainActivity) {
 
 private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
     val status = activity.uiShizukuState.value
+    val update = activity.uiUpdateState.value
+    val release = update.release
+    val hasUpdate = release?.let { UpdateCheck.newer(it.tag, UpdateCheck.version(activity)) } == true
+    item(key = "card_updates") {
+        MiuixSectionCard(title = if (hasUpdate) "Update available" else "Updates") {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = when {
+                        update.checking -> "Checking GitHub for a new release…"
+                        update.error != null -> "Couldn't check for updates: ${update.error}"
+                        hasUpdate -> "New Rear UI ${release!!.name} (${release.tag}) is available. You have ${UpdateCheck.version(activity)}."
+                        release != null -> "You're up to date. Latest release: ${release.name} (${release.tag})."
+                        update.checked -> "You're up to date."
+                        else -> "Check GitHub Releases for a newer version."
+                    },
+                    fontSize = 14.sp,
+                    color = if (update.error != null) Color(Panel.Palette.CRIT)
+                    else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                if (hasUpdate) {
+                    val notes = UpdateCheck.plain(release!!.notes)
+                        .lineSequence()
+                        .filter { it.isNotBlank() }
+                        .take(3)
+                        .joinToString("\n")
+                    if (notes.isNotBlank()) {
+                        Text(
+                            text = notes,
+                            fontSize = 13.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                    MiuixButton(
+                        text = "View release",
+                        primary = true,
+                        onClick = { activity.openRelease(release!!) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                MiuixButton(
+                    text = if (update.checking) "Checking…" else "Check for updates",
+                    enabled = !update.checking,
+                    onClick = { activity.checkForUpdates(force = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+
     if (!status.running || !status.granted || status.rearDisplayId < 0) {
         item(key = "card_recovery") {
             MiuixSectionCard(title = "Rear display status") {
@@ -1336,16 +1389,16 @@ private fun LazyListScope.aodTabItems(activity: MainActivity) {
     item(key = "aod_power") {
         MiuixSectionCard(title = "Power & wake") {
             MiuixSwitchRow(
-                title = "Keep panel awake",
-                summary = "Stay brightly lit instead of timing out",
-                checked = config.keepPanelAwake,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(keepPanelAwake = on) } },
-            )
-            MiuixSwitchRow(
                 title = "Always-on display",
                 summary = "Show a dim clock, date and badges while idle",
                 checked = config.alwaysOn,
                 onCheckedChange = { on -> activity.writeConfig { it.copy(alwaysOn = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Show unlock slider",
+                summary = "When off, waking from AOD or double-tap sleep opens the main screen directly",
+                checked = !config.skipWakeSlider,
+                onCheckedChange = { show -> activity.writeConfig { it.copy(skipWakeSlider = !show) } },
             )
         }
     }

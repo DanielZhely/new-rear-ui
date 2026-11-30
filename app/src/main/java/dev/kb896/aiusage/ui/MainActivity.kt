@@ -3,6 +3,7 @@ package dev.kb896.aiusage.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -42,16 +43,19 @@ import dev.kb896.aiusage.rear.RearDensity
 import dev.kb896.aiusage.rear.ShizukuBridge
 import dev.kb896.aiusage.service.Graph
 import dev.kb896.aiusage.service.PortalAppsLoader
+import dev.kb896.aiusage.service.UpdateCheck
 import dev.kb896.aiusage.service.UsagePollService
 import dev.kb896.aiusage.service.WeatherPoll
 import dev.kb896.aiusage.ui.video.RearSize
 import dev.kb896.aiusage.ui.video.VideoEditor
 import dev.kb896.aiusage.ui.video.VideoFiles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * The control surface: everything else in the app runs headless (the service,
@@ -76,6 +80,7 @@ class MainActivity : ComponentActivity() {
     internal val uiHasNotificationAccess = mutableStateOf(false)
     internal val uiGeocodingPlace = mutableStateOf(false)
     internal val activeDialog = mutableStateOf<ActiveDialog?>(null)
+    internal val uiUpdateState = mutableStateOf(UpdateCheck.State())
 
     private var previewView: PanelPreviewView? = null
     private var currentTab = TAB_GENERAL
@@ -86,12 +91,14 @@ class MainActivity : ComponentActivity() {
     private val portalPreviewApps = PortalPreviewApps<android.graphics.Bitmap>()
     private var portalPreviewFor: List<String>? = null
     private var portalPreviewJob: Job? = null
+    private var updateCheckJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         uiConfigState.value = loadConfig()
         uiHasNotificationAccess.value = Setup.notificationAccess(this)
+        uiUpdateState.value = UpdateCheck.state(this)
 
         setContent {
             MiuixSettingsApp(activity = this)
@@ -133,6 +140,33 @@ class MainActivity : ComponentActivity() {
         if (graph.bridge.status().granted) graph.bridge.bind()
         refreshStatus()
         buildSetupRows(autoOpen = false)
+        checkForUpdates()
+    }
+
+    internal fun checkForUpdates(force: Boolean = false) {
+        if (updateCheckJob?.isActive == true) return
+        uiUpdateState.value = uiUpdateState.value.copy(checking = true, error = null)
+        updateCheckJob = lifecycleScope.launch {
+            try {
+                if (force) UpdateCheck.checkNow(this@MainActivity)
+                else UpdateCheck.maybe(this@MainActivity)
+                uiUpdateState.value = UpdateCheck.state(this@MainActivity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                uiUpdateState.value = UpdateCheck.state(this@MainActivity).copy(
+                    error = e.message ?: "The release check failed.",
+                )
+            }
+        }
+    }
+
+    internal fun openRelease(release: UpdateCheck.Release) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.url)))
+        } catch (_: ActivityNotFoundException) {
+            toast("No browser is available to open the release page")
+        }
     }
 
     override fun onDestroy() {

@@ -453,7 +453,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private fun drawLock(canvas: Canvas, k: PortalSheet.Keypad, dy: Float, g: Float, look: LockLook) {
         if (look.unlocking >= 0f) { drawUnlock(canvas, k.keys, dy, look.unlocking, round = true); return }
         drawLockLine(canvas, k.centerX, k.infoRight - k.infoLeft, k.titleY + dy, k.dotsY + dy, look)
-        // The keys: circles of the sheet's glass, their figures large.
+        // The keys: rounded pills of the sheet's glass, their figures large.
         val size = text.textSize
         text.textSize = k.keys[0].height * KEY_TEXT
         val km = text.fontMetrics
@@ -461,7 +461,10 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         k.keys.forEachIndexed { i, box ->
             grown(canvas, box.centerX, box.centerY + dy, g) {
                 buttonRect.set(box.left, box.top + dy, box.right, box.bottom + dy)
-                drawButton(canvas, buttonRect, if (look.pressedKey == i) 0.5f else 0f, false, radius = buttonRect.height() / 2, oval = true)
+                drawButton(
+                    canvas, buttonRect, if (look.pressedKey == i) 0.5f else 0f, false,
+                    radius = k.cornerRadiusX, radiusY = k.cornerRadiusY,
+                )
                 val label = when (i) {
                     PortalSheet.KEY_BACK -> "⌫"
                     PortalSheet.KEY_OK -> "OK"
@@ -496,7 +499,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             }
             else -> {
                 text.color = ink
-                canvas.drawText(ellipsize(look.title, room), cx, textY, text)
+                val pinPrompt = look.title.startsWith("Enter PIN")
+                if (pinPrompt) text.textSize = size0 * PIN_PROMPT_SCALE
+                canvas.drawText(ellipsize(look.title, room), cx, textY + if (pinPrompt) PIN_PROMPT_OFFSET_Y else 0f, text)
             }
         }
         text.color = ink
@@ -953,11 +958,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private fun drawButton(
         canvas: Canvas, rect: RectF, on: Float, close: Boolean,
         radius: Float = minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme),
+        radiusY: Float = radius,
         /** The oval in [rect]: a round key on a rear whose panel units are not square (PortalSheet.keypad). */
         oval: Boolean = false,
     ): Boolean {
         buttonShape.rewind()
-        if (oval) buttonShape.addOval(rect, Path.Direction.CW) else buttonShape.addRoundRect(rect, radius, radius, Path.Direction.CW)
+        if (oval) buttonShape.addOval(rect, Path.Direction.CW) else buttonShape.addRoundRect(rect, radius, radiusY, Path.Direction.CW)
         if (theme.isModernFlat) {
             val fill = when {
                 close -> Panel.Palette.CRIT
@@ -1026,6 +1032,8 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         private const val KB_TEXT = 0.34f
         /** The lock's words, as much of the sheet's text size. */
         private const val TITLE_SCALE = 0.72f
+        private const val PIN_PROMPT_SCALE = 0.86f
+        private const val PIN_PROMPT_OFFSET_Y = 4f
         /** A key's figure, as much of the key's height. */
         private const val KEY_TEXT = 0.34f
         private const val DOTS_MAX = 16

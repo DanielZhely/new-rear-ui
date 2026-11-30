@@ -14,6 +14,17 @@ class LockRelightTest {
         assertTrue(LockRelight.relight(wentDarkTogether = true, dozingAtLock = false, guestOnTopAtLock = false))
     }
 
+    @Test fun `an already lit rear panel enters always-on when the front locks`() {
+        assertTrue(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = false,
+                guestOnTopAtLock = false,
+                rearOnAtLock = true,
+            ),
+        )
+    }
+
     @Test fun `a back that went dark on its own, earlier, stays dark`() {
         assertFalse(LockRelight.relight(wentDarkTogether = false, dozingAtLock = false, guestOnTopAtLock = false))
     }
@@ -22,8 +33,47 @@ class LockRelightTest {
         assertFalse(LockRelight.relight(wentDarkTogether = true, dozingAtLock = false, guestOnTopAtLock = true))
     }
 
-    @Test fun `a panel already letting go - double tap, pocket - stays asleep`() {
-        assertFalse(LockRelight.relight(wentDarkTogether = true, dozingAtLock = true, guestOnTopAtLock = false))
+    @Test fun `a double-tap sleeping AOD relights when the front is locked`() {
+        assertTrue(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = true,
+                guestOnTopAtLock = false,
+            ),
+        )
+    }
+
+    @Test fun `a panel switched off for pocket mode stays asleep when the front locks`() {
+        assertFalse(
+            LockRelight.relight(
+                wentDarkTogether = true,
+                dozingAtLock = true,
+                guestOnTopAtLock = false,
+                pocketedAtLock = true,
+            ),
+        )
+    }
+
+    @Test fun `AOD deliberately slept after front unlock wakes again on the next front lock`() {
+        assertTrue(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = true,
+                guestOnTopAtLock = false,
+                sleptAfterUnlock = true,
+            ),
+        )
+    }
+
+    @Test fun `unlock sleep does not reveal a guest app on the locked front screen`() {
+        assertFalse(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = true,
+                guestOnTopAtLock = true,
+                sleptAfterUnlock = true,
+            ),
+        )
     }
 
     @Test fun `not knowing what was on the back is no relight`() {

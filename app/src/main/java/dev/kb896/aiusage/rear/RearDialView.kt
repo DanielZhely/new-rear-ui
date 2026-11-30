@@ -1137,7 +1137,6 @@ class RearDialView(context: Context) : View(context) {
             if (field == value) return
             field = value
             val now = SystemClock.uptimeMillis()
-            aodSliderRevealAt = 0L
             if (value) {
                 closeControlCenterNow() // nothing stays open into always-on
                 aodSince = now; aodWallAt = System.currentTimeMillis(); aodRealAt = SystemClock.elapsedRealtime()
@@ -1208,7 +1207,16 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun backdropFade(now: Long): Float =
-        maxOf(aodFade(now), wakeBlackoutAlpha(now))
+        maxOf(aodFade(now), wakeBlackoutAlpha(now), sleepBackdropFade)
+
+    /** Fades only the configured wallpaper/ground to black during double-tap sleep. */
+    var sleepBackdropFade: Float = 0f
+        set(value) {
+            val fade = value.coerceIn(0f, 1f)
+            if (field == fade) return
+            field = fade
+            invalidate()
+        }
 
     /**
      * A notification lifting the dim while always-on stays on: the veil, the backdrop,
@@ -1263,7 +1271,10 @@ class RearDialView(context: Context) : View(context) {
 
     /** The slider is sliding in or out, held by a finger, or springing back. */
     private fun lockBusy(now: Long): Boolean =
-        (lockAt != 0L && now - lockAt < MEDIA_MS) || lockGrabbed || lockSpringAt != 0L
+        (lockAt != 0L && now - lockAt < lockTransitionMs()) || lockGrabbed || lockSpringAt != 0L
+
+    private fun lockTransitionMs(): Float =
+        if (!locked && aod) AOD_LOCK_RETRACT_MS else MEDIA_MS
 
     /** Where the slider takes touches, in panel pixels: the band, with its slop. */
     fun lockBand(): android.graphics.RectF {
@@ -4189,11 +4200,15 @@ class RearDialView(context: Context) : View(context) {
     private fun scheduleNext() {
         publishMirror()
         if (animating && displayAwake && !frozen(frameNowMs)) {
-            // While AOD is dim and no unlock slider or notification peek is up, the
-            // panel only needs a 5 fps animation cadence. A double tap that raises the
-            // slider, or a bright notification peek, returns to the display's normal vsync.
-            if (aod && !aodPeek && !locked) postInvalidateDelayed(AOD_DIM_FRAME_MS)
-            else postInvalidateOnAnimation()
+            // Let the dimming transition and its first few seconds run at display pace;
+            // once settled, keep animated AOD content on the power-saving cadence.
+            if (aod && !aodPeek && !locked &&
+                SystemClock.uptimeMillis() - aodSince >= AOD_POWER_SAVE_AFTER_MS
+            ) {
+                postInvalidateDelayed(AOD_DIM_FRAME_MS)
+            } else {
+                postInvalidateOnAnimation()
+            }
         }
         removeCallbacks(lockExpiryTick)
         if (aod && locked && !lockExpiredSent && !lockGrabbed && lockSpringAt == 0L && displayAwake) {
@@ -7574,6 +7589,11 @@ class RearDialView(context: Context) : View(context) {
         /** A colour already worked out — the shared button's blend — taken as it is. */
         ink: Int? = null,
     ) {
+        val visibleAlpha = alpha * (1f - sleepBackdropFade)
+        if (visibleAlpha <= 0.004f) {
+            cameraButton = null
+            return
+        }
         val h = CAMERA_H
         val w = h * Glyphs.aspect(PanelIcons.CAMERA, config.theme)
         val centreY = Panel.HEIGHT - MARK_BOTTOM - MARK_H / 2f
@@ -7588,7 +7608,7 @@ class RearDialView(context: Context) : View(context) {
         // centring so the glyph's own right edge lands on CONTENT_RIGHT, where every
         // other right-aligned thing on the panel ends.
         glassButton(
-            canvas, right - w / 2f, bottom - h / 2f, h, discH = MediaLayout.GLYPH_H, alpha = alpha,
+            canvas, right - w / 2f, bottom - h / 2f, h, discH = MediaLayout.GLYPH_H, alpha = visibleAlpha,
         ) { c ->
             extras.color = ink ?: colorFor(key, tint)
             drawIcon(c, PanelIcons.CAMERA, right - w - (h - w) / 2f, bottom - h, h)
@@ -8622,7 +8642,6 @@ class RearDialView(context: Context) : View(context) {
     /** Whether the panel is refusing input, and when the slider began arriving. */
     private var locked = false
     private var lockAt = 0L
-    private var aodSliderRevealAt = 0L
 
     /** Fades the lock slider with the activity's double-tap dim, leaving the clock untouched. */
     var sleepSliderAlpha: Float = 1f
@@ -8732,7 +8751,19 @@ class RearDialView(context: Context) : View(context) {
         locked = true
         syncVideo()
         lockAt = now
-        if (aod) aodSliderRevealAt = now
+        lockProgress = 0f
+        lockSpringAt = 0L
+        lockGrabbed = false
+        invalidate()
+    }
+
+    /** Re-show an AOD slider whose lock is still active but whose affordance is hidden. */
+    fun revealAodLock() {
+        if (!aod || !locked) return
+        val now = SystemClock.uptimeMillis()
+        lockArmedAt = now
+        lockExpiredSent = false
+        lockAt = now
         lockProgress = 0f
         lockSpringAt = 0L
         lockGrabbed = false
@@ -8778,7 +8809,7 @@ class RearDialView(context: Context) : View(context) {
      */
     private fun lockSwap(nowMs: Long): Float {
         if (lockAt == 0L) return if (locked) 1f else 0f
-        val t = (nowMs - lockAt).toFloat() / MEDIA_MS
+        val t = (nowMs - lockAt).toFloat() / lockTransitionMs()
         val to = if (locked) 1f else 0f
         if (t >= 1f) {
             if (!locked && lockProgress != 0f) { lockProgress = 0f; lockSpringAt = 0L } // gone: the thumb rests
@@ -10592,12 +10623,7 @@ class RearDialView(context: Context) : View(context) {
     private fun drawLockOverlay(canvas: Canvas) {
         val lock = lockSwap(frameNowMs)
         if (lock <= 0.001f) return
-        val aodReveal = if (aodSliderRevealAt == 0L) 1f else {
-            val t = ((frameNowMs - aodSliderRevealAt) / AOD_FADE_MS.toFloat()).coerceIn(0f, 1f)
-            if (t < 1f) animating = true
-            t
-        }
-        val alpha = (sleepSliderAlpha * aodReveal).coerceIn(0f, 1f)
+        val alpha = sleepSliderAlpha.coerceIn(0f, 1f)
         if (alpha <= 0.001f) return
         val alphaLayer = if (alpha < 0.999f) {
             canvas.saveLayerAlpha(null, (alpha * 255f).toInt())
@@ -15314,6 +15340,7 @@ class RearDialView(context: Context) : View(context) {
 
     companion object {
         const val AOD_FADE_MS = 500L
+        private const val AOD_POWER_SAVE_AFTER_MS = 5_000L
         private const val AOD_DIM_FRAME_MS = 200L
         /** the battery figure's distance above the clock's figures — see clockBatteryBaseline */
         const val AOD_BATTERY_GAP = 18f
@@ -15745,6 +15772,8 @@ class RearDialView(context: Context) : View(context) {
          * distance reads as lag.
          */
         private const val MEDIA_MS = 200f
+        /** AOD's slider retracts slowly enough to remain visible as it leaves. */
+        private const val AOD_LOCK_RETRACT_MS = 420f
 
         /**
          * The lock's wording and type.

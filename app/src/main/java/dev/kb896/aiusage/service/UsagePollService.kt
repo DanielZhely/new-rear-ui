@@ -28,6 +28,7 @@ import dev.kb896.aiusage.rear.RearActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -38,12 +39,12 @@ import kotlinx.coroutines.launch
  * The engine: polls both accounts on a display-aware cadence (Cadence.kt) and pushes
  * the encoded state to the rear panel. Also owns the respawn watchdog (Task 15 Step
  * 2b, added after the rest of this class was designed and just as load-bearing):
- * the panel is always-on at the user's explicit request (RearActivity holds
- * FLAG_KEEP_SCREEN_ON unconditionally), so it no longer dies to the system's
- * display timeout — but it can still be killed by memory pressure, a crash, or a
- * reboot. A dead activity runs no code and cannot revive itself, so this service
- * checks for that on every tick and re-places it through the one verified path,
- * ShizukuBridge.show(). See ensurePlaced() for the two guards that matter there.
+ * the panel keeps FLAG_KEEP_SCREEN_ON while active, including while resting in
+ * always-on; only an explicit AOD sleep lets the system turn the rear display off.
+ * The activity can still be killed by memory pressure, a crash, or a reboot. A dead
+ * activity runs no code and cannot revive itself, so this service checks for that on
+ * every tick and re-places it through the one verified path, ShizukuBridge.show().
+ * See ensurePlaced() for the two guards that matter there.
  */
 class UsagePollService : Service() {
 
@@ -127,6 +128,8 @@ class UsagePollService : Service() {
 
     /** When the rear display last went dark, for telling a lock's sleep from an earlier one. */
     @Volatile private var rearWentOffAt = 0L
+    @Volatile private var rearSleptAfterUnlock = false
+    private var aodUnlockSleepJob: Job? = null
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
@@ -235,10 +238,6 @@ class UsagePollService : Service() {
             }
         }
         ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
-            addAction(Intent.ACTION_POWER_CONNECTED)
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
             // RearActivity shouting that it has landed on the wrong display. It cannot
             // move itself — moveRootTaskToDisplay needs shell privileges — so it tells
             // us and we go through Shizuku. Handled on the same path as the screen
@@ -248,6 +247,7 @@ class UsagePollService : Service() {
             // it comes here: the Shizuku binding lives in this process and the panel's
             // does not.
             addAction(RearActivity.ACTION_OPEN_CAMERA)
+            addAction(RearActivity.ACTION_AOD_SLEEP)
             // And its transport buttons, for the same reason again.
             addAction(RearActivity.ACTION_MEDIA_COMMAND)
             // The panel telling us it has let its display go, or taken it back.
@@ -266,6 +266,14 @@ class UsagePollService : Service() {
             // The panel's list of notifications, for the shell's over any page.
             addAction(RearActivity.ACTION_NOTICES_LIST)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        // These are protected system broadcasts. Keep them separate from our private
+        // receiver so USER_PRESENT reaches us while the front display is unlocked.
+        ContextCompat.registerReceiver(this, deviceStateReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_EXPORTED)
         // This process may be new while the panel is not: the bridge starts unguarded, and the
         // panel says its guard only when it changes. Asked for again now that ACTION_GUARDED
         // is heard, so a pocket-locked panel stays guarded across a restart of this process.
@@ -355,6 +363,23 @@ class UsagePollService : Service() {
         return getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
     }
 
+    private fun scheduleAodSleepAfterUnlock(source: String) {
+        if (!config().alwaysOn) return
+        aodUnlockSleepJob?.cancel()
+        Log.i(TAG, "front unlocked via $source; starting five-second AOD timeout")
+        aodUnlockSleepJob = scope.launch {
+            delay(AOD_SLEEP_AFTER_UNLOCK_MS)
+            if (!config().alwaysOn || screenOffOrLocked()) {
+                Log.i(TAG, "AOD unlock timeout cancelled because the front locked or AOD was disabled")
+                return@launch
+            }
+            Log.i(TAG, "front remains unlocked after five seconds; asking the AOD panel to sleep")
+            sendBroadcast(
+                Intent(RearActivity.ACTION_AOD_UNLOCK_TIMEOUT).setPackage(packageName),
+            )
+        }
+    }
+
     private fun panelOn(): Boolean =
         displays.getDisplay(Panel.DISPLAY_ID)?.state == Display.STATE_ON
 
@@ -367,15 +392,97 @@ class UsagePollService : Service() {
      * Dispatchers.Default with no installed handler. Cancellation must still
      * propagate normally, so it is rethrown rather than logged.
      */
-    /**
-     * Fires on lock and unlock. Both are moments the system re-evaluates which
-     * activity shows over the keyguard, and both are when the panel was observed
-     * jumping to the front screen — so the corrective check runs immediately rather
-     * than waiting out the watchdog interval, which would leave the lock screen
-     * covered for up to 20 seconds. Makes no network call.
-     */
+    /** Handles private requests from the rear activity that need this process's bridge. */
+    private val deviceStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    aodUnlockSleepJob?.cancel()
+                    aodUnlockSleepJob = null
+                    if (config().alwaysOn) {
+                        val lockedAt = android.os.SystemClock.elapsedRealtime()
+                        val bridge = Graph.of(this@UsagePollService).bridge
+                        val dozingAtLock = bridge.dozingOrNull()
+                        val guestAtLock = bridge.guestOnTop()
+                        val pocketedAtLock = bridge.isPocketed()
+                        val sleptAfterUnlock = rearSleptAfterUnlock
+                        val rearOnAtLock = panelOn()
+                        rearSleptAfterUnlock = false
+                        scope.launch {
+                            delay(RELIGHT_AFTER_LOCK_MS)
+                            if (!screenOffOrLocked()) return@launch
+                            val together = kotlin.math.abs(rearWentOffAt - lockedAt) <= WENT_DARK_TOGETHER_MS
+                            if (LockRelight.relight(
+                                    together,
+                                    dozingAtLock,
+                                    guestAtLock,
+                                    sleptAfterUnlock,
+                                    rearOnAtLock,
+                                    pocketedAtLock,
+                                )
+                            ) {
+                                Log.i(TAG, "the front locked — showing always-on on the rear display")
+                                if (panelOn()) {
+                                    sendBroadcast(
+                                        Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName),
+                                    )
+                                } else {
+                                    bridge.wake("always-on after the lock")
+                                }
+                            } else if (together) {
+                                Log.i(TAG, "the front locked and took the back with it — left dark " +
+                                    "(asleep on purpose: $dozingAtLock, a guest on top: $guestAtLock)")
+                            }
+                        }
+                    }
+                }
+                Intent.ACTION_USER_PRESENT -> scheduleAodSleepAfterUnlock("USER_PRESENT")
+                Intent.ACTION_POWER_CONNECTED -> {
+                    if (Graph.of(this@UsagePollService).bridge.wake("the charger")) {
+                        sendBroadcast(
+                            Intent(RearActivity.ACTION_LOCK).setPackage(packageName),
+                        )
+                    }
+                    return
+                }
+            }
+            safeSupervise()
+        }
+    }
+
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == RearActivity.ACTION_AOD_SLEEP) {
+                val afterUnlock = intent.getBooleanExtra(
+                    RearActivity.EXTRA_AOD_SLEEP_AFTER_UNLOCK,
+                    false,
+                )
+                rearSleptAfterUnlock = afterUnlock
+                scope.launch(Dispatchers.IO) {
+                    val bridge = Graph.of(this@UsagePollService).bridge
+                    bridge.setDozing(true)
+                    if (bridge.pocketSleep()) {
+                        bridge.pocketEnd(light = false)
+                        Log.i(TAG, if (afterUnlock) {
+                            "AOD unlock timeout: rear power group slept"
+                        } else {
+                            "AOD double tap: rear power group slept"
+                        })
+                    } else {
+                        rearSleptAfterUnlock = false
+                        bridge.setDozing(false)
+                        Log.w(TAG, if (afterUnlock) {
+                            "AOD unlock timeout: rear power-group sleep was refused"
+                        } else {
+                            "AOD double tap: rear power-group sleep was refused"
+                        })
+                        sendBroadcast(
+                            Intent(RearActivity.ACTION_AOD_SLEEP_FAILED).setPackage(packageName),
+                        )
+                    }
+                }
+                return
+            }
             // The camera is not a placement problem, so it does not go through the
             // supervisor: that path exists to get the panel back where it belongs, and
             // running it here would have a camera tap second-guessing the panel's
@@ -480,46 +587,6 @@ class UsagePollService : Service() {
                 // And anything in this process that only matters when somebody can see
                 // the panel. See PanelAwake — it releases whatever was put off.
                 PanelAwake.setDozing(dozing)
-                return
-            }
-            // LOCKING THE FRONT PUTS THE BACK INTO ALWAYS-ON, not out. HyperOS sends the rear
-            // display to sleep with the main one on the power button ("Secondary Display
-            // gotosleep by power button") and, its own rear always-on being off, straight
-            // to dark ("aod is close, and just go to sleep directly"). With the panel's
-            // always-on switched on, the back is lit again a moment later and the panel,
-            // woken with always-on on, goes into it — the slider up, the page dimmed.
-            // Only when the back went dark WITH the front, and only over the panel itself,
-            // awake: a guest on top at the lock is not lit at full brightness on a locked
-            // phone, and a panel already letting the back go (the double tap, pocket mode)
-            // stays asleep — both read NOW, at the lock, before the sleep can change them
-            // (LockRelight). And never over the other build's panel (ShizukuBridge.wake).
-            // Not returned from — the lock's own supervision below still runs.
-            if (intent?.action == Intent.ACTION_SCREEN_OFF && config().alwaysOn) {
-                val lockedAt = android.os.SystemClock.elapsedRealtime()
-                val bridge = Graph.of(this@UsagePollService).bridge
-                val dozingAtLock = bridge.dozingOrNull()
-                val guestAtLock = bridge.guestOnTop()
-                scope.launch {
-                    delay(RELIGHT_AFTER_LOCK_MS)
-                    val together = kotlin.math.abs(rearWentOffAt - lockedAt) <= WENT_DARK_TOGETHER_MS
-                    if (LockRelight.relight(together, dozingAtLock, guestAtLock)) {
-                        Log.i(TAG, "the front locked and took the back with it — always-on instead")
-                        bridge.wake("always-on after the lock")
-                    } else if (together) {
-                        Log.i(TAG, "the front locked and took the back with it — left dark " +
-                            "(asleep on purpose: $dozingAtLock, a guest on top: $guestAtLock)")
-                    }
-                }
-            }
-            if (intent?.action == Intent.ACTION_POWER_CONNECTED) {
-                // Same reasoning as the notification path: only a panel that was dark
-                // gets locked. Plugging in a phone you are holding and watching the cell
-                // fill should not cost you a swipe.
-                if (Graph.of(this@UsagePollService).bridge.wake("the charger")) {
-                    sendBroadcast(
-                        Intent(RearActivity.ACTION_LOCK).setPackage(packageName),
-                    )
-                }
                 return
             }
             // A transport button on the back of the phone. Also not a placement problem,
@@ -808,6 +875,7 @@ class UsagePollService : Service() {
         pocket = null
         media?.stop()
         media = null
+        try { unregisterReceiver(deviceStateReceiver) } catch (_: Exception) {}
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         runCatching { contentResolver.unregisterContentObserver(brightnessWatch) }
         runCatching { contentResolver.unregisterContentObserver(quickWatch) }
@@ -840,8 +908,10 @@ class UsagePollService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
-        /** How long after the lock the back is lit again: past HyperOS's own sleep of it. */
-        private const val RELIGHT_AFTER_LOCK_MS = 700L
+        /** Keep the rear AOD visible briefly after the front is unlocked, then sleep it. */
+        private const val AOD_SLEEP_AFTER_UNLOCK_MS = 5_000L
+        /** Let HyperOS finish sleeping the back, then relight it into always-on one second after lock. */
+        private const val RELIGHT_AFTER_LOCK_MS = 1_000L
         /** The back counts as having gone dark with the front within this of the lock. */
         private const val WENT_DARK_TOGETHER_MS = 1_500L
         /**

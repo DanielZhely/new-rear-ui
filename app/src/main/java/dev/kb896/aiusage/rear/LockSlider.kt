@@ -129,7 +129,7 @@ object LockSlider {
      * a rejection; one that falls reads as a thing with weight that was not carried far
      * enough — which is the truth, and is also the instruction.
      */
-    const val SPRING_MS = 260f
+    const val SPRING_MS = 420f
 
     /**
      * How much bigger the indicator gets while it is held.

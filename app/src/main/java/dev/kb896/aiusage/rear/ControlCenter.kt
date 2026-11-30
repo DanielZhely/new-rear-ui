@@ -21,11 +21,11 @@ object ControlCenter {
      * edge width and too tight here: a finger on the back of a phone lands short of the
      * glass's rounded top edge.
      *
-     * WIDENED, 48 to 64 (the owner, 2026-11-22; 96 tried first and "too big"): in a case the edge is further still from the
-     * finger, and a pull meant for the control centre, the notifications or the apps turned the
-     * pages instead. The notifications' pull and the apps' go by this too (NoticeShade, PortalPull).
+     * Widened to 88 so a pull can start a little farther from the top or bottom edge, where
+     * fingers naturally land short of the glass. The notifications and app drawer use the same
+     * edge width (NoticeShade, PortalPull).
      */
-    const val EDGE = 64f
+    const val EDGE = 88f
     /**
      * How far a pull travels from shut to open: three quarters of the panel's height. At 260 (under
      * half) it came twice as fast as the finger; the whole height was too long a pull (the owner,

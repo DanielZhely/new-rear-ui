@@ -159,6 +159,10 @@ class LockSliderTest {
         assertFalse(LockSlider.unlocks(LockSlider.progressFrom(0f, LockSlider.travel(h) / 2f, h)))
     }
 
+    @Test fun `an incomplete swipe has a visible retraction`() {
+        assertTrue("the return spring should be visibly slower than a tap response", LockSlider.SPRING_MS >= 400f)
+    }
+
     /** The travel is long — that is what makes this deliberate rather than lucky. */
     @Test fun `the travel is a real distance`() {
         val usable = Panel.WIDTH - Panel.CUTOUT_RIGHT.toFloat()

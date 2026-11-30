@@ -353,7 +353,12 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** One run's paints and painter, so an overlapping run shares nothing mutable of ours. */
     private inner class Renderer {
         private val sheetPainter = PortalSheetPainter(PanelTheme.GLASS, face)
-        private val keypad = PortalSheet.keypad(rear.cutoutUnits, rear.fitY / rear.fitX)
+        private val keypad = PortalSheet.keypad(
+            rear.cutoutUnits,
+            rear.fitY / rear.fitX,
+            screenCornerX = rear.cornerPx / rear.fitX,
+            screenCornerY = rear.cornerPx / rear.fitY,
+        )
         private val dots = PortalSheet.patternGrid(rear.cutoutUnits, rear.fitY / rear.fitX)
         private val keyboards = HashMap<Int, PortalSheet.Keyboard>()
         private var frameLook = look

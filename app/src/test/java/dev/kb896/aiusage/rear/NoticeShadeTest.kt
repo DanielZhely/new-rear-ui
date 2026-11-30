@@ -14,14 +14,15 @@ class NoticeShadeTest {
         endPull(400f, 100)
     }
 
-    @Test fun `the pull is the top edge's right half, the control centre keeps the left`() {
+    @Test fun `the pull is the top edge's left half, the control centre keeps the right`() {
         val mid = left + (904f - left) / 2f
-        assertTrue(NoticeShade.startsPull(mid + 1f, 20f, left))
-        assertTrue(NoticeShade.startsPull(900f, 20f, left))
-        assertFalse(NoticeShade.startsPull(mid - 1f, 20f, left))
-        assertFalse(NoticeShade.startsPull(mid + 1f, 110f, left))
-        assertTrue(ControlCenter.startsPull(mid - 1f, 20f, left))
-        assertFalse(ControlCenter.startsPull(mid + 1f, 20f, left))
+        assertTrue(NoticeShade.startsPull(mid - 80f, 20f, left))
+        assertTrue(NoticeShade.startsPull(mid - 80f, 80f, left))
+        assertTrue(NoticeShade.startsPull(320f, 20f, left))
+        assertFalse(NoticeShade.startsPull(mid + 1f, 20f, left))
+        assertFalse(NoticeShade.startsPull(mid - 80f, 100f, left))
+        assertTrue(ControlCenter.startsPull(mid + 80f, 20f, left))
+        assertFalse(ControlCenter.startsPull(mid - 1f, 20f, left))
     }
 
     @Test fun `past halfway it opens, short of it it springs back`() {

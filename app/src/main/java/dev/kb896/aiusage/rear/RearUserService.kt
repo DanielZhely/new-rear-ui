@@ -2891,6 +2891,8 @@ class RearUserService : IRearService.Stub {
             if (pillTouch(e)) return
             // A pattern lock's dots take their finger before anything reads it as a pull.
             if (patternTouch(e)) return
+            // PIN taps are handled from raw contacts, without the sheet gesture's short tap timeout.
+            if (pinKeyTouch(e)) return
             // The control centre over a guest takes its own first: its top pull, and every
             // finger while it is down (ShellControlCenter.touch).
             // The keypad up over them: its fingers are its own, not the panes' waiting under it.
@@ -3781,7 +3783,7 @@ class RearUserService : IRearService.Stub {
         if (sheetLocked) when (lockMode()) {
             BackLock.Kind.PASSWORD -> PortalSheet.kbKeyAt(PortalSheet.keyboard(shellSheet?.lensRight ?: geometry.cutoutUnits, kbPage), x, y)
             BackLock.Kind.PATTERN -> -1
-            else -> PortalSheet.keyAt(keypadNow(), x, y)
+            else -> PortalSheet.keyAt(keypadNow(), x, y, shellSheet?.lensRight ?: geometry.cutoutUnits)
         }.let { if (it < 0) -1 else PortalSheetPainter.PRESS_KEY + it }
         else when (val hit = PortalSheet.hit(layout, x, y, PortalSheet.scroll(at), pager.position(android.os.SystemClock.uptimeMillis()))) {
             is PortalSheet.Hit.Button -> hit.index
@@ -4558,6 +4560,10 @@ class RearUserService : IRearService.Stub {
     private var patternCells: List<Int> = emptyList()
     private var patternFinger: Pair<Float, Float>? = null
     private var patternActive = false
+    private var pinKeyDown = -1
+    private var pinKeyDownX = 0f
+    private var pinKeyDownY = 0f
+    private var pinKeyCancelled = false
 
     /**
      * DEBUG BUILDS ONLY: a lock to try without the phone's own (`setprop debug.magicrear.lockdemo
@@ -4728,6 +4734,8 @@ class RearUserService : IRearService.Stub {
         patternCells = emptyList()
         patternFinger = null
         patternActive = false
+        pinKeyDown = -1
+        pinKeyCancelled = false
     }
 
     /**
@@ -4771,6 +4779,59 @@ class RearUserService : IRearService.Stub {
         return true
     }
 
+    /** A PIN key, read from raw contacts so long taps and small touch jitter aren't dropped. */
+    private fun pinKeyTouch(e: RearTouches.Event): Boolean {
+        val tracking = pinKeyDown >= 0
+        if (!sheetUp || !sheetLocked || lockChecking || lockMode() != BackLock.Kind.PIN) {
+            pinKeyDown = -1
+            pinKeyCancelled = false
+            return false
+        }
+        if (!tracking && (e !is RearTouches.Down || motion.settled(e.atMs) == null)) return false
+        when (e) {
+            is RearTouches.Down -> {
+                val lens = shellSheet?.lensRight ?: geometry.cutoutUnits
+                val key = PortalSheet.keyAt(keypadNow(), e.x, e.y, lens)
+                if (key < 0) return false
+                pinKeyDown = key
+                pinKeyDownX = e.x
+                pinKeyDownY = e.y
+                pinKeyCancelled = false
+                setPressed(PortalSheetPainter.PRESS_KEY + key)
+                pokePanel()
+            }
+            is RearTouches.Move -> {
+                if (maxOf(kotlin.math.abs(e.x - pinKeyDownX), kotlin.math.abs(e.y - pinKeyDownY)) > EdgeGestures.SLOP * 2) {
+                    pinKeyCancelled = true
+                    setPressed(-1)
+                }
+            }
+            is RearTouches.Up -> {
+                val key = pinKeyDown
+                val cancelled = pinKeyCancelled
+                pinKeyDown = -1
+                pinKeyCancelled = false
+                setPressed(-1)
+                if (!cancelled) applyPinKey(key, e.atMs)
+            }
+        }
+        return true
+    }
+
+    private fun applyPinKey(key: Int, atMs: Long) {
+        steady(atMs)
+        pokePanel()
+        if (lockChecking) return
+        when (key) {
+            PortalSheet.KEY_BACK -> lockEntry.back()
+            PortalSheet.KEY_OK -> { submitLock(); return }
+            else -> PortalSheet.keyDigit(key)?.let {
+                if (lockEntry.add(it)) { lockMessage = null; lockWrong = false }
+            }
+        }
+        pushLock()
+    }
+
     /** A tap on the locked sheet: a key, or off the keypad's side a shut. Under [sheetLock]. */
     private fun lockTap(x: Float, y: Float, atMs: Long) {
         val lens = shellSheet?.lensRight ?: geometry.cutoutUnits
@@ -4803,17 +4864,9 @@ class RearUserService : IRearService.Stub {
             }
             else -> {
                 val k = keypadNow()
-                val key = PortalSheet.keyAt(k, x, y)
+                val key = PortalSheet.keyAt(k, x, y, lens)
                 if (key < 0) { if (x < k.keys.first().left - 24f) shutSheet(atMs, null) else steady(atMs); return }
-                steady(atMs)
-                pokePanel()
-                if (lockChecking) return
-                when (key) {
-                    PortalSheet.KEY_BACK -> lockEntry.back()
-                    PortalSheet.KEY_OK -> { submitLock(); return }
-                    else -> PortalSheet.keyDigit(key)?.let { if (lockEntry.add(it)) { lockMessage = null; lockWrong = false } }
-                }
-                pushLock()
+                applyPinKey(key, atMs)
             }
         }
     }

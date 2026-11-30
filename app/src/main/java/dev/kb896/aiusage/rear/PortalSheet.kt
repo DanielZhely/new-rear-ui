@@ -430,52 +430,76 @@ object PortalSheet {
     // the edge, the keys: round, a phone's three by four, spread over all of it.
 
     /**
-     * The keypad's keys (1–9, then back, 0, enter), each a circle's square, and the line at the top:
+     * The keypad's keys (1–9, then back, 0, enter), each a rounded pill, and the line at the top:
      * [titleY] its baseline (the dots' and the message's too), centred on [centerX] between
      * [infoLeft] and [infoRight] — the room the keys below have.
      */
     data class Keypad(
         val keys: List<Box>, val titleY: Float, val dotsY: Float, val messageY: Float, val centerX: Float,
-        val infoLeft: Float, val infoRight: Float,
+        val infoLeft: Float, val infoRight: Float, val cornerRadiusX: Float, val cornerRadiusY: Float,
     )
 
     const val KEY_BACK = 9
     const val KEY_ZERO = 10
     const val KEY_OK = 11
     private const val KEY_SPACING = 14f
+    private const val KEY_WIDTH_TO_HEIGHT = 1.5f
     private const val KEY_PAD = 12f
+    private const val KEYPAD_SHIFT_X = 8f
     /** The line at the top: its baseline, and where the keys start under it. */
     private const val LINE_Y = 30f
     private const val KEYS_TOP = 46f
+    private const val KEYS_BOTTOM = Panel.HEIGHT - KEYS_TOP
 
     /** Where the lock's keys or dots go: from the lenses' gap to the edge, under the line. */
     fun lockArea(lensRight: Float) = Box(lensRight + LENS_GAP, KEYS_TOP, Panel.WIDTH - KEY_PAD, Panel.HEIGHT - KEY_PAD)
 
+    /** PIN keypad area: its right margin matches its bottom margin; the camera-side margin is ignored. */
+    fun keypadArea(lensRight: Float) = Box(
+        lockArea(lensRight).left + KEYPAD_SHIFT_X,
+        KEYS_TOP,
+        Panel.WIDTH - KEYS_TOP + KEYPAD_SHIFT_X,
+        KEYS_BOTTOM,
+    )
+
     /**
      * The keypad right of lenses ending at [lensRight], in panel units. [aspect]: the rear's real
-     * pixels down over across per panel unit (RearGeometry.fitY / fitX) — panel units are stretched
-     * to the rear one way across and another down, so a key [aspect] times as wide as tall in them
-     * is round on the glass, on every model.
+     * pixels down over across per panel unit (RearGeometry.fitY / fitX), so the pills stay the
+     * same physical proportions across rear-display models.
      */
-    fun keypad(lensRight: Float, aspect: Float = 1f): Keypad {
-        val a = lockArea(lensRight)
-        // As big as the height allows, the same gap across as down (spread over the width they
-        // stood far apart across and close down, which looked wrong), the block centred.
+    fun keypad(
+        lensRight: Float,
+        aspect: Float = 1f,
+        screenCornerX: Float = 97f,
+        screenCornerY: Float = 97f,
+    ): Keypad {
+        val a = keypadArea(lensRight)
+        // As big as the height allows, with the three columns spread across the usable width.
         val d = (a.height - 3 * KEY_SPACING) / 4
-        val dw = d * aspect
-        val gw = KEY_SPACING * aspect
-        val blockW = 3 * dw + 2 * gw
-        val left = a.centerX - blockW / 2
+        val columnPitch = a.width / 3f
+        val dw = minOf(d * aspect * KEY_WIDTH_TO_HEIGHT, columnPitch - KEY_SPACING * 2 * aspect)
+        val left = a.left + (columnPitch - dw) / 2f
         val keys = (0 until 12).map { i ->
-            val l = left + (i % 3) * (dw + gw)
+            val l = left + (i % 3) * columnPitch
             val t = a.top + (i / 3) * (d + KEY_SPACING)
             Box(l, t, l + dw, t + d)
         }
-        return Keypad(keys, titleY = LINE_Y, dotsY = LINE_Y - 6f, messageY = LINE_Y, centerX = a.centerX, infoLeft = a.left, infoRight = a.right)
+        return Keypad(
+            keys, titleY = LINE_Y, dotsY = LINE_Y - 6f, messageY = LINE_Y, centerX = a.centerX,
+            infoLeft = a.left, infoRight = a.right, cornerRadiusX = screenCornerX, cornerRadiusY = screenCornerY,
+        )
     }
 
-    /** The key under [x], [y] on [k]; -1 for none. */
-    fun keyAt(k: Keypad, x: Float, y: Float): Int = k.keys.indexOfFirst { it.contains(x, y) }
+    /** The nearest key in the usable keypad grid; hit targets fill the gaps between the drawn keys. */
+    fun keyAt(k: Keypad, x: Float, y: Float, lensRight: Float = Panel.CUTOUT_RIGHT.toFloat()): Int {
+        val area = keypadArea(lensRight)
+        if (x !in area.left..area.right) return -1
+        val rows = (0 until 4).map { row -> k.keys[row * 3].centerY }
+        val row = rows.indices.minByOrNull { kotlin.math.abs(rows[it] - y) } ?: return -1
+        if (y !in KEYS_TOP.toFloat()..KEYS_BOTTOM.toFloat()) return -1
+        val col = (0 until 3).minByOrNull { column -> kotlin.math.abs(k.keys[row * 3 + column].centerX - x) } ?: return -1
+        return row * 3 + col
+    }
 
     /** What key [i] types: its digit, or null for back and enter. */
     fun keyDigit(i: Int): Char? = when (i) {

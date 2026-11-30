@@ -10,15 +10,25 @@ package dev.kb896.aiusage.service
  *
  *  - a GUEST app on top (App Portal), shown at full brightness on a locked phone, in a hand or
  *    a pocket, where the panel's always-on would have been a dimmed page under a slider;
- *  - a panel that was already letting the back go — dimming after a double tap, asleep in the
- *    pocket — which the relight woke straight back up.
+ *  - a panel switched off specifically by pocket mode.
  *
  * Both are read AT the lock, not when the relight is due: by then the sleep itself may have
- * changed them (the panel answers its display going dark). Not knowing either — a new app
- * process the panel has not spoken to yet, no service to ask — is no relight: a back left dark
- * is the safe way to be wrong on a locked phone.
+ * changed them (the panel answers its display going dark). With AOD enabled, even a rear panel
+ * deliberately asleep is brought back after the front locks, unless pocket mode or a guest app
+ * explicitly owns the display. Not knowing whether the panel was dozing is still no relight.
  */
 object LockRelight {
-    fun relight(wentDarkTogether: Boolean, dozingAtLock: Boolean?, guestOnTopAtLock: Boolean?): Boolean =
-        wentDarkTogether && dozingAtLock == false && guestOnTopAtLock == false
+    fun relight(
+        wentDarkTogether: Boolean,
+        dozingAtLock: Boolean?,
+        guestOnTopAtLock: Boolean?,
+        sleptAfterUnlock: Boolean = false,
+        rearOnAtLock: Boolean = false,
+        pocketedAtLock: Boolean = false,
+    ): Boolean =
+        guestOnTopAtLock == false &&
+            !pocketedAtLock &&
+            (sleptAfterUnlock ||
+                (dozingAtLock != null &&
+                    (dozingAtLock || wentDarkTogether || rearOnAtLock)))
 }

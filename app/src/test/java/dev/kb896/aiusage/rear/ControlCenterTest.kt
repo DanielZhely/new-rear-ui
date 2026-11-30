@@ -8,12 +8,13 @@ import org.junit.Test
 /** The control centre: where it is pulled from, how it opens, and the brightness cell's numbers. */
 class ControlCenterTest {
 
-    @Test fun `it is pulled from the very top edge, over the left half of the usable area`() {
-        assertTrue(ControlCenter.startsPull(x = 320f, y = 4f, left = 296f))
-        assertTrue(ControlCenter.startsPull(x = 590f, y = 60f, left = 296f))
-        assertFalse("below the edge", ControlCenter.startsPull(x = 320f, y = 110f, left = 296f))
+    @Test fun `it is pulled from the very top edge, over the right half of the usable area`() {
+        assertTrue(ControlCenter.startsPull(x = 700f, y = 4f, left = 296f))
+        assertTrue(ControlCenter.startsPull(x = 700f, y = 60f, left = 296f))
+        assertTrue("a lower-than-edge start should still work", ControlCenter.startsPull(x = 700f, y = 80f, left = 296f))
+        assertFalse("below the edge", ControlCenter.startsPull(x = 700f, y = 100f, left = 296f))
         assertFalse("over the cameras", ControlCenter.startsPull(x = 200f, y = 4f, left = 296f))
-        assertFalse("the right half", ControlCenter.startsPull(x = 800f, y = 4f, left = 296f))
+        assertFalse("the left half", ControlCenter.startsPull(x = 320f, y = 4f, left = 296f))
     }
 
     @Test fun `it follows the finger and opens past halfway`() {
@@ -68,11 +69,8 @@ class ControlCenterTest {
 
     @Test fun `on a Pro Max it is pulled from where its lenses end, over the left half from there`() {
         val left = RearGeometry(976, 596, 296, 110, 450).cutoutUnits
-        assertTrue(ControlCenter.startsPull(x = 280f, y = 4f, left = left))
-        assertFalse(ControlCenter.startsPull(x = 270f, y = 4f, left = left))
-        // The half's edge moves with it: (274 + 904) / 2 = 589.
-        assertTrue(ControlCenter.startsPull(x = 585f, y = 4f, left = left))
-        assertFalse(ControlCenter.startsPull(x = 595f, y = 4f, left = left))
+        assertTrue(ControlCenter.startsPull(x = 660f, y = 80f, left = left))
+        assertFalse(ControlCenter.startsPull(x = 640f, y = 80f, left = left))
     }
 }
 

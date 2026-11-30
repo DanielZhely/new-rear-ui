@@ -13,9 +13,11 @@ class PortalPullTest {
     @Test fun `a finger in the bottom band right of the lenses starts a pull`() {
         assertTrue(PortalPull.startsPull(600f, 560f, pro))
         assertTrue(PortalPull.startsPull(600f, 572f - PortalPull.EDGE, pro))
+        assertTrue(PortalPull.startsPull(600f, 490f, pro))
     }
 
     @Test fun `higher up, or over the lens column, it does not`() {
+        assertFalse(PortalPull.startsPull(600f, 480f, pro))
         assertFalse(PortalPull.startsPull(600f, 400f, pro))
         assertFalse(PortalPull.startsPull(200f, 560f, pro))
     }

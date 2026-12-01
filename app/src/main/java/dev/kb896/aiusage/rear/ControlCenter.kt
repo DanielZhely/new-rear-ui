@@ -3,11 +3,11 @@ package dev.kb896.aiusage.rear
 import dev.kb896.aiusage.Panel
 
 /**
- * The back's control centre: pulled down from the top edge, over a panel that blurs as it
- * comes, holding — for now — the rear display's brightness as a cell of liquid.
+ * The back's control centre: pulled down from the top edge's right half, over a panel that
+ * blurs as it comes, holding — for now — the rear display's brightness as a cell of liquid.
  *
  * PULLED FROM THE EDGE ITSELF, as the system's own edge gestures are: a finger that lands
- * within [EDGE] of the top, over the left half of the usable area (right of the camera
+ * within [EDGE] of the top, over the right half of the usable area (right of the camera
  * column). Anywhere lower is the page's — its scroll, its notifications. It follows the
  * finger over [TRAVEL] and opens past halfway; open, a drag up closes it the same way.
  *

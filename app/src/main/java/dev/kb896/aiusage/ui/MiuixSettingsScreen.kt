@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,13 +29,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -235,36 +241,166 @@ private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
     val update = activity.uiUpdateState.value
     val release = update.release
     val hasUpdate = release?.let { UpdateCheck.newer(it.tag, UpdateCheck.version(activity)) } == true
+    val installedVersion = UpdateCheck.version(activity)
+    val statusTitle = when {
+        update.checking -> "Checking for updates…"
+        update.error != null -> "Couldn't check for updates"
+        hasUpdate -> "Update available"
+        release != null || update.checked -> "You're up to date"
+        else -> "Updates"
+    }
+    val statusDetail = when {
+        update.checking -> null
+        update.error != null -> update.error
+        hasUpdate -> "Version ${release!!.tag} available. You have $installedVersion."
+        release != null -> "Latest is ${release.tag}. You have $installedVersion."
+        update.checked -> "No newer version found."
+        else -> "Check GitHub Releases for a newer version."
+    }
     item(key = "card_updates") {
-        MiuixSectionCard(title = if (hasUpdate) "Update available" else "Updates") {
+        MiuixSectionCard(title = "Updates") {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(
-                    text = when {
-                        update.checking -> "Checking GitHub for a new release…"
-                        update.error != null -> "Couldn't check for updates: ${update.error}"
-                        hasUpdate -> "New Rear UI ${release!!.name} (${release.tag}) is available. You have ${UpdateCheck.version(activity)}."
-                        release != null -> "You're up to date. Latest release: ${release.name} (${release.tag})."
-                        update.checked -> "You're up to date."
-                        else -> "Check GitHub Releases for a newer version."
-                    },
-                    fontSize = 14.sp,
-                    color = if (update.error != null) Color(Panel.Palette.CRIT)
-                    else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                if (hasUpdate) {
-                    val notes = UpdateCheck.plain(release!!.notes)
-                        .lineSequence()
-                        .filter { it.isNotBlank() }
-                        .take(3)
-                        .joinToString("\n")
-                    if (notes.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = statusTitle,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (update.error != null) Color(Panel.Palette.CRIT)
+                        else MiuixTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                    )
+                    statusDetail?.let { detail ->
                         Text(
-                            text = notes,
-                            fontSize = 13.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            text = detail,
+                            fontSize = 14.sp,
+                            color = if (update.error != null) Color(Panel.Palette.CRIT)
+                            else MiuixTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                if (hasUpdate) {
+                    val currentRelease = release!!
+                    val changelog = UpdateCheck.plain(currentRelease.notes)
+                    var showChangelog by remember(currentRelease.tag) { mutableStateOf(false) }
+                    if (changelog.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(miuixShape(12.dp))
+                                .clickable { showChangelog = true }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Show full changelog",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "What's new in ${currentRelease.name}",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            val arrowColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            Canvas(modifier = Modifier.size(12.dp)) {
+                                val chevron = Path().apply {
+                                    moveTo(size.width * 0.3f, size.height * 0.15f)
+                                    lineTo(size.width * 0.7f, size.height * 0.5f)
+                                    lineTo(size.width * 0.3f, size.height * 0.85f)
+                                }
+                                drawPath(
+                                    path = chevron,
+                                    color = arrowColor,
+                                    style = Stroke(
+                                        width = 1.6.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    if (showChangelog) {
+                        MiuixDialogShell(
+                            title = "New Rear UI ${currentRelease.name}",
+                            onDismiss = { showChangelog = false },
+                            buttons = {
+                                MiuixButton(
+                                    text = "Open release",
+                                    primary = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = {
+                                        showChangelog = false
+                                        activity.openRelease(currentRelease)
+                                    },
+                                )
+                                MiuixButton(
+                                    text = "Close",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { showChangelog = false },
+                                )
+                            },
+                            content = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Latest is ${currentRelease.tag}",
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MiuixTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = "You have ${UpdateCheck.version(activity)}",
+                                        fontSize = 13.sp,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                                Text(
+                                    text = "WHAT'S NEW",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(miuixShape(16.dp))
+                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                        .padding(16.dp),
+                                ) {
+                                    Text(
+                                        text = changelog,
+                                        fontSize = 14.sp,
+                                        lineHeight = 21.sp,
+                                        color = MiuixTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            },
                         )
                     }
                     MiuixButton(

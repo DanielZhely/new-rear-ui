@@ -53,12 +53,13 @@ class UsageRepository(
     /**
      * Minimum spacing between automatic refreshes — a structural floor, not a cadence.
      *
-     * The cadence lives in Cadence.kt (5 min fast / 15 min slow); this is far below it
-     * and never shapes normal polling. It exists because bunched requests have now
-     * twice gotten an account 429'd, and both times the burst came from a caller that
-     * looked harmless in isolation: first every service restart fetching immediately,
-     * then a DisplayManager listener firing on every brightness and refresh-rate change
-     * and fetching on each one — up to three requests a second.
+     * The cadence lives in Cadence.kt (two minutes while awake, parked while dozing);
+     * this is far below it and never shapes normal polling. It exists because bunched
+     * requests have now twice gotten an account 429'd, and both times the burst came
+     * from a caller that looked harmless in isolation: first every service restart
+     * fetching immediately, then a DisplayManager listener firing on every
+     * brightness and refresh-rate change and fetching on each one — up to three
+     * requests a second.
      *
      * Rate was never the problem; bunching was. Fixing each trigger individually only
      * holds until the next trigger is added, so the invariant belongs here, at the one

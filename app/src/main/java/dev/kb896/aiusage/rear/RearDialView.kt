@@ -14546,6 +14546,7 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun drawSilkBackdrop(canvas: Canvas) {
+        if (!canvas.isHardwareAccelerated) return
         val fade = backdropFade(frameNowMs)
         if (fade >= 0.999f) return
         silkPaint.shader = shaderNow

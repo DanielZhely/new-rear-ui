@@ -145,9 +145,9 @@ class PortalSheetTest {
     }
 
     @Test fun `no more than MAX_APPS are taken`() {
-        val l = layout(60)
+        val l = layout(PortalSheet.MAX_APPS + 1)
         assertEquals(PortalSheet.MAX_APPS, l.count)
-        assertEquals(4, l.pages)
+        assertEquals((PortalSheet.MAX_APPS + PortalGrid.R3C4.perPage - 1) / PortalGrid.R3C4.perPage, l.pages)
     }
 
     @Test fun `a page's slots are the apps of that page, an empty slot none`() {

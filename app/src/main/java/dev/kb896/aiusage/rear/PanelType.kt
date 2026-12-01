@@ -82,7 +82,7 @@ object PanelType {
                 file.path, index, weight ?: info?.weight ?: BODY, info?.variable ?: false,
             )
         }
-        for (sf in android.graphics.fonts.SystemFonts.getAvailableFonts()) {
+        for (sf in android.graphics.fonts.SystemFonts.getAvailableFonts().orEmpty()) {
             val file = sf.file ?: continue
             if (sf.style.slant != FontStyle.FONT_SLANT_UPRIGHT) continue
             tryAdd(file, sf.ttcIndex, sf.style.weight)

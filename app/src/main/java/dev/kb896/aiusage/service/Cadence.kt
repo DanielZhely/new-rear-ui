@@ -1,9 +1,8 @@
 package dev.kb896.aiusage.service
 
 /**
- * How often UsagePollService ticks: fast while the panel is awake so real numbers
- * land on the rear display within a minute, slow while it's off so the always-on
- * service isn't doing full-speed work nobody can see.
+ * The usage refresh interval while the panel is awake. UsagePollService parks on
+ * PanelAwake while it dozes, then resumes polling when it wakes.
  *
  * Kept Android-free (no DisplayManager/Display dependency) so this decision — and
  * only this decision, not the DisplayListener plumbing that feeds it — is unit

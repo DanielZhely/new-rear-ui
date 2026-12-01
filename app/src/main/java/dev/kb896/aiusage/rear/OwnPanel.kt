@@ -3,8 +3,8 @@ package dev.kb896.aiusage.rear
 /**
  * Telling THIS install's panel from the other build's.
  *
- * The release (dev.kb896.aiusage) and the debug build (dev.kb896.aiusage.dev, an
- * applicationIdSuffix) can be installed and running at once, each with its own shell-uid
+ * The release (com.newrearui.launcher) and the debug build (com.newrearui.launcher.dev,
+ * an applicationIdSuffix) can be installed and running at once, each with its own shell-uid
  * RearUserService — and both panels are the same class, dev.kb896.aiusage.rear.RearActivity,
  * because that comes from the namespace. Every parser matched "RearActivity" alone, so each
  * install adopted the other's panel as its own, read it as alive, moved it, and its wakes
@@ -14,7 +14,7 @@ package dev.kb896.aiusage.rear
  * `am stack list` (`taskId=…: <pkg>/<activity>`, `ComponentInfo{<pkg>/…}`) and SurfaceFlinger
  * (`<pkg>/<activity>#<id>`, `VRI-` before it on Android 17) spell it. SurfaceFlinger cuts long
  * names in the middle with `[...]`, but keeps the start — measured 24 characters on Android
- * 16, 31 with `VRI-` on 17, and `dev.kb896.aiusage.dev/` is 22 — and the end, where
+ * 16, 31 with `VRI-` on 17, and `com.newrearui.launcher.dev/` is 27 — and the end, where
  * `RearActivity#<id>` is.
  */
 object OwnPanel {

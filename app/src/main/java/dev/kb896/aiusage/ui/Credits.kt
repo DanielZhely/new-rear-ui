@@ -15,7 +15,13 @@ object Credits {
 
     data class Credit(val name: String, val url: String, val why: String)
 
-    val PEOPLE: List<Credit> = emptyList()
+    val PEOPLE = listOf(
+        Credit(
+            "u/Over_Squash3318",
+            "https://www.reddit.com/user/Over_Squash3318/",
+            "Shared feedback and testing for the Pro Max.",
+        ),
+    )
 
     fun show(context: Context) {
         val box = LinearLayout(context).apply {

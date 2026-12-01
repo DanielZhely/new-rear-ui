@@ -14,12 +14,12 @@ import kotlin.math.abs
  * - The right edge, x ≥ [BACK_LEFT] — Xiaomi's own Back band, whose inert chevron then
  *   lines up with what happens: [Action.Back] on a lift that travelled left at least
  *   [BACK_TRAVEL] further than it travelled vertically.
- * - The top edge ([ControlCenter.startsPull]: within its EDGE of the top, over the left half
+ * - The top edge ([ControlCenter.startsPull]: within its EDGE of the top, over the right half
  *   of the usable area): [Action.TopPullStart] once it has moved DOWN past [SLOP] more than
  *   sideways — the control centre's pull, which the caller opens only over a guest (over
  *   our panel the panel's own control centre has it) — then [Action.TopPullMove] every
  *   move, and [Action.TopPullEnd] at the lift; nothing if it turns out not to be a pull.
- * - The top edge's other half ([NoticeShade.startsPull]): [Action.NoticePullStart] and on, as the
+ * - The top edge's left half ([NoticeShade.startsPull]): [Action.NoticePullStart] and on, as the
  *   control centre's, for the notifications over a guest (ShellNotices).
  * Where the bottom and right bands meet (the bottom-right corner), the pull wins. Anything
  * else is nobody's.

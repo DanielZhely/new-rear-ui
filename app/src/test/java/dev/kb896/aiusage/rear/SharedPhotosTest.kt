@@ -1,9 +1,19 @@
 package dev.kb896.aiusage.rear
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class SharedPhotosTest {
     private val aw = 608f
     private val ah = 572f
@@ -34,5 +44,40 @@ class SharedPhotosTest {
         // Zoomed right out it is as wide as the room and shorter than it: up and down it is centred.
         assertEquals(0.5f, v.cy, 1e-4f)
         assertTrue(v.cx in 0.49f..0.51f)
+    }
+
+    @Test fun `concurrent shares preserve a complete bounded index`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefix = "parallel-${System.nanoTime()}-"
+        val workers = 4
+        val each = SharedPhotos.MAX / workers + 2
+        val ready = CountDownLatch(workers)
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(workers)
+
+        try {
+            val tasks = (0 until workers).map { worker ->
+                executor.submit {
+                    ready.countDown()
+                    check(start.await(5, TimeUnit.SECONDS))
+                    repeat(each) { item ->
+                        val key = "$prefix$worker-$item"
+                        SharedPhotos.add(context, SharedPhotos.Photo(key, "", text = key))
+                    }
+                }
+            }
+            assertTrue(ready.await(5, TimeUnit.SECONDS))
+            start.countDown()
+            tasks.forEach { it.get(30, TimeUnit.SECONDS) }
+
+            val photos = SharedPhotos.load(context).filter { it.key.startsWith(prefix) }
+            assertEquals(SharedPhotos.MAX, photos.size)
+            assertEquals(photos.size, photos.map { it.key }.toSet().size)
+        } finally {
+            start.countDown()
+            executor.shutdownNow()
+            SharedPhotos.load(context).filter { it.key.startsWith(prefix) }
+                .forEach { SharedPhotos.remove(context, it.key) }
+        }
     }
 }

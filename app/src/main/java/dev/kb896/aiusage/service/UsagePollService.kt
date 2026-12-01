@@ -337,6 +337,27 @@ class UsagePollService : Service() {
                 RelayWatch.check(this@UsagePollService)
             }
         }
+
+        scope.launch(Dispatchers.IO) {
+            cachedState()?.let { cached ->
+                val restored = StatePayload.decode(cached)
+                app.repository.restore(restored.state)
+                WeatherPoll.latest = restored.weather
+                val payload = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+                if (!app.bridge.calibrating) app.bridge.update(payload)
+            }
+            app.repository.onFetchCompleted = {
+                recordFetch(
+                    StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest),
+                )
+            }
+            delay(initialDelayMs())
+            while (isActive) {
+                PanelAwake.awaitAwake()
+                safeTick()
+                delay(Cadence.forPanelState(panelOn()))
+            }
+        }
     }
 
     /**
@@ -627,7 +648,10 @@ class UsagePollService : Service() {
         try {
             val app = Graph.of(this)
             if (app.bridge.ensureOnRear()) Log.w(TAG, "panel was on the main display — moved back")
-            ensurePlaced(app, StatePayload.encode(DashboardState.EMPTY, config(), WeatherPoll.latest))
+            ensurePlaced(
+                app,
+                StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest),
+            )
         } catch (e: Exception) {
             Log.e(TAG, "supervise failed", e)
         }
@@ -715,7 +739,7 @@ class UsagePollService : Service() {
         // fetch degrades (see its KDoc), so this is never a blank/empty payload
         // just because one fetch failed — the panel keeps showing the last real
         // numbers with a non-OK Health, not nothing.
-        val payload = StatePayload.encode(DashboardState.EMPTY, config(), WeatherPoll.latest)
+        val payload = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
         val decision = ensurePlaced(app, payload)
         // A fresh respawn already delivered `payload` via the launch intent extra
         // (RearUserService.show()'s `am start --es state ...`), and calibrate mode

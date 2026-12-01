@@ -29,6 +29,10 @@ class MediaWatcher(private val context: Context) {
 
     private var manager: MediaSessionManager? = null
     private var controller: MediaController? = null
+    private val lyricsLock = Any()
+    @Volatile private var lyricsGeneration = 0L
+    @Volatile private var lyricsEnabled = false
+    private var stopConfigWatch: (() -> Unit)? = null
 
     private val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
         adopt(sessions?.firstOrNull())
@@ -46,6 +50,15 @@ class MediaWatcher(private val context: Context) {
     }
 
     fun start() {
+        val config = ConfigStore(context)
+        lyricsEnabled = config.load().showLyrics
+        stopConfigWatch = config.listen {
+            val enabled = config.load().showLyrics
+            if (enabled != lyricsEnabled) {
+                lyricsEnabled = enabled
+                if (enabled) handler.post { publish() } else disableLyrics()
+            }
+        }
         val mgr = context.getSystemService(MediaSessionManager::class.java) ?: return
         val relay = ComponentName(context, NotificationRelay::class.java)
         // Throws SecurityException when notification access has not been granted, which
@@ -64,6 +77,8 @@ class MediaWatcher(private val context: Context) {
 
     fun stop() {
         io.shutdown()
+        stopConfigWatch?.invoke()
+        stopConfigWatch = null
         manager?.removeOnActiveSessionsChangedListener(listener)
         controller?.unregisterCallback(callback)
         controller = null
@@ -340,20 +355,41 @@ class MediaWatcher(private val context: Context) {
 
     /** The part that actually goes to the network. See the deferral in [resolve]. */
     private fun request(t: Track) {
+        if (!ConfigStore(context).load().showLyrics) return
+        val generation = lyricsGeneration
         io.execute {
             val sheet = runCatching { api.fetch(t.title, t.artist, t.album, t.durationSec) }
                 .onFailure { Log.w(TAG, "lyrics: " + it.javaClass.simpleName) }
                 .getOrNull()
-            cache.put(
-                t.title, t.artist, t.durationSec,
-                if (sheet == null) dev.kb896.aiusage.data.LyricsCache.Entry.None
-                else dev.kb896.aiusage.data.LyricsCache.Entry.Sheet(sheet),
-            )
+            synchronized(lyricsLock) {
+                if (generation == lyricsGeneration) {
+                    cache.put(
+                        t.title, t.artist, t.durationSec,
+                        if (sheet == null) dev.kb896.aiusage.data.LyricsCache.Entry.None
+                        else dev.kb896.aiusage.data.LyricsCache.Entry.Sheet(sheet),
+                    )
+                }
+            }
             handler.post {
                 // Only if the track has not moved on underneath the request. A sheet that
                 // arrives after the song it belongs to has ended is not late, it is wrong.
-                if (lyricsPending == t.id) adoptLyrics(t.id, sheet)
+                if (generation == lyricsGeneration && lyricsPending == t.id) adoptLyrics(t.id, sheet)
             }
+        }
+    }
+
+    private fun disableLyrics() {
+        synchronized(lyricsLock) {
+            lyricsGeneration++
+            cache.clear()
+        }
+        handler.post {
+            lyricsPending = null
+            lyricsFor = null
+            lyricsSheet = null
+            pending = null
+            handler.removeCallbacks(resolve)
+            publish()
         }
     }
 

@@ -210,7 +210,7 @@ class EdgeGesturesTest {
     @Test fun `a pull down from the top edge commits past the slop and is followed to the lift`() {
         val actions = run(Down(400f, 10f, 0), Move(400f, 20f, 10), Move(401f, 60f, 20), Move(402f, 200f, 30), Up(402f, 240f, 40))
         assertEquals(
-            listOf(Action.TopPullStart(60f), Action.TopPullMove(200f), Action.TopPullEnd(240f)),
+            listOf(Action.NoticePullStart(60f), Action.NoticePullMove(200f), Action.NoticePullEnd(240f)),
             actions,
         )
     }
@@ -220,9 +220,9 @@ class EdgeGesturesTest {
         assertEquals(emptyList<Action>(), run(Down(200f, 10f, 0), Move(200f, 100f, 10), Up(200f, 200f, 20)))
     }
 
-    @Test fun `the top edge's right half is the notifications' pull`() {
+    @Test fun `the top edge's left half is the notifications' pull`() {
         assertEquals(
-            listOf(Action.NoticePullStart(100f), Action.NoticePullEnd(200f)),
+            listOf(Action.TopPullStart(100f), Action.TopPullEnd(200f)),
             run(Down(800f, 10f, 0), Move(800f, 100f, 10), Up(800f, 200f, 20)),
         )
     }
@@ -234,7 +234,7 @@ class EdgeGesturesTest {
 
     @Test fun `a new finger closes a top pull that never lifted`() {
         assertEquals(
-            listOf(Action.TopPullStart(80f), Action.TopPullEnd(80f)),
+            listOf(Action.NoticePullStart(80f), Action.NoticePullEnd(80f)),
             run(Down(400f, 10f, 0), Move(400f, 80f, 10), Down(600f, 300f, 20)),
         )
     }
@@ -253,7 +253,7 @@ class EdgeGesturesTest {
         val down = arrayOf(Down(280f, 10f, 0), Move(280f, 60f, 10), Up(280f, 200f, 20))
         val max = EdgeGestures(proMax.cutoutUnits)
         assertEquals(listOf(Action.PullStart(500f), Action.PullEnd(400f)), up.flatMap { max.feed(it) })
-        assertEquals(listOf(Action.TopPullStart(60f), Action.TopPullEnd(200f)), down.flatMap { max.feed(it) })
+        assertEquals(listOf(Action.NoticePullStart(60f), Action.NoticePullEnd(200f)), down.flatMap { max.feed(it) })
         assertEquals(emptyList<Action>(), run(*up))
         assertEquals(emptyList<Action>(), run(*down))
     }

@@ -4,6 +4,7 @@ import dev.kb896.aiusage.Panel
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 /**
  * A face for the panel's text other than its theme's own.
@@ -384,9 +385,9 @@ data class PanelConfig(
      * The whole app's look. See PanelTheme — it decides the face, the glyphs and whether
      * surfaces refract, and those are not separable settings.
      *
-     * FIRST FIELD, and default ORIGINAL: a new install starts on Original with Classic font.
+     * FIRST FIELD, and default GLASS: a new install starts with the glass theme.
      */
-    val theme: PanelTheme = PanelTheme.ORIGINAL,
+    val theme: PanelTheme = PanelTheme.GLASS,
     /** The panel's face, when it is not the theme's own; null is the theme's. See PanelType. */
     val font: PanelFont? = null,
     val title: String = "CLAUDE USAGE",
@@ -853,8 +854,8 @@ data class PanelConfig(
 
     /**
      * The background in force. A fresh config defaults to Shader (Silk, the purple wavy
-     * wallpaper), while any legacy config with a picture opens on Image and any explicit user
-     * choice wins.
+     * wallpaper), while legacy configs without a chosen kind keep their old Color/Image
+     * background and any explicit user choice wins.
      */
     val effectiveBackdrop: BackdropKind
         get() = backdropKind ?: if (backdrop.imagePath != null) BackdropKind.IMAGE else BackdropKind.SHADER
@@ -964,7 +965,20 @@ data class PanelConfig(
         /** Never throws. A config that cannot be read is a config that was not set. */
         fun decode(raw: String?): PanelConfig =
             if (raw.isNullOrBlank()) DEFAULT
-            else try { json.decodeFromString(serializer(), repurpled(raw)) } catch (e: Exception) { DEFAULT }
+            else try {
+                val normalized = repurpled(raw)
+                val decoded = json.decodeFromString(serializer(), normalized)
+                val fields = json.parseToJsonElement(normalized) as? JsonObject
+                    ?: JsonObject(emptyMap())
+                decoded.copy(
+                    backdropKind = if ("backdropKind" !in fields && decoded.backdrop.imagePath == null) {
+                        BackdropKind.COLOR
+                    } else decoded.backdropKind,
+                    portalBorder = if ("portalBorder" !in fields) true else decoded.portalBorder,
+                )
+            } catch (e: Exception) {
+                DEFAULT
+            }
 
         /**
          * The app's old colours become the purple wherever a stored config has them, in any field

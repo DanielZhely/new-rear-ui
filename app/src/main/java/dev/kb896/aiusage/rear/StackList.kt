@@ -23,7 +23,7 @@ object StackList {
 
     /**
      * Whether the top task of [displayId] is the OTHER build's panel (another
-     * dev.kb896.aiusage* package than [ours], its RearActivity on top) — the back is the
+     * [OwnPanel.FAMILY] package other than [ours], its RearActivity on top) — the back is the
      * other install's then, and this one stands down: no recovery re-places over it, no wake
      * lights it. Read from the task order, top first, so it holds on a dark rear too, where
      * SurfaceFlinger composes nothing to ask.

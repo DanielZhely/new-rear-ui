@@ -4,7 +4,7 @@ import dev.kb896.aiusage.Panel
 import kotlin.math.abs
 
 /**
- * The notifications as a pull-down list, over a guest or the panel: pulled from the top edge's right half, as
+ * The notifications as a pull-down list, over a guest or the panel: pulled from the top edge's left half, as
  * the control centre is from its left (ControlCenter). Swiped sideways, a row is dismissed: it fades
  * as it goes, and the rows under it rise into its place under the finger already. Dragged up, the
  * list scrolls and, once it can't, shuts; from the bottom edge it shuts at once, however long the
@@ -277,7 +277,12 @@ class NoticeShade(private val left: Float) {
             Finger.VERTICAL -> if (closing > 0f) {
                 val from = progress(now)
                 val v = if (now - lastMs > ControlCenterFinger.STILL_MS) 0f else speed
-                settle(from, ControlCenter.release(true, -closing, v), now)
+                val stayOpen = when {
+                    v > ControlCenter.FLING -> true
+                    v < -ControlCenter.FLING -> false
+                    else -> closing < ROW_H
+                }
+                settle(from, stayOpen, now)
             } else {
                 val scrollVel = if (now - lastMs > ControlCenterFinger.STILL_MS) 0f else -speed
                 val max = maxScroll()

@@ -1,9 +1,11 @@
 package dev.kb896.aiusage.rear
 
 import android.content.Context
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 
 /**
  * PHOTOS SHARED TO THE BACK (the owner, 2026-11-19: as the 18 Pro's own does — pick a picture
@@ -36,6 +38,8 @@ object SharedPhotos {
     /** The ground under shared words: the app's own accent (ui.glass.Ink.ACCENT). */
     const val TEXT_COLOR = 0xFFC26BFF.toInt()
 
+    private val processLock = Any()
+
     /**
      * The scale at which a picture [bw] by [bh] fills a room [aw] by [ah] with none of the room
      * bare, and the one at which the whole of it is in the room: how it first stands, and as far
@@ -67,8 +71,10 @@ object SharedPhotos {
     /** Where a new picture's copy goes, and its card's key. */
     fun slot(context: Context, stamp: Long): Pair<String, File> = "$KEY$stamp" to File(dir(context), "$stamp.jpg")
 
-    fun load(context: Context): List<Photo> = runCatching {
-        val a = JSONArray(index(context).readText())
+    fun load(context: Context): List<Photo> = withIndexLock(context) { loadUnlocked(context) }
+
+    private fun loadUnlocked(context: Context): List<Photo> = runCatching {
+        val a = JSONArray(AtomicFile(index(context)).openRead().bufferedReader().use { it.readText() })
         (0 until a.length()).mapNotNull { i ->
             val o = a.getJSONObject(i)
             Photo(
@@ -83,25 +89,45 @@ object SharedPhotos {
         val a = JSONArray()
         for (p in photos) a.put(JSONObject().put("key", p.key).put("path", p.path).put("color", p.color)
             .put("scale", p.view.scale.toDouble()).put("cx", p.view.cx.toDouble()).put("cy", p.view.cy.toDouble()).put("text", p.text).put("from", p.from).put("fromName", p.fromName))
-        val tmp = File(dir(context), "index.json.tmp")
-        tmp.writeText(a.toString())
-        tmp.renameTo(index(context))
+        val atomic = AtomicFile(index(context))
+        val output = atomic.startWrite()
+        try {
+            output.write(a.toString().toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(output)
+        } catch (e: IOException) {
+            atomic.failWrite(output)
+            throw e
+        }
     }
 
     /** [photo] first in the list; what falls off its end is deleted. */
     fun add(context: Context, photo: Photo) {
-        val all = listOf(photo) + load(context).filterNot { it.key == photo.key }
-        for (gone in all.drop(MAX)) if (gone.path.isNotEmpty()) runCatching { File(gone.path).delete() }
-        save(context, all.take(MAX))
+        withIndexLock(context) {
+            val all = listOf(photo) + loadUnlocked(context).filterNot { it.key == photo.key }
+            val kept = all.take(MAX)
+            save(context, kept)
+            for (gone in all.drop(MAX)) if (gone.path.isNotEmpty()) File(gone.path).delete()
+        }
     }
 
     fun remove(context: Context, key: String) {
-        val all = load(context)
-        all.firstOrNull { it.key == key }?.takeIf { it.path.isNotEmpty() }?.let { runCatching { File(it.path).delete() } }
-        save(context, all.filterNot { it.key == key })
+        withIndexLock(context) {
+            val all = loadUnlocked(context)
+            val removed = all.filter { it.key == key }
+            save(context, all.filterNot { it.key == key })
+            removed.filter { it.path.isNotEmpty() }.forEach { File(it.path).delete() }
+        }
     }
 
     fun setView(context: Context, key: String, view: View) {
-        save(context, load(context).map { if (it.key == key) it.copy(view = view) else it })
+        withIndexLock(context) {
+            save(context, loadUnlocked(context).map { if (it.key == key) it.copy(view = view) else it })
+        }
+    }
+
+    private fun <T> withIndexLock(context: Context, action: () -> T): T = synchronized(processLock) {
+        java.io.RandomAccessFile(File(dir(context), "index.lock"), "rw").use { lockFile ->
+            lockFile.channel.lock().use { action() }
+        }
     }
 }

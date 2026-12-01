@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class BackdropConfigTest {
+    @Test fun `a fresh config starts on Shader`() {
+        assertEquals(BackdropKind.SHADER, PanelConfig.DEFAULT.effectiveBackdrop)
+    }
+
     @Test fun `an old config with a picture is on Image`() {
         val old = PanelConfig.decode("""{"backdrop":{"imagePath":"/x/panel-background.png"}}""")
         assertEquals(BackdropKind.IMAGE, old.effectiveBackdrop)

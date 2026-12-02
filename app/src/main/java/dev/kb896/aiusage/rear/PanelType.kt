@@ -110,7 +110,14 @@ object PanelType {
 
     private fun bundled(res: Resources, id: String): Face? = when (id) {
         DEPARTURE -> Face(of(res, PanelTheme.ORIGINAL), variable = false, weighted = false, scale = 1f)
-        OUTFIT -> Face(of(res, PanelTheme.GLASS), variable = true, weighted = true, scale = GLASS_SCALE)
+        OUTFIT -> {
+            val family = FontFamily.Builder(Font.Builder(res, R.font.outfit).build()).build()
+            fun at(weight: Int) = Typeface.CustomFallbackBuilder(family)
+                .setSystemFallback("sans-serif")
+                .setStyle(FontStyle(weight, FontStyle.FONT_SLANT_UPRIGHT))
+                .build()
+            Face(at(BODY), variable = true, weighted = true, scale = GLASS_SCALE, byWeight = ::at)
+        }
         else -> null
     }
 
@@ -123,6 +130,7 @@ object PanelType {
     private fun fromFiles(res: Resources, font: PanelFont): Face? {
         val files = font.files.filter { File(it.path).canRead() }
         if (files.isEmpty()) return null
+        if (files.any { FontFileInfo.read(File(it.path), it.index)?.hasClockGlyphs != true }) return null
         fun load(f: dev.kb896.aiusage.data.PanelFontFile) =
             Font.Builder(File(f.path)).setTtcIndex(f.index).setWeight(f.weight)
                 .setSlant(FontStyle.FONT_SLANT_UPRIGHT).build()

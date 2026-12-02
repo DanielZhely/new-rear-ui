@@ -53,7 +53,18 @@ class PanelPreviewView @JvmOverloads constructor(
     var config: PanelConfig
         get() = dial.config
         // The notification too: its colours and whether it says the message, as they are set.
-        set(value) { dial.config = value; sheet.config = value; peek.invalidate(); lenses.invalidate() }
+        set(value) {
+            if (dial.config == value && sheet.config == value) return
+            dial.config = value
+            sheet.config = value
+            dial.demoLive(liveRequested && value.liveActivities)
+            peek.show(noticeRequested && value.noticesOverApps)
+            peek.invalidate()
+            lenses.invalidate()
+            if (pageShown != null || aodShown || last != null) {
+                dial.mirror(currentMirror())
+            }
+        }
     /** The weather reading the back has; without it the preview had no weather line at all. */
     var weather: dev.kb896.aiusage.data.WeatherReading?
         get() = dial.weather
@@ -186,13 +197,21 @@ class PanelPreviewView @JvmOverloads constructor(
      * (ShellNotices' banner, drawn by the same NoticeCard): while the Notifications settings are in
      * view on the General tab (MainActivity.peekNotice). A made-up one, with this app's icon.
      */
-    fun notice(on: Boolean) = peek.show(on)
+    private var noticeRequested = false
+    fun notice(on: Boolean) {
+        noticeRequested = on
+        peek.show(on && config.noticesOverApps)
+    }
 
     /**
      * The live activities' panel in, with made-up cards: while the Live activities settings are
      * in view on the General tab (MainActivity.peekNotice). See RearDialView.demoLive.
      */
-    fun live(on: Boolean) = dial.demoLive(on)
+    private var liveRequested = false
+    fun live(on: Boolean) {
+        liveRequested = on
+        dial.demoLive(on && config.liveActivities)
+    }
 
     private val peek = NoticePeek(context)
 
@@ -290,7 +309,8 @@ class PanelPreviewView @JvmOverloads constructor(
     }
 
     /** The pinned apps for the portal's sheet, in grid order — see PortalSheetPreview.apps. */
-    fun portalApps(labels: List<String>, icons: List<Bitmap?>) = sheet.apps(labels, icons)
+    fun portalApps(labels: List<String>, icons: List<Bitmap?>, pinnedCount: Int) =
+        sheet.apps(labels, icons, pinnedCount)
 
     /** The back's corner radius in panel pixels, until the back says otherwise. */
     private var cornerPx = DEFAULT_CORNER
@@ -330,7 +350,7 @@ class PanelPreviewView @JvmOverloads constructor(
     fun mirror(m: RearDialView.Mirror, dim: Boolean) {
         last = m
         if (cornerPx != m.corner) { cornerPx = m.corner; invalidateOutline() }
-        dial.mirror(shown(m))
+        dial.mirror(currentMirror())
     }
 
     /**
@@ -345,15 +365,21 @@ class PanelPreviewView @JvmOverloads constructor(
     fun show(page: Int?, aod: Boolean) {
         pageShown = page
         aodShown = aod
-        val m = last ?: RearDialView.Mirror(page ?: RearDialView.PAGE_READOUT, false, false, false, false, cornerPx)
-        dial.mirror(shown(m))
+        dial.mirror(currentMirror())
+    }
+
+    private fun currentMirror(): RearDialView.Mirror {
+        val m = last ?: RearDialView.Mirror(
+            pageShown ?: RearDialView.PAGE_READOUT, false, false, false, false, cornerPx,
+        )
+        return shown(m)
     }
 
     private fun shown(m: RearDialView.Mirror): RearDialView.Mirror = when {
         // The rings closed as always-on closes them on the back, and open on a page —
         // the back's own state said "open" while it was awake, so the Always-on tab
         // showed a filled ring the back never shows there.
-        aodShown -> m.copy(aod = true, locked = true, ringsClosed = true)
+        aodShown -> m.copy(aod = true, locked = !config.skipWakeSlider, ringsClosed = true)
         pageShown != null -> m.copy(page = pageShown!!, aod = false, locked = false, ringsClosed = false)
         else -> m
     }

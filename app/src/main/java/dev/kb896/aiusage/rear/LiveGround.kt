@@ -61,17 +61,18 @@ object LiveGround {
             f = clamp(f, 0.0, 1.0);
 
             float3 c = float3(tint.rgb);
-            float3 c0 = light > 0.5 ? float3(0.80, 0.83, 0.88) : c * 0.05;
-            float3 c1 = light > 0.5 ? float3(0.89, 0.91, 0.95) : c * 0.20;
-            float3 c2 = light > 0.5 ? float3(0.95, 0.96, 0.98) : c * 0.46;
-            float3 c3 = light > 0.5 ? float3(1.00, 1.00, 1.00) : mix(c, float3(1.0), 0.18) * 0.66;
+            float lightAmount = clamp(light, 0.0, 1.0);
+            float3 c0 = mix(c * 0.05, float3(0.80, 0.83, 0.88), lightAmount);
+            float3 c1 = mix(c * 0.20, float3(0.89, 0.91, 0.95), lightAmount);
+            float3 c2 = mix(c * 0.46, float3(0.95, 0.96, 0.98), lightAmount);
+            float3 c3 = mix(mix(c, float3(1.0), 0.18) * 0.66, float3(1.00, 1.00, 1.00), lightAmount);
             float3 col = mix(c3, c2, smoothstep(0.0, 0.34, f));
             col = mix(col, c1, smoothstep(0.26, 0.66, f));
             col = mix(col, c0, smoothstep(0.58, 1.0, f));
 
             // a sheen where the field turns: silk, faintly
-            float sheen = (noise(q * 2.1 + 7.0 + n2) - 0.5) * (light > 0.5 ? 0.06 : 0.10);
-            col += sheen * (light > 0.5 ? float3(1.0) : c);
+            float sheen = (noise(q * 2.1 + 7.0 + n2) - 0.5) * mix(0.10, 0.06, lightAmount);
+            col += sheen * mix(c, float3(1.0), lightAmount);
 
             // grain: finest in the mid tones, shifting a couple of dozen times a second
             float lum = dot(col, float3(0.299, 0.587, 0.114));
@@ -114,7 +115,10 @@ object LiveGround {
      * black where it is light and white where it is dark, each piece by where it stands (the
      * owner, 2026-11-11: "luminance should not be global but rather per set of text").
      */
-    fun lightAt(x: Float, y: Float, width: Float, height: Float, color: Int, seconds: Float, seed: Float, light: Boolean = false): Float {
+    fun lightAt(x: Float, y: Float, width: Float, height: Float, color: Int, seconds: Float, seed: Float, light: Boolean = false): Float =
+        lightAt(x, y, width, height, color, seconds, seed, if (light) 1f else 0f)
+
+    fun lightAt(x: Float, y: Float, width: Float, height: Float, color: Int, seconds: Float, seed: Float, light: Float): Float {
         val u = (x - 0.5f * width) / height
         val v = (y - 0.5f * height) / height
         val qx = u * 1.15f + seed
@@ -126,10 +130,12 @@ object LiveGround {
         val f = ((wx * 0.574f + wy * 0.819f) * 0.9f + 0.5f).coerceIn(0f, 1f)
         val lum = (0.299f * (color shr 16 and 0xFF) + 0.587f * (color shr 8 and 0xFF) + 0.114f * (color and 0xFF)) / 255f
         // The four tones' lightness, as the shader mixes them.
-        val l0 = if (light) 0.82f else lum * 0.05f
-        val l1 = if (light) 0.90f else lum * 0.20f
-        val l2 = if (light) 0.96f else lum * 0.46f
-        val l3 = if (light) 1.00f else (lum + (1f - lum) * 0.18f) * 0.66f
+        val lightAmount = light.coerceIn(0f, 1f)
+        val l0 = lum * 0.05f + (0.82f - lum * 0.05f) * lightAmount
+        val l1 = lum * 0.20f + (0.90f - lum * 0.20f) * lightAmount
+        val l2 = lum * 0.46f + (0.96f - lum * 0.46f) * lightAmount
+        val darkL3 = (lum + (1f - lum) * 0.18f) * 0.66f
+        val l3 = darkL3 + (1f - darkL3) * lightAmount
         var l = l3 + (l2 - l3) * step(0f, 0.34f, f)
         l += (l1 - l) * step(0.26f, 0.66f, f)
         l += (l0 - l) * step(0.58f, 1f, f)
@@ -212,15 +218,21 @@ object LiveGround {
         }
 
     /** Configure a standalone [LiveGround] shader instance for [color] over [width] x [height]. */
-    fun look(shader: RuntimeShader, color: Int, width: Float, height: Float, seed: Float, light: Boolean = false) {
+    fun look(shader: RuntimeShader, color: Int, width: Float, height: Float, seed: Float, light: Boolean = false) =
+        look(shader, color, width, height, seed, if (light) 1f else 0f)
+
+    fun look(shader: RuntimeShader, color: Int, width: Float, height: Float, seed: Float, light: Float) {
         shader.setFloatUniform("res", width, height)
         shader.setFloatUniform("seed", seed)
-        shader.setFloatUniform("light", if (light) 1f else 0f)
+        shader.setFloatUniform("light", light.coerceIn(0f, 1f))
         shader.setColorUniform("tint", color or (0xFF shl 24))
     }
 
     /** Luminance cells for [color] on a [side]x[side] grid for glass refraction contrast. */
     fun cells(side: Int, width: Float, height: Float, color: Int, seed: Float, light: Boolean = false): FloatArray =
+        cells(side, width, height, color, seed, if (light) 1f else 0f)
+
+    fun cells(side: Int, width: Float, height: Float, color: Int, seed: Float, light: Float): FloatArray =
         FloatArray(side * side) { idx ->
             val x = ((idx % side) + 0.5f) / side * width
             val y = ((idx / side) + 0.5f) / side * height

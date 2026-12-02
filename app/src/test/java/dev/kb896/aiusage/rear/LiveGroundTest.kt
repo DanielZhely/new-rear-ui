@@ -35,4 +35,12 @@ class LiveGroundTest {
             last = l
         }
     }
+
+    @Test fun `stock wallpaper light mode blends between its dark and light looks`() {
+        val color = 0xFF5688CC.toInt()
+        val dark = LiveGround.lightAt(420f, 240f, w, h, color, 3f, 1.7f, false)
+        val light = LiveGround.lightAt(420f, 240f, w, h, color, 3f, 1.7f, true)
+        val halfway = LiveGround.lightAt(420f, 240f, w, h, color, 3f, 1.7f, 0.5f)
+        assertTrue(kotlin.math.abs(halfway - (dark + light) / 2f) < 0.001f)
+    }
 }

@@ -54,11 +54,13 @@ internal class PortalSheetPreview(context: Context) : View(context) {
 
     private var labels: List<String> = emptyList()
     private var icons: List<Bitmap?> = emptyList()
+    private var pinnedCount = 0
 
     /** The pinned apps as the back has them (PortalAppsLoader.shown), in grid order. */
-    fun apps(labels: List<String>, icons: List<Bitmap?>) {
+    fun apps(labels: List<String>, icons: List<Bitmap?>, pinnedCount: Int) {
         this.labels = labels
         this.icons = icons
+        this.pinnedCount = pinnedCount.coerceIn(0, labels.size)
         invalidate()
     }
 
@@ -73,7 +75,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
 
     /** The last layout and what it was made for, so a frame of the border does not lay the sheet out again. */
     private var laid: PortalSheet.Layout? = null
-    private var laidFor: Pair<PortalGrid, Int>? = null
+    private var laidFor: Triple<PortalGrid, Int, Int>? = null
 
     override fun onDraw(canvas: Canvas) {
         val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
@@ -82,9 +84,11 @@ internal class PortalSheetPreview(context: Context) : View(context) {
         dim.alpha = Math.round(dimAlpha * progress)
         canvas.drawRect(0f, 0f, w, h, dim)
         dim.alpha = dimAlpha
-        val key = config.portalGrid to labels.size
+        val key = Triple(config.portalGrid, labels.size, pinnedCount)
         val layout = laid?.takeIf { laidFor == key }
-            ?: PortalSheet.layout(key.first, key.second, guestOnTop = null, lensRight = rear.cutoutPx.toFloat()).also { laid = it; laidFor = key }
+            ?: PortalSheet.layout(
+                key.first, key.second, guestOnTop = null, lensRight = rear.cutoutPx.toFloat(), pinnedCount = key.third,
+            ).also { laid = it; laidFor = key }
         painter.dome = if (config.portalDome) dev.kb896.aiusage.rear.PortalDome.Pose(0f, 0f) else null
         painter.draw(
             canvas, progress = progress, scroll = 0f, layout = layout, page = 0f, icons = icons, labels = labels,

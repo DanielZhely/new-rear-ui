@@ -179,6 +179,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
 
 @Composable
 private fun MiuixPinnedHeader(activity: MainActivity) {
+    val previewConfig = activity.previewConfigForUi()
     val appIcon = remember(activity) {
         runCatching {
             activity.packageManager.getApplicationIcon(activity.applicationInfo)
@@ -226,6 +227,9 @@ private fun MiuixPinnedHeader(activity: MainActivity) {
                 activity.obtainPreviewView(ctx).also { view ->
                     (view.parent as? ViewGroup)?.removeView(view)
                 }
+            },
+            update = { preview ->
+                if (preview.config != previewConfig) preview.config = previewConfig
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -503,10 +507,10 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
 
     item(key = "general_look") {
         MiuixSectionCard(title = "Appearance") {
-            val themes = listOf(PanelTheme.ORIGINAL, PanelTheme.GLASS, PanelTheme.MATERIAL_YOU, PanelTheme.MIUIX)
+            val themes = listOf(PanelTheme.GLASS, PanelTheme.MATERIAL_YOU, PanelTheme.MIUIX)
             MiuixPillsRow(
                 label = "Rear theme",
-                options = listOf("Classic", "Glass", "Material", "MiuiX"),
+                options = listOf("Glass", "Material", "MiuiX"),
                 selectedIndex = themes.indexOf(config.theme).coerceAtLeast(0),
                 onSelect = { idx ->
                     activity.writeConfig { RearThemeLook.applyThemePreset(activity, it, themes[idx]) }
@@ -619,6 +623,10 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                     shaderColor = c,
                                     stock = it.stock.copy(preset = "tint", tint = c),
                                     bends = it.bends.copy(color = c),
+                                    metal = it.metal.copy(
+                                        preset = "tint",
+                                        tint = (c and 0x00FFFFFF) or (it.metal.tint and 0xFF000000.toInt()),
+                                    ),
                                 )
                             }
                         }
@@ -702,7 +710,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
 
             when (kind) {
                 BackdropKind.COLOR -> {
-                    MiuixColorRow("Colour", config.background) {
+                    MiuixColorRow("Color", config.background) {
                         activity.openColorPicker(config.background) { c ->
                             activity.writeConfig { it.copy(background = c) }
                         }
@@ -767,6 +775,10 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                             val ms = v.roundToInt() * step
                             activity.writeConfig { it.copy(video = it.video.copy(easeInMs = ms)) }
                         },
+                        onPreviewChange = { v ->
+                            val ms = v.roundToInt() * step
+                            activity.previewConfig(config.copy(video = config.video.copy(easeInMs = ms)))
+                        },
                     )
                     MiuixSliderRow(
                         label = "Ease out",
@@ -779,30 +791,32 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                             val ms = v.roundToInt() * step
                             activity.writeConfig { it.copy(video = it.video.copy(easeOutMs = ms)) }
                         },
+                        onPreviewChange = { v ->
+                            val ms = v.roundToInt() * step
+                            activity.previewConfig(config.copy(video = config.video.copy(easeOutMs = ms)))
+                        },
                     )
                 }
                 BackdropKind.SHADER -> {
                     val shaders = listOf("silk", "bends", "metal", "stock")
                     MiuixPillsRow(
                         label = "Shader",
-                        options = listOf("Silk", "Color bends", "Metal", "Stock"),
+                        options = listOf("Silk", "Color bends", "Metal", "Liquid"),
                         selectedIndex = shaders.indexOf(config.shader).coerceAtLeast(0),
-                        onSelect = { i -> activity.writeConfig { it.copy(shader = shaders[i]) } },
+                        onSelect = { i ->
+                            activity.writeConfig {
+                                val selected = it.copy(shader = shaders[i])
+                                if (it.theme.isMaterialYou) {
+                                    RearThemeLook.applyThemePreset(activity, selected, PanelTheme.MATERIAL_YOU)
+                                } else selected
+                            }
+                        },
                     )
                     when (config.shader) {
                         "stock" -> {
                             val s = config.stock
-                            val presets = listOf("white", "blue", "orange", "tint")
-                            MiuixPillsRow(
-                                label = "Preset",
-                                options = listOf("White", "Blue", "Orange", "Custom"),
-                                selectedIndex = presets.indexOf(s.preset).coerceAtLeast(0),
-                                onSelect = { i ->
-                                    activity.writeConfig { it.copy(stock = it.stock.copy(preset = presets[i])) }
-                                },
-                            )
                             if (s.preset == "tint") {
-                                MiuixColorRow("Colour", s.tint) {
+                                MiuixColorRow("Color", s.tint) {
                                     activity.openColorPicker(s.tint) { c ->
                                         activity.writeConfig { it.copy(stock = it.stock.copy(tint = c)) }
                                     }
@@ -811,18 +825,9 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         }
                         "metal" -> {
                             val m = config.metal
-                            val presets = listOf("silver", "gold", "chromatic", "tint")
-                            MiuixPillsRow(
-                                label = "Finish",
-                                options = listOf("Silver", "Gold", "Chromatic", "Colour"),
-                                selectedIndex = presets.indexOf(m.preset).coerceAtLeast(0),
-                                onSelect = { i ->
-                                    activity.writeConfig { it.copy(metal = it.metal.copy(preset = presets[i])) }
-                                },
-                            )
                             if (m.preset == "tint") {
                                 val shownTint = m.tint or 0xFF000000.toInt()
-                                MiuixColorRow("Colour", shownTint) {
+                                MiuixColorRow("Color", shownTint) {
                                     activity.openColorPicker(shownTint) { c ->
                                         activity.writeConfig {
                                             it.copy(metal = it.metal.copy(tint = (c and 0xFFFFFF) or (it.metal.tint and 0xFF000000.toInt())))
@@ -880,11 +885,20 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         }
                         "bends" -> {
                             val b = config.bends
-                            MiuixColorRow("Colour", b.color) {
+                            MiuixColorRow("Color", b.color) {
                                 activity.openColorPicker(b.color) { c ->
                                     activity.writeConfig { it.copy(bends = it.bends.copy(color = c)) }
                                 }
                             }
+                            MiuixSwitchRow(
+                                title = "Match clock, battery & date",
+                                checked = b.matchClockBatteryDateColor,
+                                onCheckedChange = { checked ->
+                                    activity.writeConfig {
+                                        it.copy(bends = it.bends.copy(matchClockBatteryDateColor = checked))
+                                    }
+                                },
+                            )
                             MiuixSliderRow(
                                 label = "Rotation",
                                 valueText = { "${it.roundToInt()}°" },
@@ -923,12 +937,12 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                             )
                         }
                         else -> {
-                            MiuixColorRow("Colour", config.shaderColor) {
+                            MiuixColorRow("Color", config.shaderColor) {
                                 activity.openColorPicker(config.shaderColor) { c ->
                                     activity.writeConfig { it.copy(shaderColor = c) }
                                 }
                             }
-                            MiuixColorRow("Second colour", config.shaderColor2) {
+                            MiuixColorRow("Second color", config.shaderColor2) {
                                 activity.openColorPicker(config.shaderColor2) { c ->
                                     activity.writeConfig { it.copy(shaderColor2 = c) }
                                 }
@@ -1064,7 +1078,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     activity.discloseNotificationAccessPub()
                 }
             }
-            MiuixColorRow("Colour", config.notificationTint) {
+            MiuixColorRow("Color", config.notificationTint) {
                 activity.openColorPicker(config.notificationTint) { c ->
                     activity.writeConfig { it.copy(notificationColor = c) }
                 }
@@ -1098,6 +1112,9 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     onReset = { activity.writeConfig { it.copy(noticeBannerSeconds = PanelConfig().noticeBannerSeconds) } },
                     onChangeFinished = { v ->
                         activity.writeConfig { it.copy(noticeBannerSeconds = v.roundToInt().coerceIn(lo, hi)) }
+                    },
+                    onPreviewChange = { v ->
+                        activity.previewConfig(config.copy(noticeBannerSeconds = v.roundToInt().coerceIn(lo, hi)))
                     },
                 )
             }
@@ -1427,7 +1444,7 @@ private fun LazyListScope.mediaTabItems(activity: MainActivity) {
 
     if (config.showMedia) {
         item(key = "media_colors") {
-            MiuixSectionCard(title = "Colours") {
+            MiuixSectionCard(title = "Colors") {
                 MiuixColorRow("Playback ring", config.mediaPlaybackTint) {
                     activity.openColorPicker(config.mediaPlaybackTint) { c ->
                         activity.writeConfig { it.copy(mediaPlaybackColor = c) }
@@ -1508,11 +1525,6 @@ private fun LazyListScope.portalTabItems(activity: MainActivity) {
                     onClick = { activity.askPortalTilePub() },
                 )
             }
-            MiuixArrowRow(
-                title = "Gestures & help",
-                summary = "How to open, switch and resize apps on the back",
-                onClick = { activity.activeDialog.value = ActiveDialog.PortalHelp(showAddTile = !config.portalTileAdded) },
-            )
         }
     }
 }
@@ -1845,6 +1857,7 @@ internal fun MiuixSliderRow(
     onReset: (() -> Unit)? = null,
     onChange: ((Float) -> Unit)? = null,
     onChangeFinished: ((Float) -> Unit)? = null,
+    onPreviewChange: ((Float) -> Unit)? = null,
 ) {
     val clamped = value.coerceIn(range.start, range.endInclusive)
     var live by remember { mutableFloatStateOf(clamped) }
@@ -1902,6 +1915,7 @@ internal fun MiuixSliderRow(
                 dragging = true
                 live = next
                 onChange?.invoke(next)
+                onPreviewChange?.invoke(next)
             },
             valueRange = range,
             onValueChangeFinished = {

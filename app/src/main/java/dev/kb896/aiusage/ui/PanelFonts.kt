@@ -1,10 +1,6 @@
 package dev.kb896.aiusage.ui
 
 import android.content.Context
-import android.graphics.Paint
-import android.graphics.Typeface
-import android.graphics.fonts.Font
-import android.graphics.fonts.FontFamily
 import android.graphics.fonts.FontStyle
 import android.graphics.fonts.SystemFonts
 import android.net.Uri
@@ -116,13 +112,9 @@ object PanelFonts {
             PanelFont(name, files = variable?.let(::listOf) ?: unique.distinctBy { it.weight }.sortedBy { it.weight })
         }.sortedBy { it.name.lowercase() }
 
-    /** Whether the face has its own Latin capitals, lowercase and digits — no fallback asked. */
-    private fun latin(font: PanelFont): Boolean = try {
-        val f = font.files.first()
-        val family = FontFamily.Builder(Font.Builder(File(f.path)).setTtcIndex(f.index).build()).build()
-        val paint = Paint().apply { typeface = Typeface.CustomFallbackBuilder(family).build() }
-        listOf("A", "a", "0").all { paint.hasGlyph(it) }
-    } catch (_: Exception) {
-        false
-    }
+    /** Every weight needs the clock's own letters and digits, or fallback changes its appearance. */
+    private fun latin(font: PanelFont): Boolean =
+        font.files.isNotEmpty() && font.files.all { file ->
+            FontFileInfo.read(File(file.path), file.index)?.hasClockGlyphs == true
+        }
 }

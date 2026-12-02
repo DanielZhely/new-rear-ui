@@ -54,6 +54,11 @@ class RearDialView(context: Context) : View(context) {
         set(value) {
             val old = field
             field = value
+            val animatingCurrentShader =
+                old.shader == value.shader &&
+                    old.effectiveBackdrop == dev.kb896.aiusage.data.BackdropKind.SHADER &&
+                    value.effectiveBackdrop == dev.kb896.aiusage.data.BackdropKind.SHADER
+            clearWallpaperTweensExcept(value.shader.takeIf { animatingCurrentShader })
             applyTheme(value.theme, value.font)
             // A new clip, the video just chosen, or Loop switched: it starts over, so the
             // change is seen; otherwise the player only follows the panel's state.
@@ -191,10 +196,9 @@ class RearDialView(context: Context) : View(context) {
     /**
      * How bright the panel's own backdrop is, in twenty-five cells. See GlassLuminance.
      *
-     * Rebuilt only when the backdrop changes, which for a background image and a ground
-     * colour means almost never. The reference reads its backdrop back from a layer every
-     * frame; this panel is always on and a per-frame pixel readback would stall the render
-     * thread on the GPU for the sake of a number that has not moved since yesterday.
+     * Rebuilt when the backdrop or its eased colors change. The reference reads its backdrop
+     * back from a layer every frame; this panel avoids that GPU readback except while a
+     * color is actively transitioning.
      */
     private val lumCells = FloatArray(GlassLuminance.SIDE * GlassLuminance.SIDE)
     private var lumKey: String? = null
@@ -202,37 +206,64 @@ class RearDialView(context: Context) : View(context) {
     private fun refreshLuminance() {
         when (config.effectiveBackdrop) {
             dev.kb896.aiusage.data.BackdropKind.SHADER -> {
-                val key = "shader|" + silkLook()
-                if (lumKey == key) return
-                lumKey = key
-                if (metalOn) dev.kb896.aiusage.ui.glass.LiquidMetal.cells(GlassLuminance.SIDE, config.metal).copyInto(lumCells)
-                else if (bendsOn) dev.kb896.aiusage.ui.glass.ColorBends.cells(
-                    GlassLuminance.SIDE, Panel.WIDTH, Panel.HEIGHT, config.bends,
-                ).copyInto(lumCells)
-                else if (stockOn) LiveGround.cells(
-                    GlassLuminance.SIDE, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(),
-                    config.stock.resolvedTint, LIVE_GROUND_SEED, light = config.stock.isWhite,
-                ).copyInto(lumCells)
-                else dev.kb896.aiusage.ui.glass.Silk.cells(
-                    GlassLuminance.SIDE, config.shaderColor, config.shaderColor2, config.shaderScale, config.shaderRotation,
-                ).copyInto(lumCells)
+                when {
+                    metalOn -> {
+                        val look = animatedMetalPreset()
+                        val key = "shader|${silkLook()}|$look"
+                        if (lumKey == key) return
+                        lumKey = key
+                        dev.kb896.aiusage.ui.glass.LiquidMetal.cells(GlassLuminance.SIDE, config.metal, look).copyInto(lumCells)
+                    }
+                    bendsOn -> {
+                        val look = animatedBendsLook()
+                        val key = "shader|${silkLook()}|$look"
+                        if (lumKey == key) return
+                        lumKey = key
+                        dev.kb896.aiusage.ui.glass.ColorBends.cells(
+                            GlassLuminance.SIDE, Panel.WIDTH, Panel.HEIGHT, look,
+                        ).copyInto(lumCells)
+                    }
+                    stockOn -> {
+                        val tint = animatedStockTint()
+                        val light = animatedStockLight()
+                        val key = "shader|${silkLook()}|$tint|$light"
+                        if (lumKey == key) return
+                        lumKey = key
+                        LiveGround.cells(
+                            GlassLuminance.SIDE, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(),
+                            tint, LIVE_GROUND_SEED, light = light,
+                        ).copyInto(lumCells)
+                    }
+                    else -> {
+                        val color = animatedSilkColor()
+                        val color2 = animatedSilkColor2()
+                        val key = "shader|${silkLook()}|$color|$color2"
+                        if (lumKey == key) return
+                        lumKey = key
+                        dev.kb896.aiusage.ui.glass.Silk.cells(
+                            GlassLuminance.SIDE, color, color2, config.shaderScale, config.shaderRotation,
+                        ).copyInto(lumCells)
+                    }
+                }
                 return
             }
             dev.kb896.aiusage.data.BackdropKind.VIDEO -> {
                 val v = config.video
-                val key = "video|" + v.clipPath + "|" + v.opacity + "|" + config.background
+                val background = colorFor("bg", config.background or (0xFF shl 24))
+                val key = "video|" + v.clipPath + "|" + v.opacity + "|" + background
                 if (lumKey == key) return
                 lumKey = key
                 // The clip at its opacity over the colour behind, as the panes see it.
-                if (v.luminance.size == lumCells.size) VideoLuminance.blend(v.luminance, v.opacity, config.background).copyInto(lumCells)
-                else lumCells.fill(GlassLuminance.of(config.background or (0xFF shl 24)))
+                if (v.luminance.size == lumCells.size) VideoLuminance.blend(v.luminance, v.opacity, background).copyInto(lumCells)
+                else lumCells.fill(GlassLuminance.of(background))
                 return
             }
             else -> Unit
         }
+        val background = colorFor("bg", config.background or (0xFF shl 24))
         // The picture only while it is the background: switching to a colour keeps it stored.
         val path = config.backdrop.imagePath.takeIf { config.effectiveBackdrop == dev.kb896.aiusage.data.BackdropKind.IMAGE }
-        val key = (path ?: "-") + "|" + config.background + "|" +
+        val key = (path ?: "-") + "|" + background + "|" +
             config.backdrop.panX + "," + config.backdrop.panY + "," + config.backdrop.zoom +
             "|" + config.backdrop.opacity
         if (key == lumKey) return
@@ -247,7 +278,7 @@ class RearDialView(context: Context) : View(context) {
             android.graphics.Bitmap.Config.ARGB_8888,
         )
         val into = Canvas(small)
-        into.drawColor(config.background or (0xFF shl 24))
+        into.drawColor(background)
         val bmp = if (path != null) backdropCache.of(path) else null
         if (bmp != null) {
             into.scale(
@@ -1294,6 +1325,7 @@ class RearDialView(context: Context) : View(context) {
                 canvas.save()
                 canvas.clipOutRect(aodClockBand())
                 analogBatteryBand()?.let { canvas.clipOutRect(it) }
+                if (!dateBand.isEmpty) canvas.clipOutRect(dateBand)
                 canvas.drawColor((wakeAlpha * 255f).toInt().coerceIn(0, 255) shl 24)
                 canvas.restore()
             }
@@ -1306,6 +1338,7 @@ class RearDialView(context: Context) : View(context) {
         if (aodBandOut()) {
             canvas.clipOutRect(aodClockBand())
             analogBatteryBand()?.let { canvas.clipOutRect(it) }
+            if (!dateBand.isEmpty) canvas.clipOutRect(dateBand)
         }
         canvas.drawColor(a shl 24)
         canvas.restore()
@@ -1343,6 +1376,8 @@ class RearDialView(context: Context) : View(context) {
      */
     private fun analogBatteryBand(): RectF? = analogBattery.takeIf { (analogShown || verticalShown) && !it.isEmpty }
     private val analogBattery = RectF()
+    private val dateBand = RectF()
+    private val dateInkBounds = android.graphics.Rect()
     private val clockGoo = ClockGoo()
 
     /** The analog face's dial, centred on [cx]: under the date's row, above the slider's band. */
@@ -1352,16 +1387,16 @@ class RearDialView(context: Context) : View(context) {
             ANALOG_ROW_BASELINE + ROW_CARD_PAD_Y + DIAL_GAP, markRegion().top - DIAL_CLEARANCE,
         )
 
-    /** The date as the clock page spells it: Sunday, November 9th, 2026. */
+    /** The date as the clock page spells it: Sunday, Nov 9, 2026. */
     private fun longDate(now: java.util.Calendar): String =
-        java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault()).format(now.time) +
-            ordinal(now.get(java.util.Calendar.DAY_OF_MONTH)) + ", " + now.get(java.util.Calendar.YEAR)
+        java.text.SimpleDateFormat("EEEE, MMM d", java.util.Locale.getDefault()).format(now.time) +
+            ", " + now.get(java.util.Calendar.YEAR)
 
     /**
      * The clock page's date, battery and weather, for both faces and every step between them
      * ([m]: 0 the digital face, 1 the analog, eased). The digital face has the battery over the
      * figures, the date's line under them and the weather under that; the analog face has the
-     * date and the battery each on its own card in a row over the dial (a little left of its
+     * date as text and the battery on its own card in a row over the dial (a little left of its
      * middle), and the weather under it, in the slider's band — never under a pill (the owner,
      * 2026-11-09). Each MOVES from one place to the other as the face changes, rather than
      * leaving one and appearing in the other (the owner, 2026-11-09); the battery's card comes
@@ -1381,44 +1416,51 @@ class RearDialView(context: Context) : View(context) {
         extras.textSize = typed(DATE_SIZE)
         extras.textAlign = Paint.Align.LEFT
         val ih = typed(DATE_SIZE)
-        val pct = if (battery > 0.004f) batteryPercent() else -1
+        val pct = batteryPercent()
         analogBattery.setEmpty()
-        val dateText = if (date > 0.004f) longDate(now) else null
+        val dateText = if (config.infoDateOn || config.aodDate) longDate(now) else null
+        val noReadout = onlyAccount == null && readoutGone
+        val batteryConfigured = config.infoBatteryOn(noReadout) || config.aodBattery
         val insideBattery = !config.batteryPercentExternal
         val iconW = if (pct >= 0) batteryGlyphWidth(ih, insideBattery) else 0f
         val figure = if (pct >= 0 && !insideBattery) "$pct%" else ""
         val figW = if (figure.isNotEmpty()) extras.measureText(figure) else 0f
         val figGap = if (figure.isNotEmpty()) AOD_BATTERY_GAP / 2f else 0f
         val batteryTotalW = if (pct >= 0) figW + figGap + iconW else 0f
+        extras.textSize = typed(CLOCK_DATE_SIZE)
         val dateW = dateText?.let { extras.measureText(it) } ?: 0f
-        // The analog row: each card's width, padding and all; 0 for one that is off.
-        val dateCard = if (dateText != null) dateW + 2f * CARD_PAD_X else 0f
-        val batteryCard = if (pct >= 0) batteryTotalW + 2f * CARD_PAD_X else 0f
-        // THE ROW CLOSES UP AS ONE GOES, not after: each card takes its room by how much of it
-        // is there ([date], [battery] — the page's switch and always-on's, blended), so one
-        // leaving for always-on (or a switch) slides the other to the middle rather than
-        // leaving a gap that then jumps shut (the owner, 2026-11-09). The date leaves to the
-        // left, its right edge staying by the battery.
-        val dateRoom = dateCard * date.coerceIn(0f, 1f)
-        val batteryRoom = batteryCard * battery.coerceIn(0f, 1f)
-        val gap = if (dateCard > 0f && batteryCard > 0f) ANALOG_CARD_GAP * minOf(date, battery).coerceIn(0f, 1f) else 0f
+        extras.textSize = typed(DATE_SIZE)
+        val dateAlpha = date * ClockStack.dateVisibility(m)
+        // The date is ink alone; the battery keeps its card and its padding.
+        val dateRoom = dateW
+        val batteryCard = if (pct >= 0 && batteryConfigured) batteryTotalW + 2f * CARD_PAD_X else 0f
+        // Keep the shared row geometry fixed while either item fades, so the date does not
+        // drift away from the battery during AOD or face transitions.
+        val batteryRoom = batteryCard
+        val gap = if (dateText != null && batteryCard > 0f) ANALOG_CARD_GAP else 0f
         val rowLeft = cx - ANALOG_ROW_LEFT - (dateRoom + gap + batteryRoom) / 2f
 
-        if (dateText != null) {
-            val x = lerp(cx - dateW / 2f, rowLeft + dateRoom - dateCard + CARD_PAD_X)
+        dateBand.setEmpty()
+        if (dateText != null && dateAlpha > 0.004f) {
+            val x = lerp(cx - dateW / 2f, rowLeft + dateRoom - dateW)
             val base = lerp(DATE_BASELINE, ANALOG_ROW_BASELINE)
-            if (config.theme.isGlass || config.theme.isModernFlat) {
-                clockRect.set(x - CARD_PAD_X, base - DATE_SIZE - ROW_CARD_PAD_Y, x + dateW + CARD_PAD_X, base + ROW_CARD_PAD_Y)
-                glassCard(canvas, clockRect, ROW_CARD_RADIUS, alpha = date * (1f - aodNow))
-            }
+            extras.textSize = typed(CLOCK_DATE_SIZE)
+            extras.getTextBounds(dateText, 0, dateText.length, dateInkBounds)
+            dateBand.set(
+                x + dateInkBounds.left - ROW_CARD_PAD_X,
+                base + dateInkBounds.top - ROW_CARD_PAD_Y,
+                x + dateInkBounds.right + ROW_CARD_PAD_X,
+                base + dateInkBounds.bottom + ROW_CARD_PAD_Y,
+            )
             val ink = colorFor("date:info", config.infoDateTint)
-            extras.color = (ink and 0x00FFFFFF) or ((0xFF * date).toInt().coerceIn(0, 255) shl 24)
+            extras.color = (ink and 0x00FFFFFF) or ((0xFF * dateAlpha).toInt().coerceIn(0, 255) shl 24)
             canvas.drawText(dateText, x, base, extras)
+            extras.textSize = typed(DATE_SIZE)
         }
-        if (pct >= 0) {
+        if (pct >= 0 && battery > 0.004f) {
             val x = lerp(cx - batteryTotalW / 2f + ih * 0.18f, rowLeft + dateRoom + gap + CARD_PAD_X)
             val base = lerp(clockBatteryBaseline(), ANALOG_ROW_BASELINE)
-            analogBattery.set(x - CARD_PAD_X, base - DATE_SIZE - ROW_CARD_PAD_Y, x - CARD_PAD_X + batteryCard, base + ROW_CARD_PAD_Y)
+            analogBattery.set(x - CARD_PAD_X, base - ih - ROW_CARD_PAD_Y, x - CARD_PAD_X + batteryCard, base + ROW_CARD_PAD_Y)
             if ((config.theme.isGlass || config.theme.isModernFlat) && m > 0.004f) {
                 clockRect.set(analogBattery)
                 glassCard(canvas, clockRect, ROW_CARD_RADIUS, alpha = battery * m * (1f - aodNow))
@@ -1435,15 +1477,18 @@ class RearDialView(context: Context) : View(context) {
             val lock = lockSwap(frameNowMs) * m
             if (reading != null && lock < 0.999f) {
                 val slot = markRegion()
-                val block = DATE_SIZE + if (reading.place.isEmpty()) 0f else WeatherLine.PLACE_BASELINE - WeatherLine.BASELINE
-                val inSlot = slot.top + (slot.height() - block) / 2f + DATE_SIZE - WeatherLine.BASELINE
+                val placeOffset = typed(WeatherLine.PLACE_BASELINE - WeatherLine.BASELINE)
+                val block = ih + if (reading.place.isEmpty()) 0f else placeOffset
+                val inSlot = slot.top + (slot.height() - block) / 2f + ih - WeatherLine.BASELINE
+                val fontShift = ih - DATE_SIZE
+                val weatherShift = fontShift + (inSlot - fontShift) * m
                 canvas.save()
                 if (lock > 0.001f) {
                     val clip = RectF(Panel.CUTOUT_RIGHT.toFloat(), lerp(0f, slot.top - ROW_CARD_PAD_Y), Panel.WIDTH.toFloat(), slot.bottom + ROW_CARD_PAD_Y)
                     canvas.clipRect(clip)
                     canvas.translate(0f, lock * (slot.height() + 2f * ROW_CARD_PAD_Y))
                 }
-                drawWeatherLine(canvas, cx, reading, colorFor("weather", config.weatherTint), weather, inSlot * m)
+                drawWeatherLine(canvas, cx, reading, colorFor("weather", config.weatherTint), weather, weatherShift)
                 canvas.restore()
             }
         }
@@ -1543,14 +1588,14 @@ class RearDialView(context: Context) : View(context) {
             aodClockCx - half, clockBatteryBaseline() - typed(DATE_SIZE) - 8f,
             // Stops just under the baseline: the figures have no descenders, and the old
             // fifth of the clock's height below it reached into the top of the date's
-            // glass card, which then sat eight pixels brighter than the rest of it.
-            aodClockCx + half, minOf(CLOCK_BASELINE + AOD_BAND_BELOW, DATE_BASELINE - DATE_SIZE - ROW_CARD_PAD_Y - 1f),
+            // line, leaving the date brighter than the rest of the display.
+            aodClockCx + half, minOf(CLOCK_BASELINE + AOD_BAND_BELOW, DATE_BASELINE - typed(DATE_SIZE) - ROW_CARD_PAD_Y - 1f),
         )
         // On end: round the stack.
         if (verticalAmount > 0.001f && !verticalBox.isEmpty) bandToward(band, verticalBox, verticalAmount)
         // The analog face: the dial alone. The battery's card is its own band beside it
-        // (analogBatteryBand); the date's card stays under the veil, as the digital face's date
-        // line does. A band of the dial's width over the row lit half the date (2026-11-09).
+        // (analogBatteryBand); the date stays under the veil, as the digital face's date line
+        // does. A band of the dial's width over the row lit half the date (2026-11-09).
         if (faceAmount > 0.001f) {
             val d = pillDial(aodClockCx)
             // With air above and below too: a hand pointing straight up or down ends in a round cap
@@ -1607,6 +1652,7 @@ class RearDialView(context: Context) : View(context) {
         veilPaint.color = a shl 24
         canvas.drawRect(aodClockBand(), veilPaint)
         analogBatteryBand()?.let { canvas.drawRect(it, veilPaint) }
+        if (!dateBand.isEmpty) canvas.drawRect(dateBand, veilPaint)
     }
 
     /** The slider's own, lighter veil in always-on: dimmed a little, never as much as the page. */
@@ -1625,6 +1671,7 @@ class RearDialView(context: Context) : View(context) {
         if (aodBandOut()) {
             canvas.clipOutRect(aodClockBand())
             analogBatteryBand()?.let { canvas.clipOutRect(it) }
+            if (!dateBand.isEmpty) canvas.clipOutRect(dateBand)
         }
         canvas.drawRect(b.left, b.top, b.right, b.bottom, veilPaint)
         canvas.restore()
@@ -4001,7 +4048,8 @@ class RearDialView(context: Context) : View(context) {
      */
     private fun colorFor(key: String, target: Int): Int {
         val tween = colorTweens.getOrPut(key) { ColorTween() }
-        val v = tween.advance(target, frameNowMs)
+        val effectiveTarget = config.bends.matchingTextColor(config.shader, key) ?: target
+        val v = tween.advance(effectiveTarget, frameNowMs)
         if (!tween.settled(frameNowMs)) animating = true
         return v
     }
@@ -4011,6 +4059,24 @@ class RearDialView(context: Context) : View(context) {
         val v = tween.advance(target, frameNowMs)
         if (!tween.settled(frameNowMs)) animating = true
         return v
+    }
+
+    private fun clearWallpaperTweensExcept(activeShader: String?) {
+        if (activeShader != "silk") {
+            colorTweens.remove("wallpaper:silk:color")
+            colorTweens.remove("wallpaper:silk:color2")
+        }
+        if (activeShader != "bends") colorTweens.remove("wallpaper:bends:color")
+        if (activeShader != "stock") {
+            colorTweens.remove("wallpaper:stock:tint")
+            tweens.remove("wallpaper:stock:light")
+        }
+        if (activeShader != "metal") {
+            colorTweens.remove("wallpaper:metal:tint")
+            tweens.remove("wallpaper:metal:opacity")
+            tweens.remove("wallpaper:metal:shift")
+            tweens.remove("wallpaper:metal:softness")
+        }
     }
 
     /**
@@ -4641,7 +4707,7 @@ class RearDialView(context: Context) : View(context) {
         val w = Panel.WIDTH
         val h = Panel.HEIGHT
         val total = Lab.HEIGHT.toInt()
-        groundColor = config.background or (0xFF shl 24)
+        groundColor = colorFor("bg", config.background or (0xFF shl 24))
         sceneNode.setPosition(0, 0, w, total)
         val scene = sceneNode.beginRecording(w, total)
         recordingScene = true
@@ -11667,6 +11733,7 @@ class RearDialView(context: Context) : View(context) {
         val place = reading.place
         extras.textSize = typed(WeatherLine.PLACE_SIZE)
         val placeW = if (place.isEmpty()) 0f else extras.measureText(place)
+        val placeOffset = typed(WeatherLine.PLACE_BASELINE - WeatherLine.BASELINE)
         // THE TYPE'S OWN SIZE, not the constant behind it. A theme with a type scale sets
         // the words at typed(DATE_SIZE) and left the glyph beside them a tenth short.
         val iconH = typed(DATE_SIZE)
@@ -11683,9 +11750,9 @@ class RearDialView(context: Context) : View(context) {
             // things. They are one reading with its source named underneath.
             val wide = maxOf(total, placeW)
             clockRect.set(
-                cx - wide / 2f - CARD_PAD_X, base - DATE_SIZE - ROW_CARD_PAD_Y,
+                cx - wide / 2f - CARD_PAD_X, base - iconH - ROW_CARD_PAD_Y,
                 cx + wide / 2f + CARD_PAD_X,
-                (if (place.isEmpty()) base else WeatherLine.PLACE_BASELINE + shift) + ROW_CARD_PAD_Y,
+                (if (place.isEmpty()) base else base + placeOffset) + ROW_CARD_PAD_Y,
             )
             glassCard(canvas, clockRect, ROW_CARD_RADIUS, alpha = keep * (1f - aodFade(frameNowMs)))
         }
@@ -11720,7 +11787,7 @@ class RearDialView(context: Context) : View(context) {
         if (place.isNotEmpty()) {
             extras.textSize = typed(WeatherLine.PLACE_SIZE)
             extras.color = (ink and 0x00FFFFFF) or ((0x99 * keep).toInt() shl 24)
-            canvas.drawText(place, cx - placeW / 2f, WeatherLine.PLACE_BASELINE + shift, extras)
+            canvas.drawText(place, cx - placeW / 2f, base + placeOffset, extras)
         }
         extras.textSize = typed(DATE_SIZE)
     }
@@ -12449,15 +12516,6 @@ class RearDialView(context: Context) : View(context) {
     private val clockLeaving = HashMap<String, Char>()
 
     private val clockRect = android.graphics.RectF()
-
-    /** 1st, 2nd, 3rd, 4th — and the four teens that break the rule. */
-    private fun ordinal(day: Int): String = when {
-        day in 11..13 -> "th"
-        day % 10 == 1 -> "st"
-        day % 10 == 2 -> "nd"
-        day % 10 == 3 -> "rd"
-        else -> "th"
-    }
 
     /**
      * The media page's furniture: type, transport, timeline and volume.
@@ -14487,6 +14545,32 @@ class RearDialView(context: Context) : View(context) {
         else if (bendsOn) "bends|${config.bends}"
         else if (stockOn) "stock|${config.stock}"
         else "silk|${config.shaderColor}|${config.shaderColor2}|${config.shaderScale}|${config.shaderRotation}"
+
+    private fun animatedMetalPreset(): dev.kb896.aiusage.ui.glass.LiquidMetal.Preset {
+        val preset = dev.kb896.aiusage.ui.glass.LiquidMetal.preset(config.metal)
+        return preset.copy(
+            tint = colorFor("wallpaper:metal:tint", preset.tint),
+            opacity = animateTo("wallpaper:metal:opacity", preset.opacity),
+            shift = animateTo("wallpaper:metal:shift", preset.shift),
+            softness = animateTo("wallpaper:metal:softness", preset.softness),
+        )
+    }
+
+    private fun animatedBendsLook() =
+        config.bends.copy(color = colorFor("wallpaper:bends:color", config.bends.color))
+
+    private fun animatedStockTint() =
+        colorFor("wallpaper:stock:tint", config.stock.resolvedTint)
+
+    private fun animatedStockLight() =
+        animateTo("wallpaper:stock:light", if (config.stock.isWhite) 1f else 0f)
+
+    private fun animatedSilkColor() =
+        colorFor("wallpaper:silk:color", config.shaderColor)
+
+    private fun animatedSilkColor2() =
+        colorFor("wallpaper:silk:color2", config.shaderColor2)
+
     private var silkLastMs = 0L
 
     /**
@@ -14515,21 +14599,49 @@ class RearDialView(context: Context) : View(context) {
             stockOn -> stockGround?.setFloatUniform("time", silkTime * 10f)
             else -> silk.setFloatUniform("time", silkTime)
         }
-        // The look chosen for it, set again only when it changes.
-        val look = silkLook()
-        if (silkLookKey != look) {
-            silkLookKey = look
-            if (metalOn) dev.kb896.aiusage.ui.glass.LiquidMetal.look(metal, config.metal)
-            else if (bendsOn) dev.kb896.aiusage.ui.glass.ColorBends.look(bends, config.bends)
-            else if (stockOn) stockGround?.let {
-                LiveGround.look(
-                    it, config.stock.resolvedTint, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(),
-                    LIVE_GROUND_SEED, light = config.stock.isWhite,
-                )
+        // The look chosen for it, set again when its eased values change.
+        when {
+            metalOn -> {
+                val look = animatedMetalPreset()
+                val key = "${silkLook()}|$look"
+                if (silkLookKey != key) {
+                    silkLookKey = key
+                    dev.kb896.aiusage.ui.glass.LiquidMetal.look(metal, config.metal, look)
+                }
             }
-            else dev.kb896.aiusage.ui.glass.Silk.look(
-                silk, config.shaderColor, config.shaderColor2, config.shaderScale, config.shaderRotation,
-            )
+            bendsOn -> {
+                val look = animatedBendsLook()
+                val key = "${silkLook()}|$look"
+                if (silkLookKey != key) {
+                    silkLookKey = key
+                    dev.kb896.aiusage.ui.glass.ColorBends.look(bends, look)
+                }
+            }
+            stockOn -> {
+                val tint = animatedStockTint()
+                val light = animatedStockLight()
+                val key = "${silkLook()}|$tint|$light"
+                if (silkLookKey != key) {
+                    silkLookKey = key
+                    stockGround?.let {
+                        LiveGround.look(
+                            it, tint, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(),
+                            LIVE_GROUND_SEED, light = light,
+                        )
+                    }
+                }
+            }
+            else -> {
+                val color = animatedSilkColor()
+                val color2 = animatedSilkColor2()
+                val key = "${silkLook()}|$color|$color2"
+                if (silkLookKey != key) {
+                    silkLookKey = key
+                    dev.kb896.aiusage.ui.glass.Silk.look(
+                        silk, color, color2, config.shaderScale, config.shaderRotation,
+                    )
+                }
+            }
         }
         if (bendsOn || metalOn) {
             // The bends lean toward the parallax as the original's do toward the mouse, and the
@@ -16284,12 +16396,13 @@ class RearDialView(context: Context) : View(context) {
         /** The notification page's clock: big, because the page is otherwise empty. */
         private const val CLOCK_SIZE = 92f
         private const val CLOCK_BASELINE = 330f
+        private const val CLOCK_DATE_SIZE = 28f
         /** The analog dial's band: from here down to the slider's band less [DIAL_CLEARANCE]. */
         private const val DIAL_TOP = 16f
         private const val DIAL_CLEARANCE = 12f
         /** The analog face's date row: its baseline, the air between its date and battery, and the dial's air under it. */
         private const val ANALOG_ROW_BASELINE = 48f // DIAL_TOP + DATE_SIZE + ROW_CARD_PAD_Y, declared below it
-        /** Between the date's card and the battery's. */
+        /** Between the date text and the battery's card. */
         private const val ANALOG_CARD_GAP = 10f
         /** How far left of the dial's middle the row stands. */
         private const val ANALOG_ROW_LEFT = 24f

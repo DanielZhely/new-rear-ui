@@ -18,32 +18,39 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class UiThemeTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    @After fun reset() { ConfigStore(context).save(PanelConfig()) }
 
-    @Test fun `a new install starts on glass`() {
-        assertEquals(PanelTheme.GLASS, PanelConfig().theme)
+    @After
+    fun reset() {
+        ConfigStore(context).save(PanelConfig())
     }
 
-    @Test fun `the front is glass whatever the back is`() {
-        ConfigStore(context).save(PanelConfig(theme = PanelTheme.ORIGINAL))
-        assertTrue(UiTheme.isGlass(context))
-        ConfigStore(context).save(PanelConfig(theme = PanelTheme.GLASS))
-        assertTrue(UiTheme.isGlass(context))
-    }
-
-    /** The cache behind the back's answer follows the store both ways. */
-    @Test fun `the back's theme follows the store in both directions`() {
+    @Test
+    fun `the settings UI stays glass regardless of the panel theme`() {
         val store = ConfigStore(context)
-        store.save(PanelConfig(theme = PanelTheme.ORIGINAL))
+        store.save(PanelConfig(theme = PanelTheme.MATERIAL_YOU))
+        assertTrue(UiTheme.isGlass(context))
+
+        store.save(PanelConfig(theme = PanelTheme.GLASS))
+        assertTrue(UiTheme.isGlass(context))
+    }
+
+    @Test
+    fun `the panel glass state follows saved theme changes`() {
+        val store = ConfigStore(context)
+        store.save(PanelConfig(theme = PanelTheme.MATERIAL_YOU))
         assertFalse(UiTheme.panelIsGlass(context))
+
         store.save(PanelConfig(theme = PanelTheme.GLASS))
         assertTrue(UiTheme.panelIsGlass(context))
-        store.save(PanelConfig(theme = PanelTheme.ORIGINAL))
+
+        store.save(PanelConfig(theme = PanelTheme.MATERIAL_YOU))
         assertFalse(UiTheme.panelIsGlass(context))
     }
 
-    @Test fun `a config saved with ORIGINAL keeps it`() {
-        val saved = PanelConfig.encode(PanelConfig(theme = PanelTheme.ORIGINAL))
-        assertEquals(PanelTheme.ORIGINAL, PanelConfig.decode(saved).theme)
+    @Test
+    fun `a legacy Classic config migrates to Glass`() {
+        val legacyConfig = """{"theme":"ORIGINAL"}"""
+
+        assertEquals(PanelTheme.GLASS, PanelConfig.decode(legacyConfig).theme)
     }
 }

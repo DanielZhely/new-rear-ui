@@ -46,7 +46,6 @@ import dev.kb896.aiusage.service.PortalAppsLoader
 import dev.kb896.aiusage.service.UpdateCheck
 import dev.kb896.aiusage.service.UsagePollService
 import dev.kb896.aiusage.service.WeatherPoll
-import dev.kb896.aiusage.ui.video.RearSize
 import dev.kb896.aiusage.ui.video.VideoEditor
 import dev.kb896.aiusage.ui.video.VideoFiles
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +73,7 @@ class MainActivity : ComponentActivity() {
 
     // ── Reactive state observed by MiuiX Compose UI ──────────────────────────
     internal val uiConfigState = mutableStateOf(PanelConfig())
+    internal val uiPreviewConfigState = mutableStateOf<PanelConfig?>(null)
     internal val uiShizukuState = mutableStateOf(ShizukuBridge.Status(running = false, granted = false, rearDisplayId = -1))
     internal val uiSetupSteps = mutableStateOf<List<Setup.Step>>(emptyList())
     internal val uiShowLabel = mutableStateOf("Show on the back")
@@ -90,8 +90,16 @@ class MainActivity : ComponentActivity() {
 
     private val portalPreviewApps = PortalPreviewApps<android.graphics.Bitmap>()
     private var portalPreviewFor: List<String>? = null
+    private var portalPreviewContent: PortalPreviewContent? = null
     private var portalPreviewJob: Job? = null
     private var updateCheckJob: Job? = null
+
+    private data class PortalPreviewContent(
+        val packages: List<String>,
+        val labels: List<String>,
+        val icons: List<android.graphics.Bitmap?>,
+        val pinnedCount: Int,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -195,6 +203,7 @@ class MainActivity : ComponentActivity() {
         val store = ConfigStore(this)
         val config = withResolvedTheme(edit(store.load()))
         store.save(config)
+        uiPreviewConfigState.value = null
         uiConfigState.value = config
         graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, config, WeatherPoll.latest))
         refreshPreview()
@@ -208,6 +217,7 @@ class MainActivity : ComponentActivity() {
     private fun syncFromConfig(force: Boolean) {
         val config = withResolvedTheme(ConfigStore(this).load())
         if (force || uiConfigState.value != config) {
+            uiPreviewConfigState.value = null
             uiConfigState.value = config
             refreshPreview()
         }
@@ -218,8 +228,15 @@ class MainActivity : ComponentActivity() {
     internal fun obtainPreviewView(context: Context): PanelPreviewView {
         val v = previewView ?: PanelPreviewView(context).also { previewView = it }
         refreshPreview()
-        applyTabToPreview(v, currentTab)
         return v
+    }
+
+    internal fun previewConfigForUi(): PanelConfig = uiPreviewConfigState.value ?: uiConfigState.value
+
+    internal fun previewConfig(config: PanelConfig) {
+        val resolved = withResolvedTheme(config)
+        uiPreviewConfigState.value = resolved
+        previewView?.config = resolved
     }
 
     private fun bindPreview() {
@@ -243,11 +260,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshPreview() {
-        val preview = previewView ?: return
-        val config = loadConfig()
+        val preview = previewView
+        if (preview == null) return
+        val config = uiPreviewConfigState.value ?: loadConfig()
         preview.config = config
         preview.state = DashboardState.EMPTY
         preview.weather = WeatherPoll.latest
+        applyTabToPreview(preview, currentTab)
         loadPortalPreview(config.portalApps)
     }
 
@@ -260,7 +279,7 @@ class MainActivity : ComponentActivity() {
         when (tab) {
             TAB_INFO -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
             TAB_MEDIA -> preview.show(RearDialView.PAGE_MEDIA, aod = false)
-            TAB_AOD -> preview.show(null, aod = true)
+            TAB_AOD -> preview.show(RearDialView.PAGE_NOTICES, aod = preview.config.alwaysOn)
             TAB_PORTAL -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
             else -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
         }
@@ -275,7 +294,8 @@ class MainActivity : ComponentActivity() {
 
     private val previewRelay = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val preview = previewView ?: return
+            val preview = previewView
+            if (preview == null) return
             when (intent?.action) {
                 RearActivity.ACTION_NOTIFICATION -> preview.showNotification(
                     intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_APP).orEmpty(),
@@ -315,17 +335,41 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun loadPortalPreview(pinned: List<String>, again: Boolean = false) {
-        if (!again && pinned == portalPreviewFor) return
-        portalPreviewFor = pinned
+        if (!again && pinned == portalPreviewFor) {
+            portalPreviewContent?.let {
+                previewView?.portalApps(it.labels, it.icons, it.pinnedCount)
+            }
+            return
+        }
+        val request = pinned.toList()
+        portalPreviewFor = request
         portalPreviewJob?.cancel()
+        portalPreviewContent?.let { previous ->
+            val pinnedSet = request.toSet()
+            val ordered = request.filter { it in previous.packages } +
+                previous.packages.filter { it !in pinnedSet }
+            val (labels, icons) = portalPreviewApps.arranged(ordered)
+            val content = PortalPreviewContent(
+                ordered, labels, icons, ordered.takeWhile { it in pinnedSet }.size,
+            )
+            portalPreviewContent = content
+            previewView?.portalApps(content.labels, content.icons, content.pinnedCount)
+        }
         val pm = packageManager
         portalPreviewJob = lifecycleScope.launch {
-            val shown = withContext(Dispatchers.IO) { PortalAppsLoader.shown(pm, pinned) }
+            val shown = withContext(Dispatchers.IO) { PortalAppsLoader.shown(pm, request) }
             val missing = portalPreviewApps.missing(shown.map { it.first }).toSet()
             val read = withContext(Dispatchers.IO) { PortalAppsLoader.read(pm, shown.filter { it.first in missing }) }
+            if (portalPreviewFor != request) return@launch
             read.forEach { portalPreviewApps.put(it.pkg, it.label, it.icon) }
             val (labels, icons) = portalPreviewApps.arranged(shown.map { it.first })
-            previewView?.portalApps(labels, icons)
+            val pinnedSet = request.toSet()
+            val content = PortalPreviewContent(
+                shown.map { it.first }, labels, icons,
+                shown.takeWhile { it.first in pinnedSet }.size,
+            )
+            portalPreviewContent = content
+            previewView?.portalApps(content.labels, content.icons, content.pinnedCount)
         }
     }
 

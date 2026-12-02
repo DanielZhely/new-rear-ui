@@ -3,15 +3,12 @@ package dev.kb896.aiusage.data
 import kotlinx.serialization.Serializable
 
 /**
- * The rear panel's theme family.
- *
- * The front companion UI always uses MiuiX to fit HyperOS; the rear display can use either of
- * the two built-in stock themes ([ORIGINAL] / [GLASS]), Android [MATERIAL_YOU] dynamic tonal
- * containers, or [MIUIX] squircle cards with HyperOS accents.
+ * The rear panel's theme family. Classic is retained only as a legacy stored value and is
+ * migrated to [GLASS] when a config is read.
  */
 @Serializable
 enum class PanelTheme {
-    /** Stock classic: AndroidClock / pixel type, traced rectangle glyphs, flat surfaces. */
+    /** Legacy Classic value; [PanelConfig.decode] migrates it to [GLASS]. */
     ORIGINAL,
 
     /** Stock glass: Outfit type, rounded vector glyphs, Liquid Glass AGSL refraction. */

@@ -17,12 +17,7 @@ object UiTheme {
     @Volatile private var raw: String? = null
     @Volatile private var cached: Boolean? = null
 
-    /**
-     * ALWAYS GLASS. The theme setting chooses the BACK's look; the front screen is glass
-     * whichever it is — the settings, their dialogs and their controls are one design, and
-     * the ORIGINAL front was a second one to keep up. The rest of this object and the
-     * ORIGINAL branches behind it stay only until they are taken out.
-     */
+    /** The settings UI always uses the Glass theme. */
     @Suppress("UNUSED_PARAMETER")
     fun isGlass(context: Context): Boolean = true
 

@@ -70,7 +70,6 @@ sealed class ActiveDialog {
     ) : ActiveDialog()
     data object Credits : ActiveDialog()
     data object MediaHelp : ActiveDialog()
-    data class PortalHelp(val showAddTile: Boolean) : ActiveDialog()
     data object ConfirmRemoveXiaomiApp : ActiveDialog()
     data class RearReport(val text: String) : ActiveDialog()
     data class ChoicePicker(
@@ -151,14 +150,6 @@ fun MiuixDialogHost(activity: MainActivity) {
             onDismiss = dismiss,
         )
         ActiveDialog.MediaHelp -> MiuixMediaGuideDialog(onDismiss = dismiss)
-        is ActiveDialog.PortalHelp -> MiuixPortalHelpDialog(
-            showAddTile = dialog.showAddTile,
-            onAddTile = {
-                dismiss()
-                activity.askPortalTilePub()
-            },
-            onDismiss = dismiss,
-        )
         ActiveDialog.ConfirmRemoveXiaomiApp -> MiuixConfirmDialog(
             title = "Remove Xiaomi's rear-screen app?",
             message = "It is hidden for your user, not deleted — it stays on the system partition, " +
@@ -314,7 +305,7 @@ internal fun MiuixColorPickerDialog(
     fun currentColor(): Int = AndroidColor.HSVToColor(floatArrayOf(hue, sat, value)) or (0xFF shl 24)
 
     MiuixDialogShell(
-        title = "Pick a colour",
+        title = "Pick a color",
         onDismiss = onDismiss,
         buttons = {
             Row(
@@ -856,7 +847,7 @@ private fun MiuixCropBackdropDialog(
         )
         if (opacity < 0.995f) {
             MiuixColorRow(
-                title = "Colour behind",
+                title = "Color behind",
                 color = behind,
                 onClick = { pickingBehind = true },
             )
@@ -916,40 +907,6 @@ private fun MiuixMediaGuideDialog(onDismiss: () -> Unit) {
                 .clip(miuixShape(18.dp)),
         )
         MediaGuide.GESTURES.forEach { line ->
-            Text(
-                text = "·  $line",
-                fontSize = 13.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MiuixPortalHelpDialog(
-    showAddTile: Boolean,
-    onAddTile: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MiuixDialogShell(
-        title = "How to use the portal",
-        onDismiss = onDismiss,
-        buttons = {
-            if (showAddTile) {
-                MiuixButton(text = "Add the tile", onClick = onAddTile, modifier = Modifier.fillMaxWidth())
-            }
-            MiuixButton(text = "Done", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
-        },
-    ) {
-        Image(
-            painter = painterResource(R.drawable.portal_guide),
-            contentDescription = "Portal gestures guide",
-            contentScale = ContentScale.FillWidth,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(miuixShape(18.dp)),
-        )
-        PortalGuideCard.GESTURES.forEach { line ->
             Text(
                 text = "·  $line",
                 fontSize = 13.sp,

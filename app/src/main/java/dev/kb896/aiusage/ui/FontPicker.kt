@@ -2,6 +2,7 @@ package dev.kb896.aiusage.ui
 
 import android.app.AlertDialog
 import android.content.Context
+import android.text.TextUtils
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.widget.LinearLayout
@@ -50,12 +51,14 @@ object FontPicker {
             val chosen = font == current
             val row = TextView(context).apply {
                 text = name
-                // Every name at the size the panel would set it, so a small face looks small.
-                textSize = 19f * face.scale / PanelType.GLASS_SCALE
+                // Keep unusual font metrics from making a row taller than its neighbors.
+                textSize = (19f * face.scale / PanelType.GLASS_SCALE).coerceIn(15f, 20f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Ink.primary(0f))
                 gravity = Gravity.CENTER_VERTICAL
-                minHeight = dp(context, 48)
-                setPadding(dp(context, 14), dp(context, 6), dp(context, 14), dp(context, 6))
+                includeFontPadding = false
+                setPadding(dp(context, 14), 0, dp(context, 14), 0)
                 if (chosen) {
                     background = GradientDrawable().apply {
                         cornerRadius = dp(context, 14).toFloat()
@@ -78,7 +81,7 @@ object FontPicker {
             dress(row, face)
             faced += row to face
             box.addView(row, at, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 56),
             ).apply { topMargin = dp(context, 2) })
             return row
         }

@@ -159,6 +159,15 @@ class PortalSheetTest {
         assertEquals(-1, l.appAt(2, 0))
     }
 
+    @Test fun `pinned apps occupy their own first columns before the rest`() {
+        val l = PortalSheet.layout(PortalGrid.R3C4, 20, null, pro, pinnedCount = 2)
+        assertEquals(2, l.pinnedCount)
+        assertNotNull(l.separatorX)
+        assertEquals(0, l.appAt(0, 0))
+        assertEquals(1, l.appAt(0, 4))
+        assertEquals(2, l.appAt(0, 1))
+    }
+
     @Test fun `a tap on a cell is that app, on the page that shows`() {
         val l = layout(20)
         val c = l.slots[5]

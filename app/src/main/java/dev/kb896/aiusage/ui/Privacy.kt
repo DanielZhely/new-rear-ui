@@ -120,7 +120,7 @@ object Privacy {
             "Shizuku lets this app run a helper with Android's shell (adb) rights, which the " +
                 "rear display needs. The helper puts the panel and the apps you pin on the " +
                 "back and moves or closes them there, reads the rear touchscreen, captures the " +
-                "rear screen in memory for the loading cover and the camera strip's colour, " +
+                "rear screen in memory for the loading cover and the camera strip's color, " +
                 "reads which app is in front (for \"Send to back\"), sets the rear's brightness " +
                 "and density, turns Wi-Fi, Bluetooth and mobile data on or off when you tap them " +
                 "on the back, and hides Xiaomi's rear-screen app if you ask. It never captures " +

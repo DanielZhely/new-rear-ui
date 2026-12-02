@@ -63,6 +63,14 @@ object ClockStack {
         }
     }
 
+    /** Fade the date while the clock's moving figures pass through its row. */
+    fun dateVisibility(v: Float): Float {
+        val t = v.coerceIn(0f, 1f)
+        val leaving = smooth(0.02f, 0.16f, t)
+        val returning = smooth(0.84f, 0.98f, t)
+        return maxOf(1f - leaving, returning)
+    }
+
     /**
      * The middle of the stack's first row: two rows, the seconds' share of a third and AM/PM's
      * share of a fourth ([marker]), centred in the band.
@@ -81,4 +89,9 @@ object ClockStack {
     /** AM/PM's baseline: the row under the last row of figures (the owner, 2026-11-09). */
     fun markerBaseline(size: Float, top: Float, bottom: Float, secondsScale: Float, marker: Float): Float =
         lastRowBaseline(size, top, bottom, secondsScale, marker) + size * ROW
+
+    private fun smooth(start: Float, end: Float, value: Float): Float {
+        val t = ((value - start) / (end - start)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
 }

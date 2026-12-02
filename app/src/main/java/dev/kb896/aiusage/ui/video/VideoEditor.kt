@@ -76,7 +76,7 @@ object VideoEditor {
         sheet.addView(slider, LinearLayout.LayoutParams(-1, -2))
         // The colour behind: only while there is something to see through to.
         val behindRow = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        SettingsRows.colorRow(behindRow, "Colour behind", ground) { picked ->
+        SettingsRows.colorRow(behindRow, "Color behind", ground) { picked ->
             ground = picked
             frame.ground = picked
         }

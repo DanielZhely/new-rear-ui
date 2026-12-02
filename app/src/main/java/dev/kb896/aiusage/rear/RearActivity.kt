@@ -717,7 +717,10 @@ class RearActivity : Activity() {
             Log.i(TAG, "unlock callback: aod=$inAod sleepRequested=$aodSleepRequested spent=$unlockingBySpent")
             guardedAfterWake = false
             if (inAod) aodSliderRevealed = false
-            if (!unlockingBySpent) dial.wakeBlackout = false
+            if (!unlockingBySpent) {
+                dial.sleepBackdropFade = 0f
+                dial.wakeBlackout = false
+            }
             // A swipe ends the double tap's guard on later wakes; a spent lock's hand-back does not.
             sleepStage.unlocked(bySwipe = !unlockingBySpent)
             if (inAod && !unlockingBySpent) exitAod()
@@ -1317,6 +1320,12 @@ class RearActivity : Activity() {
     private fun endDim(off: Boolean) { endDimInner(off); sendMirror() }
     private fun endDimInner(off: Boolean) {
         sleepStage.reset()
+        val restoreWakeSlider = !off && !dial.config.skipWakeSlider
+        if (restoreWakeSlider) {
+            dial.sleepBackdropFade = 1f
+            dial.wakeBlackout = true
+            dial.lock()
+        }
         veil?.let { v ->
             dimAnimator?.cancel()
             dimAnimator = null
@@ -1327,7 +1336,10 @@ class RearActivity : Activity() {
                 (v.parent as? ViewGroup)?.removeView(v)
             } else {
                 // Called off in front of somebody: faded out, as it came.
-                animateDimVeil(v, 0f, 1f, 0f, DoubleTapSleep.VEIL_OUT_MS)
+                animateDimVeil(
+                    v, 0f, 1f, if (restoreWakeSlider) 1f else 0f,
+                    DoubleTapSleep.VEIL_OUT_MS,
+                )
             }
         }
         if (off) {
@@ -1344,6 +1356,9 @@ class RearActivity : Activity() {
             restoreBrightness.run()
             dial.ringsClosed = false
             dial.videoPaused = false // called off: it starts over from that frame
+            if (restoreWakeSlider) {
+                Log.i(TAG, "double tap: restored the wake slider with the background fade")
+            }
             // A lock that ran out during the dim queued its hand-back and is letting go:
             // called off, somebody is looking — keep it, as a swipe in that window does
             // (onUnlocked). Left queued, the hold came back with awaitingDoze still set and

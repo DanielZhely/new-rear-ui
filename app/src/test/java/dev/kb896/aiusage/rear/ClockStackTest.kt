@@ -66,6 +66,14 @@ class ClockStackTest {
         assertEquals((y0 + y1) / 2f, yh, 0.001f)
     }
 
+    @Test fun `date clears while the clock rows pass and returns at either end`() {
+        assertEquals(1f, ClockStack.dateVisibility(0f), 0.001f)
+        assertTrue(ClockStack.dateVisibility(0.08f) < 1f)
+        assertEquals(0f, ClockStack.dateVisibility(0.5f), 0.001f)
+        assertTrue(ClockStack.dateVisibility(0.92f) < 1f)
+        assertEquals(1f, ClockStack.dateVisibility(1f), 0.001f)
+    }
+
     @Test fun `a lone hour figure stands in the middle of its row`() {
         // " 9:05:30": the blank has no width in the line, and the 9 is centred on end.
         val figures = " 9:05:30"

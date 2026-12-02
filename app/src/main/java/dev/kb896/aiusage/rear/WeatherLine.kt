@@ -9,20 +9,18 @@ import dev.kb896.aiusage.data.WeatherReading
  */
 object WeatherLine {
     /**
-     * Under the date's 420, and stopping short of the unlock slider.
+     * Under the date text, and stopping short of the unlock slider.
      *
-     * The slider's band starts at 476 — see markRegion — and the line's card runs from
-     * the baseline less DATE_SIZE and the card's padding to the baseline plus it. At 466
-     * the card is [434..472]: four clear of the slider, eight below the date's own card.
-     * At the 486 this was first written as, the two overlapped by sixteen units across
-     * the slider's full width, on every locked panel showing this page.
+     * At the default size, the card starts at 384 (the baseline less 26 and its padding)
+     * and ends at 445 when the place caption is present. The slider's band starts at 476
+     * — see markRegion — leaving it clear on the digital face. The analog face positions
+     * the reading inside that band instead.
      *
      * That clearance is the READING's alone. Once the place moved onto its own line the
      * card grew down into the slider's band anyway — see PLACE_BASELINE, and the fade in
      * drawWeatherLine that settles it.
      */
-    // Its glass card's top (baseline - 26 - 6) clears the date card's bottom (372 + 6) by
-    // six pixels; at 405 the two cards overlapped by five.
+    // At the default font scale, its card begins six pixels below the date's padded line.
     const val BASELINE = 416f
     const val ICON_GAP = 8f
     /**
@@ -32,9 +30,9 @@ object WeatherLine {
      */
     const val PLACE_SIZE = 16f
     /**
-     * Under the reading's baseline (466) by one caption line. The glass card then ends at
-     * 496, inside the unlock slider's band (top 476) — which is why the block leaves with
-     * the slider instead of the clock and date moving up to make room: see drawWeatherLine.
+     * Under the reading's baseline (416) by one caption line. The glass card then ends at
+     * 445, above the unlock slider's band (top 476); the analog face places the block
+     * inside that band instead of moving the clock and date: see drawWeatherLine.
      */
     const val PLACE_BASELINE = 439f
 

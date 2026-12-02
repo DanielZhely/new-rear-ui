@@ -31,9 +31,9 @@ object PortalGuideCard {
     val GESTURES = listOf(
         "Swipe up from the bottom: the portal. Once more, with an app open there: its DPI slider.",
         "Swipe in from the right edge: Back, inside the app.",
-        "Pull down from the top, on the left: the control centre.",
+        "Pull down from the top, on the left: the control center.",
         "Pull down from the top, on the right: your notifications. Swipe one sideways to dismiss it.",
-        "Double tap: the back sleeps — not on the media buttons, nor in the control centre.",
+        "Double tap: the back sleeps — not on the media buttons, nor in the control center.",
     )
 
     /** The tile's name in the add request, as the manifest gives it. */

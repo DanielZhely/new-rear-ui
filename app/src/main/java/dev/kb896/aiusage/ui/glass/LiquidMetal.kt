@@ -260,7 +260,12 @@ half4 main(float2 coord) {
 
     /** [shader] set to the back's chosen look. */
     fun look(shader: RuntimeShader, look: MetalConfig) {
-        val p = preset(look)
+        look(shader, look, preset(look))
+    }
+
+    /** [shader] set to [look] with its eased [colors]. */
+    fun look(shader: RuntimeShader, look: MetalConfig, colors: Preset) {
+        val p = colors
         fun ch(shift: Int) = ((p.tint shr shift) and 0xFF) / 255f
         shader.setFloatUniform("colorTint", ch(16), ch(8), ch(0), ch(24))
         shader.setFloatUniform("opacityScale", p.opacity)
@@ -280,8 +285,8 @@ half4 main(float2 coord) {
      * to about half, under the tint's burn and the opacity. Working the stripes out on the
      * CPU would cost more than the glass gains.
      */
-    fun cells(side: Int, look: MetalConfig): FloatArray {
-        val p = preset(look)
+    fun cells(side: Int, look: MetalConfig, colors: Preset = preset(look)): FloatArray {
+        val p = colors
         val a = ((p.tint ushr 24) and 0xFF) / 255f
         fun ch(shift: Int) = ((p.tint shr shift) and 0xFF) / 255f
         val tintLum = 0.2126f * ch(16) + 0.7152f * ch(8) + 0.0722f * ch(0)

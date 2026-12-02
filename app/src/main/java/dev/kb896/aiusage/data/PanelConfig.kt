@@ -237,7 +237,7 @@ enum class VideoPlayMode { LINEAR, YOYO, LINEAR_LOOP, PING_PONG }
  * trim and crop are kept to reopen the editor where it was left.
  */
 /**
- * The Stock flowing gradient shader's look ([PanelConfig.shader] "stock"): the same
+ * The Liquid flowing gradient shader's look ([PanelConfig.shader] "stock"): the same
  * flowing LiveGround wallpaper as the Ride (blue) and Timer (orange) cards, defaulting
  * to the third White variant.
  */
@@ -271,7 +271,16 @@ data class BendsConfig(
     val scale: Float = 1f,
     val frequency: Float = 1f,
     val bandWidth: Float = 6f,
-)
+    val matchClockBatteryDateColor: Boolean = false,
+) {
+    fun matchingTextColor(shader: String, key: String): Int? {
+        if (shader != "bends" || !matchClockBatteryDateColor) return null
+        return when (key) {
+            "clock", "clock:info", "battery", "battery:info", "charge", "date", "date:info" -> color
+            else -> null
+        }
+    }
+}
 
 /**
  * The liquid metal shader's look (PanelConfig.shader "metal"): metal-fx's presets, or a tint
@@ -971,6 +980,7 @@ data class PanelConfig(
                 val fields = json.parseToJsonElement(normalized) as? JsonObject
                     ?: JsonObject(emptyMap())
                 decoded.copy(
+                    theme = if (decoded.theme == PanelTheme.ORIGINAL) PanelTheme.GLASS else decoded.theme,
                     backdropKind = if ("backdropKind" !in fields && decoded.backdrop.imagePath == null) {
                         BackdropKind.COLOR
                     } else decoded.backdropKind,

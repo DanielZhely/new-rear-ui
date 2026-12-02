@@ -67,10 +67,7 @@ object RearThemeLook {
         }.getOrDefault(MaterialYouPalette.DEFAULT)
     }
 
-    /**
-     * Apply cohesive wallpaper, clock, and text colors for the chosen [theme] (and Material You
-     * [materialYouPreset] palette) so switching themes updates the whole rear display together.
-     */
+    /** Apply a theme's colors; Material You recolors the current backdrop instead of replacing it. */
     fun applyThemePreset(
         context: Context,
         config: PanelConfig,
@@ -149,45 +146,45 @@ object RearThemeLook {
                 tableColor = 0xFFFFFFFF.toInt(),
             )
 
-            PanelTheme.MATERIAL_YOU -> config.copy(
-                theme = PanelTheme.MATERIAL_YOU,
-                materialYouPreset = materialYouPreset,
-                materialYouColors = palette,
-                backdropKind = BackdropKind.SHADER,
-                shader = "silk",
-                background = palette.surface,
-                shaderColor = palette.wallpaperPrimary,
-                shaderColor2 = palette.wallpaperSecondary,
-                bends = config.bends.copy(color = palette.primary),
-                stock = StockConfig(preset = "tint", tint = palette.wallpaperPrimary),
-                metal = config.metal.copy(
-                    preset = "tint",
-                    tint = (palette.primary and 0x00FFFFFF) or 0xCC000000.toInt(),
-                ),
-                extrasColor = palette.primary,
-                clockColor = palette.clockColor,
-                infoClockColor = palette.clockColor,
-                dateColor = palette.onPrimaryContainer,
-                infoDateColor = palette.onPrimaryContainer,
-                weatherColor = palette.secondary,
-                batteryColor = palette.primary,
-                infoBatteryColor = palette.primary,
-                titleColor = palette.primary,
-                cameraColor = palette.onPrimaryContainer,
-                cameraInfoColor = palette.onPrimaryContainer,
-                closeColor = palette.primary,
-                closeInfoColor = palette.primary,
-                notificationColor = palette.primary,
-                notificationBg = palette.surfaceContainer,
-                mediaColor = palette.primary,
-                mediaPlaybackColor = palette.primary,
-                mediaVolumeColor = palette.secondary,
-                mediaButtonsColor = palette.onPrimaryContainer,
-                mediaTitleColor = palette.onSurface,
-                mediaArtistColor = palette.onSurfaceVariant,
-                mediaLyricsColor = palette.clockColor,
-                tableColor = palette.clockColor,
-            )
+            PanelTheme.MATERIAL_YOU -> {
+                config.copy(
+                    theme = PanelTheme.MATERIAL_YOU,
+                    materialYouPreset = materialYouPreset,
+                    materialYouColors = palette,
+                    background = palette.surface,
+                    shaderColor = palette.wallpaperPrimary,
+                    shaderColor2 = palette.wallpaperSecondary,
+                    bends = config.bends.copy(color = palette.primary),
+                    stock = config.stock.copy(preset = "tint", tint = palette.wallpaperPrimary),
+                    metal = config.metal.copy(
+                        preset = "tint",
+                        tint = (palette.primary and 0x00FFFFFF) or 0xCC000000.toInt(),
+                    ),
+                    extrasColor = palette.primary,
+                    clockColor = palette.clockColor,
+                    infoClockColor = palette.clockColor,
+                    dateColor = palette.onPrimaryContainer,
+                    infoDateColor = palette.onPrimaryContainer,
+                    weatherColor = palette.secondary,
+                    batteryColor = palette.primary,
+                    infoBatteryColor = palette.primary,
+                    titleColor = palette.primary,
+                    cameraColor = palette.onPrimaryContainer,
+                    cameraInfoColor = palette.onPrimaryContainer,
+                    closeColor = palette.primary,
+                    closeInfoColor = palette.primary,
+                    notificationColor = palette.primary,
+                    notificationBg = palette.surfaceContainer,
+                    mediaColor = palette.primary,
+                    mediaPlaybackColor = palette.primary,
+                    mediaVolumeColor = palette.secondary,
+                    mediaButtonsColor = palette.onPrimaryContainer,
+                    mediaTitleColor = palette.onSurface,
+                    mediaArtistColor = palette.onSurfaceVariant,
+                    mediaLyricsColor = palette.clockColor,
+                    tableColor = palette.clockColor,
+                )
+            }
 
             PanelTheme.MIUIX -> config.copy(
                 theme = PanelTheme.MIUIX,

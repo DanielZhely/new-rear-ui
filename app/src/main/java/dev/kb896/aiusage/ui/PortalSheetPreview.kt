@@ -84,7 +84,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
         dim.alpha = Math.round(dimAlpha * progress)
         canvas.drawRect(0f, 0f, w, h, dim)
         dim.alpha = dimAlpha
-        val key = Triple(config.portalGrid, labels.size, pinnedCount)
+        val key = Triple(dev.kb896.aiusage.data.PortalGrid.R3C3, labels.size, pinnedCount)
         val layout = laid?.takeIf { laidFor == key }
             ?: PortalSheet.layout(
                 key.first, key.second, guestOnTop = null, lensRight = rear.cutoutPx.toFloat(), pinnedCount = key.third,
@@ -94,5 +94,6 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             canvas, progress = progress, scroll = 0f, layout = layout, page = 0f, icons = icons, labels = labels,
             guestOnTop = false, names = config.portalAppNames,
         )
+        if (painter.isNamesAnimating) postInvalidateOnAnimation()
     }
 }

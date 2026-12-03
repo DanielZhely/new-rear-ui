@@ -265,6 +265,7 @@ class UsagePollService : Service() {
             addAction(RearActivity.ACTION_SET_QUICK)
             // The panel's list of notifications, for the shell's over any page.
             addAction(RearActivity.ACTION_NOTICES_LIST)
+            addAction(RearActivity.ACTION_OPEN_NOTICES_SLIDE)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         // These are protected system broadcasts. Keep them separate from our private
         // receiver so USER_PRESENT reaches us while the front display is unlocked.
@@ -543,6 +544,12 @@ class UsagePollService : Service() {
                 })
                 return
             }
+            if (intent?.action == RearActivity.ACTION_OPEN_NOTICES_SLIDE) {
+                Graph.of(this@UsagePollService).bridge.openNoticesBySlide(
+                    intent.getFloatExtra(RearActivity.EXTRA_SLIDE_DIR, -1f),
+                )
+                return
+            }
             if (intent?.action == RearActivity.ACTION_GET_QUICK) {
                 brightnessWorker.execute { sendQuickStates() }
                 return
@@ -599,6 +606,7 @@ class UsagePollService : Service() {
                 Graph.of(this@UsagePollService).bridge.setPanelGuarded(
                     intent.getBooleanExtra(RearActivity.EXTRA_GUARDED, false),
                     intent.getBooleanExtra(RearActivity.EXTRA_CONTROL_CENTER, false),
+                    intent.getBooleanExtra(RearActivity.EXTRA_PANEL_AOD, false),
                 )
                 return
             }

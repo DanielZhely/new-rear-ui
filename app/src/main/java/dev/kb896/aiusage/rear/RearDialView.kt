@@ -4319,7 +4319,7 @@ class RearDialView(context: Context) : View(context) {
         // a node of its own and drawn through a blur that deepens as the centre comes down;
         // a canvas that cannot hold a node (a software one) gets the centre without the blur.
         val cc = controlCenterProgress()
-        if (cc > 0.001f) {
+        if (cc > 0.001f || ccSideAt != 0L) {
             val recorder = canvas as? android.graphics.RecordingCanvas
             if (recorder != null && width > 0 && height > 0) {
                 ccNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
@@ -4339,7 +4339,10 @@ class RearDialView(context: Context) : View(context) {
             } else {
                 drawPageAndSnap(canvas)
             }
-            ccDim.color = ((CC_DIM * cc * 255).toInt().coerceIn(0, 255)) shl 24
+            val dimCc = if (ccSideAt != 0L && !ccSideIn) {
+                (1f - (frameNowMs - ccSideAt).toFloat() / ControlCenterModel.SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
+            } else cc
+            ccDim.color = ((CC_DIM * dimCc * 255).toInt().coerceIn(0, 255)) shl 24
             canvas.drawRect(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), ccDim)
             drawControlCenter(canvas, cc, blurred = recorder != null)
             return
@@ -7269,15 +7272,17 @@ class RearDialView(context: Context) : View(context) {
                 noticeEdgeX = event.x
                 noticeEdgeY = event.y
                 noticeEdge = !aod && onlyAccount == null &&
+                    !(!ccOpen && ccGesture) &&
                     NoticeShade.startsPull(event.x, event.y, Panel.CUTOUT_RIGHT.toFloat(), swapped = config.swapTopPulls)
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 val dy = event.y - noticeEdgeY
-                if (noticeEdge && !noticeEdgeTaken && dy >= EdgeGestures.SLOP && dy >= kotlin.math.abs(event.x - noticeEdgeX) * 0.75f) {
+                if (noticeEdge && !noticeEdgeTaken && dy >= EdgeGestures.EDGE_SLOP && dy >= kotlin.math.abs(event.x - noticeEdgeX) * 0.75f) {
                     noticeEdge = false
                     val cancel = android.view.MotionEvent.obtain(event).apply { action = android.view.MotionEvent.ACTION_CANCEL }
                     onTouchEvent(cancel)
                     cancel.recycle()
+                    if (ccOpen) closeControlCenter()
                     noticeEdgeTaken = true
                 }
                 return noticeEdgeTaken
@@ -7442,7 +7447,7 @@ class RearDialView(context: Context) : View(context) {
                     }
                     Drag.UNDECIDED -> hit
                     // The control centre's: handled before this, never reached here.
-                    Drag.CC, Drag.BRIGHT -> true
+                    Drag.CC, Drag.CC_SWITCH, Drag.BRIGHT -> true
                 }
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
@@ -8494,7 +8499,7 @@ class RearDialView(context: Context) : View(context) {
      * Decided at the moment the slop is crossed and then not revisited, because a gesture
      * that changes its mind halfway does both things badly.
      */
-    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, BRIGHT, SIDE, SNAP }
+    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, CC_SWITCH, BRIGHT, SIDE, SNAP }
 
     private var drag = Drag.UNDECIDED
     private var downX = 0f
@@ -11802,6 +11807,7 @@ class RearDialView(context: Context) : View(context) {
     private var ccAt = 0L
     /** Whether this gesture belongs to the control centre, and whether it began on the cell. */
     private var ccGesture = false
+    private var ccStartedOpen = false
     private var ccOnCell = false
     private val ccNode = android.graphics.RenderNode("control-centre")
     private val ccDim = Paint()
@@ -11819,6 +11825,10 @@ class RearDialView(context: Context) : View(context) {
 
     /** Told when the control centre starts to come down: the brightness is read then. */
     var onControlCenterOpening: (() -> Unit)? = null
+    var onControlCenterSwitchToNotices: ((Float) -> Unit)? = null
+    private var ccSideAt = 0L
+    private var ccSideDir = 0f
+    private var ccSideIn = false
 
     /** Told the brightness to set, 1 to 255, as the cell is dragged and when it is let go. */
     var onBrightness: ((Int) -> Unit)? = null
@@ -11926,12 +11936,25 @@ class RearDialView(context: Context) : View(context) {
      * The control centre is up, or coming or going. It covers the whole panel, and two quick
      * presses anywhere in it — a tile and back, the auto button — are its own, never a sleep.
      */
-    val controlCenterUp: Boolean get() = ccOpen || ccTo > 0f || drag == Drag.CC
+    val controlCenterUp: Boolean get() = ccOpen || ccTo > 0f || ccSideAt != 0L || drag == Drag.CC || drag == Drag.CC_SWITCH
 
     /** The control centre under a finger, trailing it when it is faster than ControlCenter.DRAG_SPEED_MAX. */
     private val ccChase = ControlCenter.Chase()
 
     private fun controlCenterProgress(): Float {
+        if (ccSideAt != 0L) {
+            val elapsed = frameNowMs - ccSideAt
+            val t = (elapsed.toFloat() / ControlCenterModel.SIDE_MS).coerceIn(0f, 1f)
+            if (t < 1f) animating = true
+            else {
+                ccSideAt = 0L
+                ccOpen = ccSideIn
+                ccFrom = if (ccOpen) 1f else 0f
+                ccTo = ccFrom
+                ccAt = 0L
+            }
+            return if (ccSideIn || elapsed < ControlCenterModel.SIDE_HANDOFF_MS) 1f else 0f
+        }
         if (drag == Drag.CC) {
             val shown = ccChase.to(ccDy, frameNowMs)
             if (shown != ccDy) animating = true
@@ -11962,6 +11985,28 @@ class RearDialView(context: Context) : View(context) {
         invalidate()
     }
 
+    fun openControlCenter() {
+        if (ccOpen || locked || aod || onlyAccount != null) return
+        onControlCenterOpening?.invoke()
+        settleControlCenter(true, controlCenterProgress())
+    }
+
+    fun openControlCenterBySlide(dir: Float) {
+        if (ccOpen || locked || aod || onlyAccount != null) return
+        onControlCenterOpening?.invoke()
+        ccOpen = true; ccFrom = 1f; ccTo = 1f; ccAt = 0L
+        ccSideAt = SystemClock.uptimeMillis(); ccSideDir = dir; ccSideIn = true
+        invalidate()
+    }
+
+    private fun slideOutControlCenter(dir: Float) {
+        ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L
+        if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
+        ccGesture = false
+        ccSideAt = SystemClock.uptimeMillis(); ccSideDir = dir; ccSideIn = false
+        invalidate()
+    }
+
     /** Closed as a swipe up would close it, from wherever it stands: the shell's word (a swipe under Xiaomi's bottom window). */
     fun closeControlCenter() {
         if (!ccOpen && ccTo == 0f && drag != Drag.CC) return
@@ -11972,9 +12017,9 @@ class RearDialView(context: Context) : View(context) {
 
     /** Shut at once: a lock, always-on. */
     private fun closeControlCenterNow() {
-        if (!ccOpen && ccTo == 0f && drag != Drag.CC && drag != Drag.BRIGHT) return
-        ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L
-        if (drag == Drag.CC || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
+        if (!ccOpen && ccTo == 0f && ccSideAt == 0L && drag != Drag.CC && drag != Drag.CC_SWITCH && drag != Drag.BRIGHT) return
+        ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSideAt = 0L
+        if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
         ccGesture = false
         invalidate()
     }
@@ -11993,8 +12038,10 @@ class RearDialView(context: Context) : View(context) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 val shown = controlCenterProgress() > 0.01f
                 ccGesture = shown ||
-                    (!locked && !aod && onlyAccount == null && ControlCenter.startsPull(event.x, event.y, CC_LENS_RIGHT, swapped = config.swapTopPulls))
+                    (!locked && !aod && !noticeEdge && !noticeEdgeTaken && onlyAccount == null &&
+                        ControlCenter.startsPull(event.x, event.y, CC_LENS_RIGHT, swapped = config.swapTopPulls))
                 if (!ccGesture) return false
+                ccStartedOpen = shown
                 if (!shown) onControlCenterOpening?.invoke()
                 downX = event.x; downY = event.y
                 drag = Drag.UNDECIDED
@@ -12010,8 +12057,14 @@ class RearDialView(context: Context) : View(context) {
                 if (!ccGesture) return false
                 val dx = event.x - downX
                 val dy = event.y - downY
-                if (drag == Drag.UNDECIDED && maxOf(Math.abs(dx), Math.abs(dy)) >= DRAG_SLOP) {
-                    drag = if (ccOnCell && Math.abs(dy) > Math.abs(dx)) Drag.BRIGHT else Drag.CC
+                val slop = if (ccStartedOpen) DRAG_SLOP else EdgeGestures.EDGE_SLOP
+                if (drag == Drag.UNDECIDED && maxOf(Math.abs(dx), Math.abs(dy)) >= slop) {
+                    val switchDir = if (config.swapTopPulls) -1f else 1f
+                    drag = when {
+                        ccStartedOpen && !ccOnCell && Math.abs(dx) > Math.abs(dy) && dx * switchDir > 0f -> Drag.CC_SWITCH
+                        ccOnCell && Math.abs(dy) > Math.abs(dx) -> Drag.BRIGHT
+                        else -> Drag.CC
+                    }
                     if (drag == Drag.CC) ccChase.snap(0f, now)
                     if (drag == Drag.BRIGHT) {
                         if (brightAuto) {
@@ -12031,6 +12084,16 @@ class RearDialView(context: Context) : View(context) {
                         if (ccLastAt != 0L) ccVelocity = 0.6f * ((event.y - ccLastY) / ms) + 0.4f * ccVelocity
                         ccLastY = event.y; ccLastAt = now
                         invalidate()
+                    }
+                    Drag.CC_SWITCH -> {
+                        val switchDir = if (config.swapTopPulls) -1f else 1f
+                        if (dx * switchDir >= 36f) {
+                            drag = Drag.UNDECIDED
+                            ccGesture = false
+                            slideOutControlCenter(switchDir)
+                            onControlCenterSwitchToNotices?.invoke(switchDir)
+                            return true
+                        }
                     }
                     Drag.BRIGHT -> {
                         if (!brightUnavailable && !brightAuto) {
@@ -12053,13 +12116,23 @@ class RearDialView(context: Context) : View(context) {
                     Drag.CC -> {
                         // From where it is shown, which may trail the finger.
                         val at = ControlCenter.progress(ccOpen, ccChase.shown.takeIf { !it.isNaN() } ?: ccDy)
-                        // Let go: past halfway it goes. Taken away (a cancel): it stays as it was.
+                        // Opening takes less travel than closing. Taken away, it stays as it was.
                         // A finger that stopped before lifting is not flicking.
                         val v = if (now - ccLastAt > 80L) 0f else ccVelocity
                         val open = if (event.actionMasked == android.view.MotionEvent.ACTION_UP) ControlCenter.release(ccOpen, ccDy, v) else ccOpen
                         drag = Drag.UNDECIDED
                         ccDy = 0f
                         settleControlCenter(open, at, v)
+                    }
+                    Drag.CC_SWITCH -> {
+                        drag = Drag.UNDECIDED
+                        val switchDir = if (config.swapTopPulls) -1f else 1f
+                        if (event.actionMasked == android.view.MotionEvent.ACTION_UP &&
+                            (event.x - downX) * switchDir >= 24f
+                        ) {
+                            slideOutControlCenter(switchDir)
+                            onControlCenterSwitchToNotices?.invoke(switchDir)
+                        }
                     }
                     Drag.BRIGHT -> {
                         drag = Drag.UNDECIDED
@@ -12151,13 +12224,30 @@ class RearDialView(context: Context) : View(context) {
         // The glass bends the blurred panel it stands on, not the sharp one under the blur.
         if (blurred) paneBackdrop = ccNode
         try {
-            painter.draw(
-                canvas, progress, look, brightCell, panelLens, SystemClock.elapsedRealtime(),
-                corner = cornerRadius(),
-                buttonGround = { colorFor("bg", config.background or (0xFF shl 24)) },
-                cellGround = config.background,
-                gravityX = gravityPanelX(), gravityY = gravityPanelY(),
-            )
+            if (ccSideAt != 0L) {
+                val t = ((frameNowMs - ccSideAt).toFloat() / ControlCenterModel.SIDE_MS).coerceIn(0f, 1f)
+                val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+                val offsetX = if (ccSideIn) -ccSideDir * ControlCenterModel.SIDE_TRAVEL * (1f - eased) else ccSideDir * ControlCenterModel.SIDE_TRAVEL * eased
+                val alpha = if (ccSideIn) eased else 1f - eased
+                val layer = if (alpha < 0.999f) canvas.saveLayerAlpha(null, (alpha.coerceIn(0f, 1f) * 255).toInt()) else canvas.save()
+                canvas.translate(offsetX, 0f)
+                painter.draw(
+                    canvas, 1f, look, brightCell, panelLens, SystemClock.elapsedRealtime(),
+                    corner = cornerRadius(),
+                    buttonGround = { colorFor("bg", config.background or (0xFF shl 24)) },
+                    cellGround = config.background,
+                    gravityX = gravityPanelX(), gravityY = gravityPanelY(),
+                )
+                canvas.restoreToCount(layer)
+            } else {
+                painter.draw(
+                    canvas, progress, look, brightCell, panelLens, SystemClock.elapsedRealtime(),
+                    corner = cornerRadius(),
+                    buttonGround = { colorFor("bg", config.background or (0xFF shl 24)) },
+                    cellGround = config.background,
+                    gravityX = gravityPanelX(), gravityY = gravityPanelY(),
+                )
+            }
         } finally {
             paneBackdrop = was
         }
@@ -16026,7 +16116,7 @@ class RearDialView(context: Context) : View(context) {
         /** How far a finger travels before the panel decides what the gesture is. */
         private const val DRAG_SLOP = 16f
         /** The control centre's blur at full, in panel units (the front's portal preview blurs by it too), and its dim. */
-        internal const val CC_BLUR = 22f
+        internal const val CC_BLUR = 64f
         private const val CC_DIM = 0.25f
         /** How often a brightness drag writes the setting, at most. */
         private const val BRIGHT_SEND_MS = ControlCenter.SEND_MS

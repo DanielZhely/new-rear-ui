@@ -144,7 +144,13 @@ class SheetMotion {
         val v = speed.at(atMs)
         dy = y - downY
         val h = position(atMs)
-        val to = snap(detents.filter { it in floor..ceiling }, h, v)
+        val to = snap(
+            detents.filter { it in floor..ceiling },
+            h,
+            v,
+            openingFromShut = base <= SETTLED_PX,
+            closingFromOpen = base > SETTLED_PX,
+        )
         settle(to, atMs, v)
         return to
     }
@@ -186,14 +192,25 @@ class SheetMotion {
         /**
          * Where a sheet let go at [h] at [velocity] (panel units a ms, down positive) comes
          * to rest among [detents]: a flick (past ControlCenter.FLING) to the next stop the
-         * way it was flicked — one stop, never two — else the nearest. With two stops that
-         * is PortalPull's old rule exactly: a flick wins, else past halfway.
+         * way it was flicked — one stop, never two — else the nearest. A slow opening drag
+         * from shut reaches the first stop at [ControlCenter.OPEN_THRESHOLD].
          */
-        fun snap(detents: List<Float>, h: Float, velocity: Float): Float {
+        fun snap(
+            detents: List<Float>,
+            h: Float,
+            velocity: Float,
+            openingFromShut: Boolean = false,
+            closingFromOpen: Boolean = false,
+        ): Float {
             val up = -velocity
+            val firstOpen = detents.firstOrNull { it > 0f }
             return when {
                 up > ControlCenter.FLING -> detents.firstOrNull { it > h + 0.5f } ?: detents.last()
                 up < -ControlCenter.FLING -> detents.lastOrNull { it < h - 0.5f } ?: detents.first()
+                openingFromShut && firstOpen != null && h < firstOpen &&
+                    h >= firstOpen * ControlCenter.OPEN_THRESHOLD -> firstOpen
+                closingFromOpen && firstOpen != null && h < firstOpen &&
+                    h <= firstOpen * 0.75f -> 0f
                 else -> detents.minBy { abs(it - h) }
             }
         }

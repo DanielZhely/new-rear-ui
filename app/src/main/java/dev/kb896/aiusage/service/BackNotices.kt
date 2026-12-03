@@ -18,7 +18,7 @@ object BackNotices {
     /** The most kept: [MAX], or with Match the front notifications on as many as the panel keeps then (RearDialView.HISTORY_MATCHED_MAX). */
     private fun most(context: Context): Int =
         if (dev.kb896.aiusage.data.ConfigStore(context).load().matchFrontNotifications) dev.kb896.aiusage.rear.RearDialView.HISTORY_MATCHED_MAX else MAX
-    private const val ICON_PX = 96
+    private const val ICON_PX = 192
 
     private var items: List<NoticeShade.Item> = emptyList()
 

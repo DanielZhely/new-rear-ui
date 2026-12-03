@@ -17,7 +17,7 @@ class PortalPullTest {
     }
 
     @Test fun `higher up, or over the lens column, it does not`() {
-        assertFalse(PortalPull.startsPull(600f, 480f, pro))
+        assertFalse(PortalPull.startsPull(600f, 460f, pro))
         assertFalse(PortalPull.startsPull(600f, 400f, pro))
         assertFalse(PortalPull.startsPull(200f, 560f, pro))
     }

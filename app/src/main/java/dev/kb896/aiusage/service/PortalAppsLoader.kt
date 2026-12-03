@@ -44,7 +44,7 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
         val pinnedSet = pinned.toSet()
         val pinnedCount = infos.takeWhile { it.first in pinnedSet }.size
         // The locale too: the labels are in the language they were loaded in.
-        val signature = listOf(context.resources.configuration.locales.toLanguageTags(), "pinned=$pinnedCount") + shown.map { pkg ->
+        val signature = listOf(context.resources.configuration.locales.toLanguageTags(), "pinned=$pinnedCount", "px=$ICON_PX") + shown.map { pkg ->
             "$pkg@${runCatching { pm.getPackageInfo(pkg, 0).lastUpdateTime }.getOrDefault(0L)}"
         }
         if (signature == lastSignature) return
@@ -58,7 +58,14 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
         // 3.5 KB (164 KB; 280 KB). Over the budget anyway: once more at a lower quality, then
         // the icons past the budget go without (their names still show).
         var icons = bitmaps.map { encode(it, QUALITY) }
-        if (icons.sumOf { it?.size ?: 0 } > PortalAppsSnapshot.ICON_BUDGET) icons = bitmaps.map { encode(it, QUALITY_TIGHT) }
+        if (icons.sumOf { it?.size ?: 0 } > PortalAppsSnapshot.ICON_BUDGET) {
+            icons = bitmaps.map { encode(it, QUALITY_TIGHT) }
+        }
+        if (icons.sumOf { it?.size ?: 0 } > PortalAppsSnapshot.ICON_BUDGET) {
+            icons = bitmaps.map { bmp ->
+                bmp?.let { encode(Bitmap.createScaledBitmap(it, ICON_FALLBACK_PX, ICON_FALLBACK_PX, true), QUALITY_TIGHT) }
+            }
+        }
         icons = PortalAppsSnapshot.withinBudget(icons, PortalAppsSnapshot.ICON_BUDGET)
         val bytes = shown.indices.mapNotNull { i -> icons[i]?.let { shown[i] to it } }.toMap()
         if (send(PortalAppsSnapshot.of(shown, labels, bytes, pinnedCount).toBundle())) {
@@ -80,7 +87,8 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
 
     companion object {
         private const val TAG = "PortalApps"
-        private const val ICON_PX = 64
+        private const val ICON_PX = 160
+        private const val ICON_FALLBACK_PX = 96
 
         /**
          * Returns pinned apps first (in pinned order), followed by every other launchable app
@@ -118,12 +126,22 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
             Shown(
                 pkg,
                 runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg),
-                runCatching { pm.getApplicationIcon(pkg).toBitmap(ICON_PX, ICON_PX) }.getOrNull(),
+                runCatching {
+                    val d = pm.getApplicationIcon(pkg)
+                    val iw = d.intrinsicWidth
+                    val ih = d.intrinsicHeight
+                    if (iw > 0 && ih > 0 && iw != ih) {
+                        val scale = ICON_PX.toFloat() / maxOf(iw, ih)
+                        d.toBitmap((iw * scale).toInt().coerceAtLeast(1), (ih * scale).toInt().coerceAtLeast(1))
+                    } else {
+                        d.toBitmap(ICON_PX, ICON_PX)
+                    }
+                }.getOrNull(),
             )
         }
 
-        private const val QUALITY = 70
-        private const val QUALITY_TIGHT = 45
+        private const val QUALITY = 88
+        private const val QUALITY_TIGHT = 68
         /** After a failed send, the next try. */
         private const val RETRY_MS = 5_000L
     }

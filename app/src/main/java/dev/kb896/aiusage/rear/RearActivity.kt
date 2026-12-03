@@ -257,8 +257,13 @@ class RearActivity : Activity() {
         const val ACTION_GUARDED = "dev.kb896.aiusage.GUARDED"
         /** With [ACTION_GUARDED]: the control centre is down, one of the guards. */
         const val EXTRA_CONTROL_CENTER = "controlCenter"
+        const val EXTRA_PANEL_AOD = "panelAod"
         /** The shell saw a pull up from under Xiaomi's bottom window: the control centre closes. */
         const val ACTION_CLOSE_CONTROL_CENTER = "dev.kb896.aiusage.CLOSE_CONTROL_CENTER"
+        const val ACTION_OPEN_CONTROL_CENTER = "dev.kb896.aiusage.OPEN_CONTROL_CENTER"
+        const val ACTION_OPEN_CONTROL_CENTER_SLIDE = "dev.kb896.aiusage.OPEN_CONTROL_CENTER_SLIDE"
+        const val ACTION_OPEN_NOTICES_SLIDE = "dev.kb896.aiusage.OPEN_NOTICES_SLIDE"
+        const val EXTRA_SLIDE_DIR = "slide_dir"
         /** The back's lock came on or went ([EXTRA_BACK_LOCKED]): the shell's word (BackLock). */
         const val ACTION_BACK_LOCK = "dev.kb896.aiusage.BACK_LOCK"
         const val EXTRA_BACK_LOCKED = "backLocked"
@@ -457,13 +462,15 @@ class RearActivity : Activity() {
                 ACTION_MIRROR_SYNC -> {
                     guardSent = null
                     dial.publishNotices()
-                    lastMirror?.let { announceGuard(it.aod || it.locked || it.controlCenter, it.controlCenter) }
+                    lastMirror?.let { announceGuard(it.aod || it.locked || it.controlCenter, it.controlCenter, it.aod) }
                     announceHold()
                     dial.republishMirror()
                 }
                 // Somebody is using the portal sheet over the panel: not a panel to doze.
                 ACTION_PORTAL_POKE -> if (!inAod) armSleep()
                 ACTION_CLOSE_CONTROL_CENTER -> dial.closeControlCenter()
+                ACTION_OPEN_CONTROL_CENTER -> dial.openControlCenter()
+                ACTION_OPEN_CONTROL_CENTER_SLIDE -> dial.openControlCenterBySlide(intent.getFloatExtra(EXTRA_SLIDE_DIR, 1f))
                 ACTION_BACK_LOCK -> dial.backLocked = intent.getBooleanExtra(EXTRA_BACK_LOCKED, true)
                 ACTION_RECORDING -> dial.recording = intent.getBooleanExtra(EXTRA_RECORDING, false)
                 // Never from a guarded panel (lock slider, pocket lock, always-on): stepping
@@ -612,7 +619,11 @@ class RearActivity : Activity() {
         dial = RearDialView(this)
         // The control centre down guards it too: a swipe up from the very bottom to close it was
         // taken as the portal's pull, and opened the sheet over it (the owner, 2026-11-08).
-        dial.onMirror = { m -> lastMirror = m; sendMirror(); announceGuard(m.aod || m.locked || m.controlCenter, m.controlCenter) }
+        dial.onMirror = { m ->
+            lastMirror = m
+            sendMirror()
+            announceGuard(m.aod || m.locked || m.controlCenter, m.controlCenter, m.aod)
+        }
 
         // Fire-and-forget across the process boundary. This process cannot open the
         // camera itself — the Shizuku binding is in the main one — and it deliberately
@@ -636,8 +647,12 @@ class RearActivity : Activity() {
         dial.onLockExpired = { onLockSpent() }
         // The control centre: opening asks for the brightness, the cell sets it.
         dial.onControlCenterOpening = {
+            announceGuard(true, controlCenter = true, panelAod = inAod)
             sendBroadcast(Intent(ACTION_GET_REAR_BRIGHTNESS).setPackage(packageName))
             sendBroadcast(Intent(ACTION_GET_QUICK).setPackage(packageName))
+        }
+        dial.onControlCenterSwitchToNotices = { dir ->
+            sendBroadcast(Intent(ACTION_OPEN_NOTICES_SLIDE).setPackage(packageName).putExtra(EXTRA_SLIDE_DIR, dir))
         }
         dial.onQuick = { which, on ->
             sendBroadcast(Intent(ACTION_SET_QUICK).setPackage(packageName).putExtra(EXTRA_QUICK, which).putExtra(EXTRA_QUICK_ON, on))
@@ -787,7 +802,7 @@ class RearActivity : Activity() {
                 addAction(ACTION_AOD_SLEEP_FAILED)
                 addAction(ACTION_ENTER_AOD)
                 addAction(ACTION_AOD_UNLOCK_TIMEOUT)
-                addAction(ACTION_MIRROR_SYNC); addAction(ACTION_PORTAL_POKE); addAction(ACTION_PORTAL_STEP_BACK); addAction(ACTION_CLOSE_CONTROL_CENTER); addAction(ACTION_BACK_LOCK); addAction(ACTION_RECORDING)
+                addAction(ACTION_MIRROR_SYNC); addAction(ACTION_PORTAL_POKE); addAction(ACTION_PORTAL_STEP_BACK); addAction(ACTION_CLOSE_CONTROL_CENTER); addAction(ACTION_OPEN_CONTROL_CENTER); addAction(ACTION_OPEN_CONTROL_CENTER_SLIDE); addAction(ACTION_BACK_LOCK); addAction(ACTION_RECORDING)
                 addAction(ACTION_PORTAL_COVERED)
                 addAction(ACTION_NOTIFICATION_REMOVED); addAction(ACTION_NOTIFICATIONS_ACTIVE)
                 addAction(ACTION_LIVE); addAction(ACTION_LIVE_REMOVED)
@@ -1420,19 +1435,22 @@ class RearActivity : Activity() {
     private var holding = true
 
     /** Last guard sent, null before the first: each instance says it once, then on changes. */
-    private var guardSent: Pair<Boolean, Boolean>? = null
+    private var guardSent: Triple<Boolean, Boolean, Boolean>? = null
 
     /**
      * Tells the app process (and through it the shell) whether the panel is guarded — the lock
      * slider up, which is also the pocket lock and always-on's resting state. Rides on the
      * mirror, which the view publishes whenever either changes.
      */
-    private fun announceGuard(guarded: Boolean, controlCenter: Boolean = false) {
-        if (guardSent == guarded to controlCenter) return
-        guardSent = guarded to controlCenter
+    private fun announceGuard(guarded: Boolean, controlCenter: Boolean = false, panelAod: Boolean = false) {
+        val state = Triple(guarded, controlCenter, panelAod)
+        if (guardSent == state) return
+        guardSent = state
         sendBroadcast(
             Intent(ACTION_GUARDED).setPackage(packageName)
-                .putExtra(EXTRA_GUARDED, guarded).putExtra(EXTRA_CONTROL_CENTER, controlCenter),
+                .putExtra(EXTRA_GUARDED, guarded)
+                .putExtra(EXTRA_CONTROL_CENTER, controlCenter)
+                .putExtra(EXTRA_PANEL_AOD, panelAod),
         )
     }
 
@@ -1513,6 +1531,7 @@ class RearActivity : Activity() {
             unlockingBySpent = true
             try { dial.unlock() } finally { unlockingBySpent = false }
         }
+        announceGuard(true, dial.controlCenterUp, true)
         updateAodRefreshRate()
         Log.i(TAG, "always-on: dimmed and frozen, waiting for tap to wake")
     }
@@ -1549,6 +1568,7 @@ class RearActivity : Activity() {
         dial.aodPeek = false
         dial.aod = false
         dial.ringsClosed = false
+        announceGuard(dial.isLocked || dial.controlCenterUp, dial.controlCenterUp, false)
         restoreBrightness.run()
         updateAodRefreshRate()
         if (!holding) holdScreen(true)
@@ -2117,6 +2137,7 @@ class RearActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (inAod) announceGuard(false, false, false)
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         window.decorView.removeCallbacks(restorePanel)
         window.decorView.removeCallbacks(restoreBrightness)

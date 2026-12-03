@@ -74,6 +74,23 @@ class PortalActionTest {
         assertTrue(PortalAction.sheetOpens(panelGuarded = false, guestOnTop = false))
         assertTrue(PortalAction.sheetOpens(panelGuarded = false, guestOnTop = true))
     }
+
+    @Test fun `AOD disables rear touch and notification shade gestures`() {
+        assertFalse(PortalAction.rearTouchEnabled(panelAod = true, dozing = false, guestOnTop = true, cameraUp = true))
+        assertFalse(PortalAction.noticesOpen(
+            panelAod = true, dozing = false, pocketed = false, guestOnTop = false, blocked = false,
+        ))
+        assertTrue(PortalAction.noticesOpen(
+            panelAod = false, dozing = false, pocketed = false, guestOnTop = false, blocked = false,
+        ))
+        assertTrue(PortalAction.noticesOpen(
+            panelAod = false, dozing = true, pocketed = false, guestOnTop = true, blocked = false,
+        ))
+        assertFalse(PortalAction.noticesOpen(
+            panelAod = false, dozing = false, pocketed = false, guestOnTop = false, blocked = true,
+        ))
+    }
+
     @Test fun `the sheet has a guest from the moment it lands, not only once it has survived its move`() {
         // Landed on the rear, the two-second survive wait still running: its buttons are there.
         assertEquals(true, PortalAction.sheetGuest(landed = true, placed = false, onTop = true))

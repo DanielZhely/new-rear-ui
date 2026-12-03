@@ -752,27 +752,35 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun askPortalTilePub() {
-        activeDialog.value = ActiveDialog.PrivacyDisclosure(
-            access = Privacy.Access.TILE,
-            onConfirm = {
-                PortalGuideCard.requestTile(this) { added ->
-                    when (added) {
-                        true -> {
-                            val config = ConfigStore(this).load()
-                            if (!config.portalTileAdded) {
-                                writeConfig { PortalGuide.settled(it.copy(portalTileAdded = true)) }
+        Thread {
+            val addedDirect = graph.bridge.addPortalTile()
+            runOnUiThread {
+                if (addedDirect) {
+                    val config = ConfigStore(this).load()
+                    if (!config.portalTileAdded) {
+                        writeConfig { PortalGuide.settled(it.copy(portalTileAdded = true)) }
+                    }
+                    Toast.makeText(this, "Added “Send to back” to Quick Settings", Toast.LENGTH_SHORT).show()
+                } else {
+                    PortalGuideCard.requestTile(this) { added ->
+                        when (added) {
+                            true -> {
+                                val config = ConfigStore(this).load()
+                                if (!config.portalTileAdded) {
+                                    writeConfig { PortalGuide.settled(it.copy(portalTileAdded = true)) }
+                                }
                             }
+                            false -> Unit
+                            null -> Toast.makeText(
+                                this,
+                                "Couldn't ask here: add “Send to back” from Quick Settings' edit list",
+                                Toast.LENGTH_LONG,
+                            ).show()
                         }
-                        false -> Unit
-                        null -> Toast.makeText(
-                            this,
-                            "Couldn't ask here: add “Send to back” from Quick Settings' edit list",
-                            Toast.LENGTH_LONG,
-                        ).show()
                     }
                 }
-            },
-        )
+            }
+        }.start()
     }
 
     // ── Advanced / Debug / Xiaomi Rear App ───────────────────────────────────

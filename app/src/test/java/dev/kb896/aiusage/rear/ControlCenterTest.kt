@@ -11,16 +11,18 @@ class ControlCenterTest {
     @Test fun `it is pulled from the very top edge, over the right half of the usable area`() {
         assertTrue(ControlCenter.startsPull(x = 700f, y = 4f, left = 296f))
         assertTrue(ControlCenter.startsPull(x = 700f, y = 60f, left = 296f))
-        assertTrue("a lower-than-edge start should still work", ControlCenter.startsPull(x = 700f, y = 80f, left = 296f))
-        assertFalse("below the edge", ControlCenter.startsPull(x = 700f, y = 100f, left = 296f))
+        assertTrue("a lower-than-edge start should still work", ControlCenter.startsPull(x = 700f, y = 100f, left = 296f))
+        assertFalse("below the edge", ControlCenter.startsPull(x = 700f, y = 110f, left = 296f))
         assertFalse("over the cameras", ControlCenter.startsPull(x = 200f, y = 4f, left = 296f))
         assertFalse("the left half", ControlCenter.startsPull(x = 320f, y = 4f, left = 296f))
     }
 
-    @Test fun `it follows the finger and opens past halfway`() {
+    @Test fun `opening takes less travel than closing`() {
         assertEquals(0.5f, ControlCenter.progress(open = false, dy = ControlCenter.TRAVEL / 2f), 0.001f)
         assertTrue(ControlCenter.release(open = false, dy = ControlCenter.TRAVEL * 0.6f))
-        assertFalse(ControlCenter.release(open = false, dy = ControlCenter.TRAVEL * 0.3f))
+        assertTrue(ControlCenter.release(open = false, dy = ControlCenter.TRAVEL * 0.29f))
+        assertFalse(ControlCenter.release(open = false, dy = ControlCenter.TRAVEL * 0.27f))
+        assertTrue(ControlCenter.release(open = true, dy = -ControlCenter.TRAVEL * 0.4f))
     }
 
     @Test fun `open, a drag up closes it past halfway`() {
@@ -47,7 +49,7 @@ class ControlCenterTest {
     @Test fun `a flick decides, whatever the distance`() {
         assertTrue(ControlCenter.release(open = false, dy = 20f, velocity = 1.2f))
         assertFalse(ControlCenter.release(open = true, dy = -20f, velocity = -1.2f))
-        // Slow: halfway decides, as before.
+        // Slow opening: its lower threshold decides.
         assertTrue(ControlCenter.release(open = false, dy = ControlCenter.TRAVEL * 0.6f, velocity = 0.05f))
     }
 
@@ -70,7 +72,7 @@ class ControlCenterTest {
     @Test fun `on a Pro Max it is pulled from where its lenses end, over the left half from there`() {
         val left = RearGeometry(976, 596, 296, 110, 450).cutoutUnits
         assertTrue(ControlCenter.startsPull(x = 660f, y = 80f, left = left))
-        assertFalse(ControlCenter.startsPull(x = 640f, y = 80f, left = left))
+        assertFalse(ControlCenter.startsPull(x = 590f, y = 80f, left = left))
     }
 }
 

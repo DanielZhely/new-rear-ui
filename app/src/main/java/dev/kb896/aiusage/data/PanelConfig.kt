@@ -502,7 +502,7 @@ data class PanelConfig(
      * The weather line's degrees: "auto", "c" or "f". Auto is resolved in the app process before the
      * config crosses to the back (see [StatePayload.encode]), so the back only ever sees "c" or "f".
      */
-    val temperatureUnit: String = TemperatureUnit.AUTO,
+    val temperatureUnit: String = TemperatureUnit.CELSIUS,
 
     /**
      * Walk the panel through itself, on a loop, with nobody touching it.
@@ -781,7 +781,7 @@ data class PanelConfig(
      */
     val portalDpi: Map<String, Int> = emptyMap(),
     /** App Portal: how many apps a page of the back's grid holds. See PortalGrid. */
-    val portalGrid: PortalGrid = PortalGrid.R3C4,
+    val portalGrid: PortalGrid = PortalGrid.R3C3,
     /** App Portal: the frame round a guest app on the back is disabled/removed cleanly. */
     val portalBorder: Boolean = false,
     /**

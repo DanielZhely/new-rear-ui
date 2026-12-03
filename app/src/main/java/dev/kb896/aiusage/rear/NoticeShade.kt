@@ -27,6 +27,8 @@ class NoticeShade(private val left: Float) {
         data class Tapped(val key: String) : Effect
         /** All of [keys] dismissed at once, by the clear button; the last of them gone at [doneAtMs]. */
         data class ClearedAll(val keys: List<String>, val doneAtMs: Long) : Effect
+        /** Switch horizontally to the control centre ([dir]: -1 left, +1 right). */
+        data class SwitchToControlCenter(val dir: Float) : Effect
     }
 
     /** The clear button as it stands: a circle of [size] at [cx], [cy]. */
@@ -60,7 +62,9 @@ class NoticeShade(private val left: Float) {
     /** How far a drag up past the list's end has taken it towards shut. */
     private var closing = 0f
 
-    private enum class Finger { NONE, UNDECIDED, SWIPE, VERTICAL }
+    var swapTopPulls = false
+
+    private enum class Finger { NONE, UNDECIDED, SWIPE, VERTICAL, SWITCH }
     private var finger = Finger.NONE
     private var downX = 0f
     private var downY = 0f
@@ -81,6 +85,9 @@ class NoticeShade(private val left: Float) {
     private var springKey: String? = null
     private var springFrom = 0f
     private var springAt = 0L
+    private var sideAt = 0L
+    private var sideDir = 0f
+    private var sideIn = false
 
     /** The list as the app has it now. A row on its way out stays where it was until it has gone. */
     fun items(next: List<Item>) {
@@ -142,7 +149,7 @@ class NoticeShade(private val left: Float) {
 
     fun reset() {
         pulling = false
-        settleFrom = 0f; settleTo = 0f; settleAt = 0L
+        settleFrom = 0f; settleTo = 0f; settleAt = 0L; sideAt = 0L
         scroll = 0f; flingMs = 0L; closing = 0f; closeChase.reset()
         finger = Finger.NONE
         fromBottom = false; closeAllowed = false
@@ -163,11 +170,55 @@ class NoticeShade(private val left: Float) {
 
     /** How far open, 0 to 1. */
     fun progress(now: Long): Float {
+        if (sideAt != 0L) {
+            val elapsed = now - sideAt
+            val t = (elapsed.toFloat() / SIDE_MS).coerceIn(0f, 1f)
+            if (t >= 1f) {
+                sideAt = 0L
+                settleFrom = if (sideIn) 1f else 0f
+                settleTo = settleFrom
+                settleAt = 0L
+            }
+            return if (sideIn || elapsed < ControlCenterModel.SIDE_HANDOFF_MS) 1f else 0f
+        }
         if (pulling) return ControlCenter.progress(false, pullChase.to(pullAt - pullFrom, now))
         if (closing > 0f || closeChase.shown > 0f) return ControlCenter.progress(true, -shownClosing(now))
         val t = ((now - settleAt).toFloat() / SETTLE_MS).coerceIn(0f, 1f)
         val eased = 1f - (1f - t) * (1f - t) * (1f - t)
         return settleFrom + (settleTo - settleFrom) * eased
+    }
+
+    fun sideOffsetX(now: Long): Float {
+        if (sideAt == 0L) return 0f
+        val t = ((now - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        return if (sideIn) -sideDir * SIDE_TRAVEL * (1f - eased) else sideDir * SIDE_TRAVEL * eased
+    }
+
+    fun sideAlpha(now: Long): Float {
+        if (sideAt == 0L) return 1f
+        val t = ((now - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        return if (sideIn) eased else 1f - eased
+    }
+
+    fun isSideAnimating(now: Long): Boolean = sideAt != 0L && now - sideAt < SIDE_MS
+    fun isSideSlidingOut(now: Long): Boolean = sideAt != 0L && !sideIn && now - sideAt < SIDE_MS
+    fun sideDimOut(now: Long): Float = (1f - (now - sideAt).toFloat() / ControlCenterModel.SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
+
+    fun slideIn(dir: Float, now: Long) {
+        pulling = false; finger = Finger.NONE
+        closing = 0f; closeChase.reset(); flingMs = 0L
+        settleFrom = 1f; settleTo = 1f; settleAt = 0L
+        sideAt = now; sideDir = dir; sideIn = true
+    }
+
+    fun slideOut(dir: Float, now: Long): List<Effect> {
+        pulling = false; finger = Finger.NONE
+        closing = 0f; closeChase.reset(); flingMs = 0L
+        settleFrom = 0f; settleTo = 0f; settleAt = 0L
+        sideAt = now; sideDir = dir; sideIn = false
+        return listOf(Effect.ShutAt(now + SIDE_MS))
     }
 
     /**
@@ -178,7 +229,7 @@ class NoticeShade(private val left: Float) {
      */
     fun shown(now: Long): Boolean = pulling || (settleTo > 0f && progress(now) > 0f)
 
-    fun isShut(now: Long): Boolean = !pulling && finger == Finger.NONE && progress(now) <= 0f
+    fun isShut(now: Long): Boolean = !pulling && finger == Finger.NONE && !isSideAnimating(now) && progress(now) <= 0f
 
     /** Something still moves of itself. */
     private fun currentScroll(now: Long): Float {
@@ -192,7 +243,7 @@ class NoticeShade(private val left: Float) {
     }
 
     fun moving(now: Long): Boolean =
-        pulling || now - settleAt < SETTLE_MS || leaving.isNotEmpty() ||
+        pulling || isSideAnimating(now) || now - settleAt < SETTLE_MS || leaving.isNotEmpty() ||
             (flingMs > 0L && now - flingAt < flingMs) ||
             (finger != Finger.NONE && closeChase.shown != closing) ||
             (springKey != null && now - springAt < SPRING_MS)
@@ -212,16 +263,29 @@ class NoticeShade(private val left: Float) {
         fingerRow = if (fromBottom || onClear) null else rows(now).firstOrNull { x >= rowLeft && x <= RIGHT && y >= it.top && y <= it.top + it.height }?.item?.key
     }
 
-    fun fingerMove(x: Float, y: Float, now: Long) {
+    fun fingerMove(x: Float, y: Float, now: Long): List<Effect> {
         if (finger == Finger.UNDECIDED) {
             val dx = abs(x - downX)
             val dy = abs(y - downY)
-            if (maxOf(dx, dy) < EdgeGestures.SLOP) return
-            finger = if (dx > dy && fingerRow != null) Finger.SWIPE else Finger.VERTICAL
+            if (maxOf(dx, dy) < EdgeGestures.SLOP) return emptyList()
+            val switchDir = if (swapTopPulls) 1f else -1f
+            val onEdge = (switchDir < 0f && downX >= RIGHT - 90f) || (switchDir > 0f && downX <= left + 90f)
+            finger = when {
+                dx > dy && (x - downX) * switchDir > 0f && ((fingerRow == null && !onClear) || onEdge) -> Finger.SWITCH
+                dx > dy && fingerRow != null -> Finger.SWIPE
+                else -> Finger.VERTICAL
+            }
             if (finger == Finger.SWIPE) { swipeKey = fingerRow; springKey = null }
         }
         when (finger) {
             Finger.SWIPE -> swipeDx = x - downX
+            Finger.SWITCH -> {
+                val switchDir = if (swapTopPulls) 1f else -1f
+                if ((x - downX) * switchDir >= 36f) {
+                    finger = Finger.NONE
+                    return slideOut(switchDir, now) + Effect.SwitchToControlCenter(switchDir)
+                }
+            }
             Finger.VERTICAL -> {
                 val ms = now - lastMs
                 if (ms > 0L) speed = 0.6f * ((y - lastY) / ms) + 0.4f * speed
@@ -231,6 +295,7 @@ class NoticeShade(private val left: Float) {
         }
         lastY = y
         lastMs = now
+        return emptyList()
     }
 
     /** [d] down positive: scrolls the list, closing only if [fromBottom] or the gesture started at the end. */
@@ -273,6 +338,12 @@ class NoticeShade(private val left: Float) {
                     springKey = key; springFrom = dx; springAt = now
                     emptyList()
                 }
+            }
+            Finger.SWITCH -> {
+                val switchDir = if (swapTopPulls) 1f else -1f
+                if ((x - downX) * switchDir >= 24f) {
+                    slideOut(switchDir, now) + Effect.SwitchToControlCenter(switchDir)
+                } else emptyList()
             }
             Finger.VERTICAL -> if (closing > 0f) {
                 val from = progress(now)
@@ -410,6 +481,8 @@ class NoticeShade(private val left: Float) {
         val RIGHT: Float get() = Panel.WIDTH - MARGIN
         const val DISMISS_DX = 150f
         const val SETTLE_MS = 240L
+        const val SIDE_MS = 220L
+        const val SIDE_TRAVEL = 240f
         const val SPRING_MS = 180L
         const val FLY_MS = 240L
         /** The clear button: its size, and how far round it a finger still lands on it. */

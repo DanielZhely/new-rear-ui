@@ -6,6 +6,8 @@ import android.text.format.DateFormat
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -28,6 +30,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.vibrancy
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -107,6 +119,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
         }
         var selectedTab by remember { mutableIntStateOf(TAB_GENERAL) }
         val listState = rememberLazyListState()
+        val backdrop = rememberLayerBackdrop()
 
         LaunchedEffect(selectedTab) {
             activity.onTabChanged(selectedTab)
@@ -130,23 +143,20 @@ fun MiuixSettingsApp(activity: MainActivity) {
 
         Scaffold(
             bottomBar = {
-                NavigationBar {
-                    tabs.forEachIndexed { index, (iconRes, label) ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = ImageVector.vectorResource(iconRes),
-                            label = label,
-                        )
-                    }
-                }
+                HyperOsCapsuleTabBar(
+                    tabs = tabs,
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                    backdrop = backdrop,
+                )
             },
         ) { paddingValues ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .layerBackdrop(backdrop)
                     .background(MiuixTheme.colorScheme.surface)
-                    .padding(paddingValues),
+                    .padding(top = paddingValues.calculateTopPadding()),
             ) {
                 MiuixPinnedHeader(activity = activity)
 
@@ -155,7 +165,12 @@ fun MiuixSettingsApp(activity: MainActivity) {
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        top = 12.dp,
+                        end = 16.dp,
+                        bottom = paddingValues.calculateBottomPadding() + 16.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     statusAndUpdateItems(activity)
@@ -171,6 +186,107 @@ fun MiuixSettingsApp(activity: MainActivity) {
             }
 
             MiuixDialogHost(activity = activity)
+        }
+    }
+}
+
+@Composable
+private fun HyperOsCapsuleTabBar(
+    tabs: List<Pair<Int, String>>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    backdrop: Backdrop,
+) {
+    val dark = isSystemInDarkTheme()
+    val barBg = if (dark) Color(0xFF222428).copy(alpha = 0.45f) else Color(0xFFE2E4E8).copy(alpha = 0.52f)
+    val pillBg = if (dark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.08f)
+    val borderCol = if (dark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.22f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(59.dp)
+                .shadow(10.dp, CircleShape, clip = false)
+                .drawBackdrop(
+                    backdrop = backdrop,
+                    shape = { CircleShape },
+                    effects = {
+                        blur(16.dp.toPx())
+                    },
+                    highlight = { null },
+                    shadow = { null },
+                    innerShadow = { null },
+                    onDrawSurface = {
+                        drawRect(barBg)
+                        val w = 1.dp.toPx()
+                        val half = w * 0.5f
+                        val r = (size.height - w) * 0.5f
+                        drawRoundRect(
+                            color = borderCol,
+                            topLeft = Offset(half, half),
+                            size = Size(size.width - w, size.height - w),
+                            cornerRadius = CornerRadius(r, r),
+                            style = Stroke(width = w),
+                        )
+                    },
+                )
+                .padding(4.dp),
+        ) {
+            val slotWidth = maxWidth / tabs.size.coerceAtLeast(1)
+            val indicatorX by animateDpAsState(
+                targetValue = slotWidth * selectedIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "tab_capsule",
+            )
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorX)
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(pillBg),
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEachIndexed { index, (iconRes, label) ->
+                    val selected = index == selectedIndex
+                    val tint = if (selected) MiuixTheme.colorScheme.onSurface
+                    else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .clickable { onSelect(index) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = ImageVector.vectorResource(iconRes),
+                            contentDescription = label,
+                            tint = tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            color = tint,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -516,15 +632,24 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     activity.writeConfig { RearThemeLook.applyThemePreset(activity, it, themes[idx]) }
                 },
             )
-            if (config.theme.isGlass) {
+            AnimatedVisibility(
+                visible = config.theme.isGlass,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 MiuixArrowRow(
                     title = "Glass settings",
                     summary = "Reactivity and glass tint",
                     onClick = { activity.activeDialog.value = ActiveDialog.GlassSettings },
                 )
             }
-            if (config.theme.isMaterialYou) {
-                Column(
+            AnimatedVisibility(
+                visible = config.theme.isMaterialYou,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -676,6 +801,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         }
                     },
                 )
+                }
             }
             val fontLabel = config.font?.name
                 ?: if (config.theme == PanelTheme.ORIGINAL) dev.kb896.aiusage.rear.PanelType.ANDROID_CLOCK_NAME else "Theme default"
@@ -1059,12 +1185,11 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 )
             }
 
-            val units = TemperatureUnit.ALL
-            val autoIs = if (TemperatureUnit.resolve(units[0]) == "f") "°F" else "°C"
+            val units = listOf(TemperatureUnit.CELSIUS, TemperatureUnit.FAHRENHEIT)
             MiuixPillsRow(
                 label = "Temperature",
-                options = listOf("Auto ($autoIs)", "°C", "°F"),
-                selectedIndex = units.indexOf(config.temperatureUnit).coerceAtLeast(0),
+                options = listOf("°C", "°F"),
+                selectedIndex = if (config.temperatureUnit == TemperatureUnit.FAHRENHEIT) 1 else 0,
                 onSelect = { i -> activity.writeConfig { it.copy(temperatureUnit = units[i]) } },
             )
         }
@@ -1282,47 +1407,59 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                     }
                 },
             )
-            if (config.infoClockOn) {
-                MiuixPillsRow(
-                    label = "Style",
-                    options = listOf("Digital", "Analog"),
-                    selectedIndex = if (config.analogClock) 1 else 0,
-                    onSelect = { i ->
-                        activity.writeConfig {
-                            it.copy(clockFace = if (i == 1) PanelConfig.FACE_ANALOG else PanelConfig.FACE_DIGITAL)
+            AnimatedVisibility(
+                visible = config.infoClockOn,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    MiuixPillsRow(
+                        label = "Style",
+                        options = listOf("Digital", "Analog"),
+                        selectedIndex = if (config.analogClock) 1 else 0,
+                        onSelect = { i ->
+                            activity.writeConfig {
+                                it.copy(clockFace = if (i == 1) PanelConfig.FACE_ANALOG else PanelConfig.FACE_DIGITAL)
+                            }
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = !config.analogClock,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column {
+                            MiuixPillsRow(
+                                label = "Layout",
+                                options = listOf("Horizontal", "Vertical"),
+                                selectedIndex = if (config.clockVertical) 1 else 0,
+                                onSelect = { i -> activity.writeConfig { it.copy(clockVertical = i == 1) } },
+                            )
+                            MiuixPillsRow(
+                                label = "Hours",
+                                options = listOf("24-hour", "12-hour"),
+                                selectedIndex = if (config.twelveHour(DateFormat.is24HourFormat(activity))) 1 else 0,
+                                onSelect = { i -> activity.writeConfig { it.copy(clock12h = i == 1) } },
+                            )
                         }
-                    },
-                )
-                if (!config.analogClock) {
-                    MiuixPillsRow(
-                        label = "Layout",
-                        options = listOf("Horizontal", "Vertical"),
-                        selectedIndex = if (config.clockVertical) 1 else 0,
-                        onSelect = { i -> activity.writeConfig { it.copy(clockVertical = i == 1) } },
-                    )
-                    MiuixPillsRow(
-                        label = "Hours",
-                        options = listOf("24-hour", "12-hour"),
-                        selectedIndex = if (config.twelveHour(DateFormat.is24HourFormat(activity))) 1 else 0,
-                        onSelect = { i -> activity.writeConfig { it.copy(clock12h = i == 1) } },
-                    )
-                }
-                if (config.theme.isGlass) {
-                    MiuixSliderRow(
-                        label = "Glass tint",
-                        valueText = { "${it.roundToInt()}%" },
-                        value = (config.clockGlassTint * 100f).coerceIn(0f, 100f),
-                        range = 0f..100f,
-                        isModified = kotlin.math.abs(config.clockGlassTint - PanelConfig().clockGlassTint) > 0.005f,
-                        onReset = { activity.writeConfig { it.copy(clockGlassTint = PanelConfig().clockGlassTint) } },
-                        onChange = { p -> activity.writeConfig { it.copy(clockGlassTint = p.roundToInt() / 100f) } },
+                    }
+                    if (config.theme.isGlass) {
+                        MiuixSliderRow(
+                            label = "Glass tint",
+                            valueText = { "${it.roundToInt()}%" },
+                            value = (config.clockGlassTint * 100f).coerceIn(0f, 100f),
+                            range = 0f..100f,
+                            isModified = kotlin.math.abs(config.clockGlassTint - PanelConfig().clockGlassTint) > 0.005f,
+                            onReset = { activity.writeConfig { it.copy(clockGlassTint = PanelConfig().clockGlassTint) } },
+                            onChange = { p -> activity.writeConfig { it.copy(clockGlassTint = p.roundToInt() / 100f) } },
+                        )
+                    }
+                    MiuixSwitchRow(
+                        title = "Seconds",
+                        checked = config.clockSeconds,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(clockSeconds = on) } },
                     )
                 }
-                MiuixSwitchRow(
-                    title = "Seconds",
-                    checked = config.clockSeconds,
-                    onCheckedChange = { on -> activity.writeConfig { it.copy(clockSeconds = on) } },
-                )
             }
         }
     }
@@ -1368,8 +1505,7 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                 },
             )
             MiuixSwitchWithColorRow(
-                title = "Camera button",
-                summary = "Corner shortcut to open the rear camera",
+                title = "Camera launch button",
                 checked = config.showCameraInfo,
                 color = config.cameraInfoTint,
                 onCheckedChange = { on -> activity.writeConfig { it.copy(showCameraInfo = on) } },
@@ -1404,46 +1540,56 @@ private fun LazyListScope.mediaTabItems(activity: MainActivity) {
                     }
                 },
             )
-            if (config.showMedia) {
-                if (!hasAccess) {
-                    MiuixArrowRow("Allow notification access") {
-                        activity.discloseNotificationAccessPub()
-                    }
-                }
-                MiuixPillsRow(
-                    label = "Cover",
-                    options = listOf("Square", "Vinyl"),
-                    selectedIndex = config.mediaArt.ordinal,
-                    onSelect = { i -> activity.writeConfig { it.copy(mediaArt = MediaArt.entries[i]) } },
-                )
-                MiuixSwitchWithColorRow(
-                    title = "Lyrics",
-                    summary = if (config.showLyrics) {
-                        "Sends each track's name, artist, album and length to lrclib.net."
-                    } else {
-                        "Off: nothing about what you play leaves the phone."
-                    },
-                    checked = config.showLyrics,
-                    color = config.mediaLyricsTint,
-                    onCheckedChange = { on ->
-                        if (!on) LyricsCache(java.io.File(activity.filesDir, "lyrics")).clear()
-                        activity.writeConfig { it.copy(showLyrics = on) }
-                    },
-                    onPickColor = {
-                        activity.openColorPicker(config.mediaLyricsTint) { c ->
-                            activity.writeConfig { it.copy(mediaLyricsColor = c) }
+            AnimatedVisibility(
+                visible = config.showMedia,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    if (!hasAccess) {
+                        MiuixArrowRow("Allow notification access") {
+                            activity.discloseNotificationAccessPub()
                         }
-                    },
-                )
-                MiuixArrowRow("How to use the media page") {
-                    activity.activeDialog.value = ActiveDialog.MediaHelp
+                    }
+                    MiuixPillsRow(
+                        label = "Cover",
+                        options = listOf("Square", "Vinyl"),
+                        selectedIndex = config.mediaArt.ordinal,
+                        onSelect = { i -> activity.writeConfig { it.copy(mediaArt = MediaArt.entries[i]) } },
+                    )
+                    MiuixSwitchWithColorRow(
+                        title = "Lyrics",
+                        summary = if (config.showLyrics) {
+                            "Sends each track's name, artist, album and length to lrclib.net."
+                        } else {
+                            "Off: nothing about what you play leaves the phone."
+                        },
+                        checked = config.showLyrics,
+                        color = config.mediaLyricsTint,
+                        onCheckedChange = { on ->
+                            if (!on) LyricsCache(java.io.File(activity.filesDir, "lyrics")).clear()
+                            activity.writeConfig { it.copy(showLyrics = on) }
+                        },
+                        onPickColor = {
+                            activity.openColorPicker(config.mediaLyricsTint) { c ->
+                                activity.writeConfig { it.copy(mediaLyricsColor = c) }
+                            }
+                        },
+                    )
+                    MiuixArrowRow("How to use the media page") {
+                        activity.activeDialog.value = ActiveDialog.MediaHelp
+                    }
                 }
             }
         }
     }
 
-    if (config.showMedia) {
-        item(key = "media_colors") {
+    item(key = "media_colors") {
+        AnimatedVisibility(
+            visible = config.showMedia,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             MiuixSectionCard(title = "Colors") {
                 MiuixColorRow("Playback ring", config.mediaPlaybackTint) {
                     activity.openColorPicker(config.mediaPlaybackTint) { c ->
@@ -1482,12 +1628,6 @@ private fun LazyListScope.portalTabItems(activity: MainActivity) {
 
     item(key = "portal_settings") {
         MiuixSectionCard(title = "App Drawer") {
-            Text(
-                text = "Swipe up from the bottom of the rear screen to open any app on your phone. Swipe in from the right edge for Back.",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
             val pinnedCount = config.portalApps.size
             val pinnedSummary = when (pinnedCount) {
                 0 -> "All apps shown alphabetically"
@@ -1505,13 +1645,11 @@ private fun LazyListScope.portalTabItems(activity: MainActivity) {
                 selectedIndex = if (config.portalDome) 1 else 0,
                 onSelect = { i -> activity.writeConfig { it.copy(portalDome = i == 1) } },
             )
-            if (!config.portalDome) {
-                MiuixPillsRow(
-                    label = "Apps per page",
-                    options = PortalGrid.entries.map { it.label },
-                    selectedIndex = config.portalGrid.ordinal,
-                    onSelect = { i -> activity.writeConfig { it.copy(portalGrid = PortalGrid.entries[i]) } },
-                )
+            AnimatedVisibility(
+                visible = !config.portalDome,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 MiuixSwitchRow(
                     title = "Show app names",
                     checked = config.portalAppNames,
@@ -1551,15 +1689,23 @@ private fun LazyListScope.aodTabItems(activity: MainActivity) {
         }
     }
 
-    if (config.alwaysOn) {
-        item(key = "aod_items") {
+    item(key = "aod_items") {
+        AnimatedVisibility(
+            visible = config.alwaysOn,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             MiuixSectionCard(title = "Shown in always-on") {
                 MiuixSwitchRow(
                     title = "Clock",
                     checked = config.aodClock,
                     onCheckedChange = { on -> activity.writeConfig { it.copy(aodClock = on) } },
                 )
-                if (config.aodClock) {
+                AnimatedVisibility(
+                    visible = config.aodClock,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
                     MiuixPillsRow(
                         label = "Style",
                         options = listOf("Digital", "Analog"),

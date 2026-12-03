@@ -84,7 +84,11 @@ class ShizukuBridge(private val context: Context) {
             service = if (binder != null && binder.pingBinder()) IRearService.Stub.asInterface(binder) else null
             portalApps?.let { b -> runCatching { service?.setPortalApps(b) } }
             notices?.let { b -> runCatching { service?.setNotices(b, "") } }
-            runCatching { service?.setPanelGuarded(panelGuarded); service?.setPanelControlCenter(panelControlCenter) }
+            runCatching {
+                service?.setPanelGuarded(panelGuarded)
+                service?.setPanelControlCenter(panelControlCenter)
+                service?.setPanelAod(panelAod)
+            }
             runCatching { service?.setFrontSwipe(dev.kb896.aiusage.data.ConfigStore(context).load().frontSwipe) }
             // A new shell process starts awake (dozing false): a panel asleep on purpose
             // would otherwise be read and woken as if it were not. But only what this process
@@ -540,14 +544,29 @@ class ShizukuBridge(private val context: Context) {
      * and handed on again whenever the service (re)connects: a new shell process starts
      * unguarded. Never binds — a panel that says this is already being served.
      */
-    fun setPanelGuarded(value: Boolean, controlCenter: Boolean = false) {
+    fun setPanelGuarded(value: Boolean, controlCenter: Boolean = false, aod: Boolean = false) {
         panelGuarded = value
         panelControlCenter = controlCenter
-        runCatching { service?.setPanelGuarded(value); service?.setPanelControlCenter(controlCenter) }
+        panelAod = aod
+        runCatching {
+            service?.setPanelGuarded(value)
+            service?.setPanelControlCenter(controlCenter)
+            service?.setPanelAod(aod)
+        }
             .onFailure { Log.w(TAG, "setPanelGuarded($value) failed: ${it.message}") }
     }
 
     @Volatile private var panelGuarded = false
+    @Volatile private var panelAod = false
+
+    /** Open notifications over the panel with a horizontal slide animation ([dir]: -1 left, +1 right). */
+    fun openNoticesBySlide(dir: Float) {
+        runCatching { service?.openNoticesBySlide(dir) }.onFailure { Log.w(TAG, "openNoticesBySlide failed: ${it.message}") }
+    }
+
+    /** Add the "Send to back" 1x1 Quick Settings tile directly without a confirmation dialog. */
+    fun addPortalTile(): Boolean =
+        runCatching { service?.addPortalTile() == true }.getOrDefault(false)
 
     /** The panel's screenshot or recording tile: the shell captures the back (IRearService.capture). */
     fun capture(record: Boolean) {
@@ -696,6 +715,13 @@ class ShizukuBridge(private val context: Context) {
         override fun onPanelStepBack() = toPanel(RearActivity.ACTION_PORTAL_STEP_BACK)
 
         override fun onPanelCloseControlCenter() = toPanel(RearActivity.ACTION_CLOSE_CONTROL_CENTER)
+        override fun onPanelOpenControlCenter() = toPanel(RearActivity.ACTION_OPEN_CONTROL_CENTER)
+        override fun onPanelOpenControlCenterSlide(dir: Float) {
+            context.sendBroadcast(
+                android.content.Intent(RearActivity.ACTION_OPEN_CONTROL_CENTER_SLIDE).setPackage(context.packageName)
+                    .putExtra(RearActivity.EXTRA_SLIDE_DIR, dir),
+            )
+        }
 
         // A screenshot or recording of the back, made by the shell in this app's files: into the
         // gallery, off the binder thread (CaptureStore).

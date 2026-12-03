@@ -96,6 +96,9 @@ class ShellOverlay(
          */
         fun frame(): Float
 
+        /** Optional dim progress override (0..1); negative means use [frame]. */
+        fun dimProgress(): Float = -1f
+
         /**
          * One run's painting, made on its render thread when it starts (a run's paints and
          * painters are its own, so an overlapping run shares nothing mutable).
@@ -299,8 +302,9 @@ class ShellOverlay(
                     canvas.scale(rear.fitX, rear.fitY)
                     synchronized(DRAW) {
                         p = content.frame().coerceIn(0f, 1f)
+                        val dp = content.dimProgress().let { if (it < 0f) p else it.coerceIn(0f, 1f) }
                         // Over the whole layer: SurfaceFlinger blurs under it, and the dim is the sheet's ground.
-                        dim.color = dimColor(p)
+                        dim.color = dimColor(dp)
                         canvas.drawRect(full, dim)
                         moving = painter.draw(canvas, p)
                     }

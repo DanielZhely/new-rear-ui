@@ -94,6 +94,18 @@ object PortalAction {
      * there is most likely a pocket or a hand, and the panel is refusing touches anyway.
      */
     fun sheetOpens(panelGuarded: Boolean, guestOnTop: Boolean): Boolean = guestOnTop || !panelGuarded
+
+    fun rearTouchEnabled(panelAod: Boolean, dozing: Boolean, guestOnTop: Boolean, cameraUp: Boolean): Boolean =
+        !panelAod && (!dozing || guestOnTop || cameraUp)
+
+    fun noticesOpen(
+        panelAod: Boolean,
+        dozing: Boolean,
+        pocketed: Boolean,
+        guestOnTop: Boolean,
+        blocked: Boolean,
+    ): Boolean = !panelAod && !pocketed && !blocked && (guestOnTop || !dozing)
+
     /**
      * The guest as the portal sheet shows it: null none (no Panel/Resume · Front · Close, no
      * slider), else whether it is on top ([onTop]). A launched guest counts from the moment it

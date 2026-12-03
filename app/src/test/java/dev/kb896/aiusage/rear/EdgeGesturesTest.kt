@@ -23,7 +23,7 @@ class EdgeGesturesTest {
     }
 
     @Test fun `a pull up commits past the slop and is followed to the lift`() {
-        val actions = run(Down(600f, 560f, 0), Move(600f, 550f, 10), Move(601f, 500f, 20), Move(602f, 400f, 30), Up(602f, 380f, 40))
+        val actions = run(Down(600f, 560f, 0), Move(600f, 557f, 10), Move(601f, 500f, 20), Move(602f, 400f, 30), Up(602f, 380f, 40))
         assertEquals(
             listOf(Action.PullStart(500f), Action.PullMove(400f), Action.PullEnd(380f)),
             actions,
@@ -215,10 +215,25 @@ class EdgeGesturesTest {
     // ---- the top band: the control centre's pull (ControlCenter.startsPull) ----
 
     @Test fun `a pull down from the top edge commits past the slop and is followed to the lift`() {
-        val actions = run(Down(400f, 10f, 0), Move(400f, 20f, 10), Move(401f, 60f, 20), Move(402f, 200f, 30), Up(402f, 240f, 40))
+        val actions = run(Down(400f, 10f, 0), Move(400f, 13f, 10), Move(401f, 60f, 20), Move(402f, 200f, 30), Up(402f, 240f, 40))
         assertEquals(
             listOf(Action.NoticePullStart(60f), Action.NoticePullMove(200f), Action.NoticePullEnd(240f)),
             actions,
+        )
+    }
+
+    @Test fun `the drawer shade and quick settings start after a shorter edge pull`() {
+        assertEquals(
+            listOf(Action.PullStart(551f)),
+            run(Down(600f, 560f, 0), Move(600f, 551f, 10)),
+        )
+        assertEquals(
+            listOf(Action.NoticePullStart(19f)),
+            run(Down(400f, 10f, 0), Move(400f, 19f, 10)),
+        )
+        assertEquals(
+            listOf(Action.TopPullStart(19f)),
+            run(Down(800f, 10f, 0), Move(800f, 19f, 10)),
         )
     }
 

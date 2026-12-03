@@ -367,6 +367,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         private var laidFor: LayoutKey? = null
 
         init {
+            sheetPainter.aspect = rear.fitY / rear.fitX
             // No picture of what is under the sheet to measure: clear glass over a middling
             // ground, or the chosen style.
             sheetPainter.paneTint = { SheetTint.of(frameLook.theme.isGlass, frameLook.style) }
@@ -424,7 +425,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
                     keyboard = fading.takeIf { it.kind == BackLock.Kind.PASSWORD }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
                 )
             }
-            return fading != null && fadeT < 1f
+            return (fading != null && fadeT < 1f) || sheetPainter.isNamesAnimating
         }
     }
 }

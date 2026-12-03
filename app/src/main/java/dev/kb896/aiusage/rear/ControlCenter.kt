@@ -25,7 +25,7 @@ object ControlCenter {
      * fingers naturally land short of the glass. The notifications and app drawer use the same
      * edge width (NoticeShade, PortalPull).
      */
-    const val EDGE = 88f
+    const val EDGE = 104f
     /**
      * How far a pull travels from shut to open: three quarters of the panel's height. At 260 (under
      * half) it came twice as fast as the finger; the whole height was too long a pull (the owner,
@@ -46,7 +46,7 @@ object ControlCenter {
     const val SWITCH_MS = 250f
 
     /** Half-width of the neutral dead zone at the horizontal midpoint between Notifications and Control Center. */
-    const val CENTER_GAP = 64f
+    const val CENTER_GAP = 16f
 
     /**
      * A finger at [x], [y] (panel units) starts a pull: within [EDGE] of the top, over the right
@@ -64,17 +64,20 @@ object ControlCenter {
 
     /**
      * Whether it is open once the finger lets go: a flick ([velocity], panel units a
-     * millisecond, down positive) goes the way it was flicked; otherwise past halfway it
-     * goes, short of that it springs back.
+     * millisecond, down positive) goes the way it was flicked; otherwise an opening pull
+     * needs 40% travel and a closing pull needs to cross halfway.
      */
     fun release(open: Boolean, dy: Float, velocity: Float = 0f): Boolean = when {
         velocity > FLING -> true
         velocity < -FLING -> false
-        else -> progress(open, dy) > 0.5f
+        else -> progress(open, dy) >= if (open) CLOSE_THRESHOLD else OPEN_THRESHOLD
     }
 
+    const val OPEN_THRESHOLD = 0.28f
+    private const val CLOSE_THRESHOLD = 0.5f
+
     /** A flick, in panel units a millisecond. */
-    const val FLING = 0.6f
+    const val FLING = 0.42f
     /**
      * The shortest a settle takes, and the fastest a flick may send one: past these a fast swipe
      * drew a panel in four or five frames, as if it had appeared rather than come (the owner,
@@ -99,7 +102,7 @@ object ControlCenter {
      * finger; past it, it trails and catches up ([Chase]): a fast swipe brought the control centre
      * down in two frames, as if it had appeared (the owner, 2026-11-08).
      */
-    const val DRAG_SPEED_MAX = 1.0f
+    const val DRAG_SPEED_MAX = 3.2f
 
     /**
      * A value that follows its target at no more than [maxSpeed] units a millisecond: a panel under

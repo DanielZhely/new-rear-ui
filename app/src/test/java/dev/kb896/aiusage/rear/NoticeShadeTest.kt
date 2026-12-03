@@ -20,7 +20,7 @@ class NoticeShadeTest {
         assertTrue(NoticeShade.startsPull(mid - 80f, 80f, left))
         assertTrue(NoticeShade.startsPull(320f, 20f, left))
         assertFalse(NoticeShade.startsPull(mid + 1f, 20f, left))
-        assertFalse(NoticeShade.startsPull(mid - 80f, 100f, left))
+        assertFalse(NoticeShade.startsPull(mid - 80f, 110f, left))
         assertTrue(ControlCenter.startsPull(mid + 80f, 20f, left))
         assertFalse(ControlCenter.startsPull(mid - 1f, 20f, left))
     }

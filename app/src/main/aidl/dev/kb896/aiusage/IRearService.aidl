@@ -163,6 +163,8 @@ interface IRearService {
     // bottom 93 px takes a swipe that starts there, so the panel never sees one closing it: the
     // shell, which reads the touchscreen itself, closes it (IRearEvents.onPanelCloseControlCenter).
     oneway void setPanelControlCenter(boolean up) = 33;
+    // The panel is in always-on display mode; the shell ignores rear touches until it exits.
+    oneway void setPanelAod(boolean aod) = 38;
     // Something the back's lock holds was asked for on the panel (a held switch tapped): the
     // keypad comes up over it, and the right code leaves it where it was.
     oneway void askBackCode() = 34;
@@ -182,4 +184,8 @@ interface IRearService {
     // Advanced): the shell reads the front touchscreen for the swipe, takes the screen, hands it
     // over (IRearEvents.onFrontShot) and opens the app's cutting screen on it.
     oneway void setFrontSwipe(boolean on) = 37;
+    // Open notifications over the panel with a horizontal slide animation ([dir]: -1 left, +1 right).
+    oneway void openNoticesBySlide(float dir) = 39;
+    // Add the "Send to back" Quick Settings tile directly via StatusBarManager shell command.
+    boolean addPortalTile() = 40;
 }

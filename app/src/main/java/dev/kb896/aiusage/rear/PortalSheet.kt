@@ -122,10 +122,10 @@ object PortalSheet {
     /** Bigger cells than this read as a toy: a 2 × 2 grid stops here. */
     const val CELL_MAX = 168f
     /** An icon is this much of its cell's side; its name sits under it. */
-    const val ICON_SCALE = 0.6f
+    const val ICON_SCALE = 0.68f
     /** Without names, an icon fills its cell but this much of its side on each side. */
-    const val ICON_MARGIN = 0.1f
-    private const val CELL_PAD = 0.1f
+    const val ICON_MARGIN = 0.08f
+    private const val CELL_PAD = 0.08f
 
 
     /** The slider's row, in the middle of its strip. */
@@ -298,15 +298,22 @@ object PortalSheet {
      * near its top, its name under it; without, grown into the name's room — the cell but
      * [ICON_MARGIN] round it, centred. Either way the whole cell is the app's to a finger.
      */
-    fun icon(c: Box, names: Boolean = true): Box {
-        if (!names) {
-            val m = c.width * ICON_MARGIN
-            return Box(c.left + m, c.top + m, c.right - m, c.bottom - m)
-        }
-        val s = c.width * ICON_SCALE
-        val l = c.centerX - s / 2
-        val t = c.top + c.height * CELL_PAD
-        return Box(l, t, l + s, t + s)
+    fun icon(c: Box, names: Boolean = true): Box = icon(c, if (names) 1f else 0f)
+
+    /** Interpolated icon bounds between no-names (`0f`) and with-names (`1f`). */
+    fun icon(c: Box, namesFraction: Float): Box {
+        val t = namesFraction.coerceIn(0f, 1f)
+        val m = c.width * ICON_MARGIN
+        val s0 = c.width - 2f * m
+        val l0 = c.left + m
+        val t0 = c.top + m
+        val s1 = c.width * ICON_SCALE
+        val l1 = c.centerX - s1 / 2f
+        val t1 = c.top + c.height * CELL_PAD
+        val s = s0 + (s1 - s0) * t
+        val l = l0 + (l1 - l0) * t
+        val top = t0 + (t1 - t0) * t
+        return Box(l, top, l + s, top + s)
     }
 
     /** Where a cell's name stands: its baseline, near the cell's bottom. */

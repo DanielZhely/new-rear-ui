@@ -9,13 +9,13 @@ import kotlin.math.abs
  *
  * WITH THE SHEET SHUT ([sheet] false), only the two edges the App Portal owns:
  * - The bottom band ([PortalPull.startsPull]): [Action.PullStart] once it has moved up
- *   past [SLOP] more than sideways — the one start that may open the sheet — then every
+ *   past [EDGE_SLOP] more than sideways — the one start that may open the sheet — then every
  *   move, then the lift; nothing if it turns out not to be a pull.
  * - The right edge, x ≥ [BACK_LEFT] — Xiaomi's own Back band, whose inert chevron then
  *   lines up with what happens: [Action.Back] on a lift that travelled left at least
  *   [BACK_TRAVEL] further than it travelled vertically.
  * - The top edge ([ControlCenter.startsPull]: within its EDGE of the top, over the right half
- *   of the usable area): [Action.TopPullStart] once it has moved DOWN past [SLOP] more than
+ *   of the usable area): [Action.TopPullStart] once it has moved DOWN past [EDGE_SLOP] more than
  *   sideways — the control centre's pull, which the caller opens only over a guest (over
  *   our panel the panel's own control centre has it) — then [Action.TopPullMove] every
  *   move, and [Action.TopPullEnd] at the lift; nothing if it turns out not to be a pull.
@@ -138,21 +138,21 @@ class EdgeGestures(
         is RearTouches.Move -> { lastX = e.x; lastY = e.y; when (kind) {
             Kind.PULL -> when {
                 committed -> listOf(Action.PullMove(e.y))
-                downY - e.y >= SLOP && downY - e.y >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.PullStart(e.y)) }
+                downY - e.y >= EDGE_SLOP && downY - e.y >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.PullStart(e.y)) }
                 abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (downY - e.y).coerceAtLeast(0f) * 1.25f -> { kind = Kind.NONE; emptyList() }
                 e.y - downY >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
             }
             Kind.TOP -> when {
                 committed -> listOf(Action.TopPullMove(e.y))
-                e.y - downY >= SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.TopPullStart(e.y)) }
+                e.y - downY >= EDGE_SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.TopPullStart(e.y)) }
                 abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (e.y - downY).coerceAtLeast(0f) * 1.25f ||
                     downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
             }
             Kind.NOTICES -> when {
                 committed -> listOf(Action.NoticePullMove(e.y))
-                e.y - downY >= SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.NoticePullStart(e.y)) }
+                e.y - downY >= EDGE_SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.NoticePullStart(e.y)) }
                 abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (e.y - downY).coerceAtLeast(0f) * 1.25f ||
                     downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
@@ -198,6 +198,8 @@ class EdgeGestures(
     companion object {
         /** The panel's own drag slop (RearDialView.DRAG_SLOP), so both decide alike. */
         const val SLOP = 16f
+        /** Edge pulls open sooner than in-sheet drags, which keep the panel's full slop. */
+        const val EDGE_SLOP = 5f
         /**
          * Where Xiaomi's SubScreenGestureBack band starts, in panel units: measured on the 17 Pro
          * as x 842–904 (its 62 px at the right edge). Not read from the system — the band is

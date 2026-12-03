@@ -41,8 +41,8 @@ class ControlCenterModelTest {
 
         val shut = ControlCenterModel()
         shut.beginPull(10f, 30f, 0L)
-        shut.movePull(10f + travel * 0.3f, 300L)
-        val effects = shut.endPull(10f + travel * 0.3f, 500L)
+        shut.movePull(10f + travel * 0.2f, 300L)
+        val effects = shut.endPull(10f + travel * 0.2f, 500L)
         val at = (effects.single() as Effect.ShutAt).atMs
         assertTrue(at > 500L)
         assertEquals(0f, shut.progress(at), 0f)

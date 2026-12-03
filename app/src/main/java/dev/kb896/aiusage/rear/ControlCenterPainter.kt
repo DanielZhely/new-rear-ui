@@ -89,12 +89,7 @@ class ControlCenterPainter(
     private val iconPaint = Paint()
     /** The sun, and every button's body over its pane (CcButton.drawBody), one paint as the panel had. */
     private val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    /** The auto mark uses the same fixed sans face regardless of the panel's configured font. */
-    private val autoMarkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        isFakeBoldText = true
-        textAlign = Paint.Align.CENTER
-    }
+    private val autoPath = Path()
 
     init { applyFace() }
 
@@ -267,17 +262,7 @@ class ControlCenterPainter(
             else -> look.auto
         }
         drawCcButton(canvas, rect, r, shape, on, lens, buttonGround) { c, color ->
-            drawSun(
-                c, rect.centerX(), rect.centerY(), r * 0.68f, 0f, 1f, color,
-                hiddenRays = AUTO_SUN_HIDDEN_RAYS,
-            )
-            val markX = rect.centerX() + r * 0.28f
-            val markY = rect.centerY() + r * 0.14f
-            autoMarkPaint.textSize = r * 0.42f
-            autoMarkPaint.textScaleX = 0.78f
-            autoMarkPaint.color = color
-            val m = autoMarkPaint.fontMetrics
-            c.drawText("A", markX, markY - (m.ascent + m.descent) / 2f, autoMarkPaint)
+            drawAutoIcon(c, rect.centerX(), rect.centerY(), r, color)
         }
         if (look.autoStrobe > 0.01f) {
             sunPaint.color = 0x00FFFFFF or (Math.round(look.autoStrobe.coerceIn(0f, 1f) * 210f) shl 24)
@@ -314,6 +299,53 @@ class ControlCenterPainter(
         val bg = if (glassy) 0 else buttonGround()
         // White, as RGB with no alpha: what "on" fills it with, and ORIGINAL's outline.
         CcButton.drawBody(canvas, shape, on, 0x00FFFFFF, glassy, bg, sunPaint, mark)
+    }
+
+    /**
+     * Unified, centered auto-brightness icon: a single smooth 8-point starburst outline
+     * with an "A" centered inside, matching the size and stroke weight of the quick tiles.
+     */
+    private fun drawAutoIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        val h = r * 2f * 0.44f
+        val stroke = h * 0.085f
+        val prevCap = sunPaint.strokeCap
+        val prevJoin = sunPaint.strokeJoin
+        sunPaint.color = color
+        sunPaint.style = Paint.Style.STROKE
+        sunPaint.strokeWidth = stroke
+        sunPaint.strokeCap = Paint.Cap.ROUND
+        sunPaint.strokeJoin = Paint.Join.ROUND
+
+        // Single continuous 8-pointed starburst centered at (cx, cy)
+        val rOut = h * 0.50f
+        val rIn = h * 0.37f
+        autoPath.rewind()
+        for (i in 0 until 16) {
+            val angle = Math.toRadians(i * 22.5 - 90.0)
+            val rad = if (i % 2 == 0) rOut else rIn
+            val px = cx + (rad * kotlin.math.cos(angle)).toFloat()
+            val py = cy + (rad * kotlin.math.sin(angle)).toFloat()
+            if (i == 0) autoPath.moveTo(px, py) else autoPath.lineTo(px, py)
+        }
+        autoPath.close()
+        canvas.drawPath(autoPath, sunPaint)
+
+        // Centered "A" inside the starburst
+        val aw = h * 0.26f
+        val ah = h * 0.30f
+        autoPath.rewind()
+        autoPath.moveTo(cx - aw / 2f, cy + ah / 2f)
+        autoPath.lineTo(cx, cy - ah / 2f)
+        autoPath.lineTo(cx + aw / 2f, cy + ah / 2f)
+        val barY = cy + ah * 0.14f
+        val barHalf = aw * 0.32f
+        autoPath.moveTo(cx - barHalf, barY)
+        autoPath.lineTo(cx + barHalf, barY)
+        canvas.drawPath(autoPath, sunPaint)
+
+        sunPaint.strokeCap = prevCap
+        sunPaint.strokeJoin = prevJoin
+        sunPaint.style = Paint.Style.FILL
     }
 
     /**
@@ -385,7 +417,6 @@ class ControlCenterPainter(
 
         private const val STROBE_CYCLE_MS = 360L
         private const val STROBE_COUNT = 2
-        private const val AUTO_SUN_HIDDEN_RAYS = (1 shl 2) or (1 shl 3)
 
         /** Returns 0..1 intensity for 2 white strobes on the Auto button after [startedAtMs]. */
         fun autoStrobe(nowMs: Long, startedAtMs: Long): Float {

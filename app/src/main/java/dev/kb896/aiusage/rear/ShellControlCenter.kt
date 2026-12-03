@@ -86,6 +86,9 @@ class ShellControlCenter(
 
     /** Up, or on its way: for the touch reader to read with no lock (a private display's fingers stop). */
     val isUp: Boolean get() = up
+
+    @Volatile var swapTopPulls = false
+    @Volatile var onSwitchToNotices: ((Float) -> Unit)? = null
     /** begin() queued on [clock] and not yet run. Under [lock]. */
     private var beginPending = false
     /** Its sheet, made with the face (off the touch reader: the layer stack is a dumpsys). */
@@ -157,7 +160,9 @@ class ShellControlCenter(
                     Log.w(TAG, "control centre: its layers are gone — shut")
                     up = false; model.reset(); stopTimers()
                 }
-                owns = up && model.shown(now)
+                val switching = up && model.shown(now) && NoticeShade.startsPull(e.x, e.y, geometry().cutoutUnits, swapped = swapTopPulls)
+                owns = up && model.shown(now) && !switching
+                finger.switchDir = if (swapTopPulls) -1f else 1f
             }
             for (a in actions) when (a) {
                 // Up but shut (its layers about to go): pulled again, it comes back on them.
@@ -177,6 +182,18 @@ class ShellControlCenter(
         if (synchronized(lock) { up }) overlay?.changed()
         effects.forEach(::carryOut)
         return rest
+    }
+
+    fun openBySlide(dir: Float) {
+        var begin = false
+        synchronized(lock) {
+            if (overlay == null || face == null) return
+            model.locked = locked()
+            model.slideIn(dir, SystemClock.uptimeMillis())
+            if (!up) { up = true; begin = true; beginPending = true }
+        }
+        if (begin) open()
+        overlay?.changed()
     }
 
     /**
@@ -285,6 +302,9 @@ class ShellControlCenter(
                 val delay = (effect.atMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SHUT_GRACE_MS
                 shutCheck = runCatching { clock.schedule({ endIfShut() }, delay, TimeUnit.MILLISECONDS) }.getOrNull()
             }
+            is ControlCenterModel.Effect.SwitchToNotices -> runCatching {
+                onSwitchToNotices?.invoke(effect.dir)
+            }.onFailure { Log.w(TAG, "control centre: switch to notices: ${it.message}") }
         }
     }
 
@@ -309,6 +329,10 @@ class ShellControlCenter(
     private inner class Drawing : ShellOverlay.Content {
         private var frameProgress = 0f
         private var frameLook: ControlCenterPainter.Look? = null
+        private var sideOffsetX = 0f
+        private var sideAlpha = 1f
+        private var sideSliding = false
+        private var sideDimOut = -1f
 
         override fun frame(): Float = synchronized(lock) {
             model.locked = locked()
@@ -316,8 +340,14 @@ class ShellControlCenter(
             val now = SystemClock.uptimeMillis()
             frameProgress = model.progress(now)
             frameLook = model.look(now)
+            sideOffsetX = model.sideOffsetX(now)
+            sideAlpha = model.sideAlpha(now)
+            sideSliding = model.isSideAnimating(now)
+            sideDimOut = if (model.isSideSlidingOut(now)) model.sideDimOut(now) else -1f
             frameProgress
         }
+
+        override fun dimProgress(): Float = sideDimOut
 
         override fun painter(): ShellOverlay.Painter {
             val f = face ?: return ShellOverlay.Painter { _, _ -> false }
@@ -339,15 +369,23 @@ class ShellControlCenter(
                 painter.theme = style.theme
                 painter.palette = style.palette
                 glass.beginFrame(canvas.width, canvas.height)
+                val drawProgress = if (sideSliding) 1f else progress
+                val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
+                    canvas.saveLayerAlpha(null, (sideAlpha.coerceIn(0f, 1f) * 255).toInt())
+                } else {
+                    canvas.save()
+                }
+                if (sideSliding && sideOffsetX != 0f) canvas.translate(sideOffsetX, 0f)
                 painter.draw(
-                    canvas, progress, l, cell, lens, SystemClock.elapsedRealtime(),
+                    canvas, drawProgress, l, cell, lens, SystemClock.elapsedRealtime(),
                     // The rear's own corner, in panel units as the cell is drawn.
                     corner = rear.cornerPx / rear.fitX,
                     buttonGround = { background or (0xFF shl 24) },
                     cellGround = background,
                 )
+                canvas.restoreToCount(alphaLayer)
                 // The liquid moves and the figure keeps time while it is down at all.
-                progress > 0f
+                progress > 0f || sideSliding
             }
         }
     }

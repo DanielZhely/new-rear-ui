@@ -45,11 +45,16 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
         data class Tap(val target: Int) : Action
         /** A swipe in from the right edge. */
         data object Back : Action
+        /** A horizontal swipe toward the unopened notifications shade ([dir]: -1 left, +1 right). */
+        data class Switch(val dir: Float) : Action
         /** A finger that came to nothing. */
         data object Cancel : Action
     }
 
-    private enum class Mode { NONE, UNDECIDED, PULL, BRIGHT, BACK }
+    /** Horizontal swipe direction (-1 left, +1 right) that switches to notifications, or 0 to disable. */
+    @Volatile var switchDir = 0f
+
+    private enum class Mode { NONE, UNDECIDED, PULL, BRIGHT, BACK, SWITCH }
 
     private var mode = Mode.NONE
     private var target = ControlCenterLayout.NONE
@@ -66,7 +71,7 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
             val stale = when (mode) {
                 Mode.PULL -> listOf(Action.Release(dy, 0f, lifted = false))
                 Mode.BRIGHT -> listOf(Action.BrightEnd)
-                Mode.UNDECIDED, Mode.BACK -> listOf(Action.Cancel)
+                Mode.UNDECIDED, Mode.BACK, Mode.SWITCH -> listOf(Action.Cancel)
                 Mode.NONE -> emptyList()
             }
             downX = e.x; downY = e.y; dy = 0f
@@ -82,6 +87,7 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
                 Mode.BRIGHT -> listOf(Action.BrightEnd)
                 Mode.UNDECIDED -> listOf(Action.Tap(target))
                 Mode.BACK -> listOf(if ((downX - e.x) - abs(e.y - downY) >= EdgeGestures.BACK_TRAVEL) Action.Back else Action.Cancel)
+                Mode.SWITCH -> listOf(if ((e.x - downX) * switchDir >= 24f) Action.Switch(switchDir) else Action.Cancel)
                 Mode.NONE -> emptyList()
             }
             mode = Mode.NONE
@@ -94,7 +100,8 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
         val d = e.y - downY
         if (mode == Mode.UNDECIDED && maxOf(abs(dx), abs(d)) >= EdgeGestures.SLOP) {
             mode = when {
-                downX >= EdgeGestures.BACK_LEFT && abs(dx) > abs(d) -> Mode.BACK
+                downX >= EdgeGestures.BACK_LEFT && abs(dx) > abs(d) && dx < 0f -> Mode.BACK
+                switchDir != 0f && abs(dx) > abs(d) && dx * switchDir > 0f -> Mode.SWITCH
                 target == ControlCenterLayout.CELL && abs(d) > abs(dx) -> Mode.BRIGHT
                 else -> Mode.PULL
             }
@@ -109,6 +116,10 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
                 listOf(Action.Pull(d))
             }
             Mode.BRIGHT -> listOf(Action.Bright(d))
+            Mode.SWITCH -> if (dx * switchDir >= 36f) {
+                mode = Mode.NONE
+                listOf(Action.Switch(switchDir))
+            } else emptyList()
             else -> emptyList()
         }
     }

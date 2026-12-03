@@ -26,7 +26,7 @@ class PanelConfigPortalTest {
     @Test fun `a config saved before the grid choice has three rows of four`() {
         val old = PanelConfig.encode(PanelConfig()).replace(Regex(""","portalGrid":"[A-Z0-9]+""""), "")
         assertFalse("portalGrid" in old)
-        assertEquals(PortalGrid.R3C4, PanelConfig.decode(old).portalGrid)
+        assertEquals(PortalGrid.R3C3, PanelConfig.decode(old).portalGrid)
     }
 
     @Test fun `the grid keeps its choice through a save`() {
@@ -45,7 +45,7 @@ class PanelConfigPortalTest {
         val newer = PanelConfig.encode(c).replace("\"portalGrid\":\"R2C2\"", "\"portalGrid\":\"R9C9\"")
         assertTrue("R9C9" in newer)
         val read = PanelConfig.decode(newer)
-        assertEquals(PortalGrid.R3C4, read.portalGrid)
+        assertEquals(PortalGrid.R3C3, read.portalGrid)
         assertEquals("MINE", read.title)
         assertEquals(listOf("a.b"), read.portalApps)
     }

@@ -75,6 +75,14 @@ class ShellNotices(
 
     /** Up, or on its way: for the touch reader to read with no lock. */
     val isUp: Boolean get() = up
+    val isSideAnimating: Boolean get() = synchronized(lock) { up && model.isSideAnimating(SystemClock.uptimeMillis()) }
+
+    @Volatile var swapTopPulls = false
+    @Volatile var onSwitchToControlCenter: ((Float) -> Unit)? = null
+
+    val bannerTouchActive: Boolean get() = banner.isTouchActive
+
+    fun touchBanner(event: RearTouches.Event): Boolean = banner.touch(event)
 
     /** The panel's face; nothing opens before it is known. The first one makes the sheet. */
     fun face(f: PanelType.Face) {
@@ -122,13 +130,15 @@ class ShellNotices(
         var heal = false
         synchronized(lock) {
             val now = e.atMs
+            model.swapTopPulls = swapTopPulls
             if (e is RearTouches.Down) {
                 downY = e.y
                 if (up && !beginPending && overlay?.up != true) {
                     Log.w(TAG, "notices: their layers are gone — shut")
                     up = false; model.reset(); stopTimers()
                 }
-                owns = up && model.shown(now)
+                val switching = up && model.shown(now) && ControlCenter.startsPull(e.x, e.y, geometry().cutoutUnits, swapped = swapTopPulls)
+                owns = up && model.shown(now) && !switching
                 if (owns) model.fingerDown(e.x, e.y, now)
                 // Shut, with its layers still up and no check left to come: whatever led here,
                 // the blocker must not stay over the rear. The next finger takes it away.
@@ -150,7 +160,7 @@ class ShellNotices(
                 else -> if (!owns) rest += a
             }
             if (owns) when (e) {
-                is RearTouches.Move -> model.fingerMove(e.x, e.y, now)
+                is RearTouches.Move -> effects += model.fingerMove(e.x, e.y, now)
                 is RearTouches.Up -> { effects += model.fingerUp(e.x, e.y, now); owns = false }
                 else -> Unit
             }
@@ -175,6 +185,20 @@ class ShellNotices(
         overlay?.changed()
         // At once, not faded: its words are not to be read on a locked back, not for a moment.
         if (redact()) banner.gone()
+    }
+
+    fun openBySlide(dir: Float) {
+        var begin = false
+        synchronized(lock) {
+            val f = face ?: onNeedFace()?.also { face = it }
+            val o = if (f != null) (overlay ?: overlayOrNull()) else null
+            if (f == null || o == null) return
+            stopTimers()
+            model.slideIn(dir, SystemClock.uptimeMillis())
+            if (!up || o.up != true) { up = true; begin = true; beginPending = true }
+        }
+        if (begin) { open(); banner.leave() }
+        overlay?.changed()
     }
 
     /** [bannerLeaves]: the rear is still lit (the panel only let go of it), so the banner goes as it goes by itself. */
@@ -260,6 +284,9 @@ class ShellNotices(
                 val delay = (effect.atMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SHUT_GRACE_MS
                 shutCheck = runCatching { clock.schedule({ endIfShut() }, delay, TimeUnit.MILLISECONDS) }.getOrNull()
             }
+            is NoticeShade.Effect.SwitchToControlCenter -> runCatching {
+                onSwitchToControlCenter?.invoke(effect.dir)
+            }.onFailure { Log.w(TAG, "notices: switch to control centre: ${it.message}") }
         }
     }
 
@@ -289,6 +316,10 @@ class ShellNotices(
         private var clear: NoticeShade.Clear? = null
         private var empty = false
         private var moving = false
+        private var sideOffsetX = 0f
+        private var sideAlpha = 1f
+        private var sideSliding = false
+        private var sideDimOut = -1f
 
         override fun frame(): Float = synchronized(lock) {
             val now = SystemClock.uptimeMillis()
@@ -296,8 +327,14 @@ class ShellNotices(
             clear = model.clear(now)
             empty = model.showsEmpty()
             moving = model.moving(now) || (clear?.alpha ?: 1f) < 1f
+            sideOffsetX = model.sideOffsetX(now)
+            sideAlpha = model.sideAlpha(now)
+            sideSliding = model.isSideAnimating(now)
+            sideDimOut = if (model.isSideSlidingOut(now)) model.sideDimOut(now) else -1f
             model.progress(now)
         }
+
+        override fun dimProgress(): Float = sideDimOut
 
         override fun painter(): ShellOverlay.Painter {
             val card = newCard()
@@ -308,11 +345,15 @@ class ShellNotices(
             return ShellOverlay.Painter { canvas, progress ->
                 val f = face ?: return@Painter false
                 // As the control centre's contents: nothing for the first of the pull, then arriving.
-                val arrive = ((progress - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                val arrive = if (sideSliding) 1f else ((progress - 0.3f) / 0.7f).coerceIn(0f, 1f)
                 val left = geometry().cutoutUnits + 10f
                 val right = NoticeShade.RIGHT
-                canvas.save()
-                canvas.translate(0f, -(1f - arrive) * 48f)
+                val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
+                    canvas.saveLayerAlpha(null, (sideAlpha.coerceIn(0f, 1f) * 255).toInt())
+                } else {
+                    canvas.save()
+                }
+                canvas.translate(if (sideSliding) sideOffsetX else 0f, -(1f - arrive) * 48f)
                 if (empty) {
                     if (f !== emptyFace) { f.set(emptyPaint, PanelType.BODY); emptyFace = f }
                     emptyPaint.textSize = 30f * f.scale
@@ -337,14 +378,22 @@ class ShellNotices(
                 clear?.let { c ->
                     clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arrive), look)
                 }
-                canvas.restore()
-                moving
+                canvas.restoreToCount(alphaLayer)
+                moving || sideSliding
             }
         }
     }
 
     /** [item] as it arrives: the banner over the top of the app. Any thread. */
     fun pop(item: NoticeShade.Item) = banner.show(item)
+
+    private data class BannerDragFrame(
+        val x: Float,
+        val y: Float,
+        val alpha: Float,
+        val settling: Boolean,
+        val finished: Boolean = false,
+    )
 
     private val banner = Banner()
 
@@ -365,18 +414,127 @@ class ShellNotices(
         /** The one [item] is taking the place of, and since when (uptime): turned out as [item] turns in. */
         private var before: NoticeShade.Item? = null
         private var turnedAt = 0L
+        @Volatile private var touchBounds: NoticeBannerTouch.Bounds? = null
+        private val touch = NoticeBannerTouch()
+        private var touchKey: String? = null
+        private var dragging = false
+        private var touchStartedAt = 0L
+        private var dragX = 0f
+        private var dragY = 0f
+        private var settling = false
+        private var settleExit = false
+        private var exiting = false
+        private var settleStartedAt = 0L
+        private var settleFromX = 0f
+        private var settleFromY = 0f
+        private var settleToX = 0f
+        private var settleToY = 0f
+
+        val isTouchActive: Boolean get() = touch.isActive
+
+        fun touch(event: RearTouches.Event): Boolean {
+            val result = touch.feed(event, touchBounds)
+            var dismissKey: String? = null
+            if (event is RearTouches.Down) {
+                synchronized(state) {
+                    touchKey = if (result.consumed) item?.key else null
+                    if (touchKey != null) {
+                        dragging = true
+                        touchStartedAt = SystemClock.uptimeMillis()
+                        dragX = 0f
+                        dragY = 0f
+                        settling = false
+                    }
+                    state.notifyAll()
+                }
+            } else if (result.consumed) {
+                synchronized(state) {
+                    if (touchKey != null && item?.key == touchKey) {
+                        dragX = result.offsetX
+                        dragY = result.offsetY
+                        if (event is RearTouches.Up) {
+                            val now = SystemClock.uptimeMillis()
+                            if (dragging) shownAt += now - touchStartedAt
+                            dragging = false
+                            touchStartedAt = 0L
+                            touchBounds = null
+                            when {
+                                result.dismiss -> {
+                                    beginSettle(exit = true, toX = if (dragX < 0f) -dev.kb896.aiusage.Panel.WIDTH.toFloat() else dev.kb896.aiusage.Panel.WIDTH.toFloat(), toY = dragY)
+                                    dismissKey = touchKey
+                                }
+                                result.hide -> beginSettle(exit = true, toX = dragX, toY = -BANNER_H * 2f)
+                                else -> beginSettle(exit = false, toX = 0f, toY = 0f)
+                            }
+                        }
+                    }
+                    if (event is RearTouches.Up) touchKey = null
+                    state.notifyAll()
+                }
+            } else if (event is RearTouches.Up) {
+                synchronized(state) { touchKey = null }
+            }
+            dismissKey?.let { key ->
+                runCatching { onDismissed(key) }
+                    .onFailure { Log.w(TAG, "notices: banner dismiss: ${it.message}") }
+            }
+            return result.consumed
+        }
+
+        private fun beginSettle(exit: Boolean, toX: Float, toY: Float) {
+            settling = true
+            settleExit = exit
+            exiting = exit
+            settleStartedAt = SystemClock.uptimeMillis()
+            settleFromX = dragX
+            settleFromY = dragY
+            settleToX = toX
+            settleToY = toY
+        }
+
+        private fun dragFrame(now: Long): BannerDragFrame = synchronized(state) {
+            if (!settling) return@synchronized BannerDragFrame(dragX, dragY, 1f, false)
+            val progress = ((now - settleStartedAt).toFloat() / DRAG_SETTLE_MS).coerceIn(0f, 1f)
+            val eased = progress * progress * (3f - 2f * progress)
+            val x = settleFromX + (settleToX - settleFromX) * eased
+            val y = settleFromY + (settleToY - settleFromY) * eased
+            if (progress >= 1f) {
+                settling = false
+                if (settleExit) {
+                    BannerDragFrame(x, y, 0f, false, finished = true)
+                } else {
+                    dragX = 0f
+                    dragY = 0f
+                    BannerDragFrame(0f, 0f, 1f, false)
+                }
+            } else {
+                dragX = x
+                dragY = y
+                BannerDragFrame(x, y, if (settleExit) 1f - progress else 1f, true)
+            }
+        }
 
         fun show(next: NoticeShade.Item) {
             if (face == null) return
+            touchBounds = null
+            touch.reset()
             synchronized(state) {
+                val wasExiting = exiting
+                dragging = false
+                touchStartedAt = 0L
+                dragX = 0f
+                dragY = 0f
+                settling = false
+                settleExit = false
+                exiting = false
                 val now = SystemClock.uptimeMillis()
                 when {
                     // Not yet seen: the newer one comes in in its place.
-                    item != null && fresh -> Unit
+                    !wasExiting && item != null && fresh -> Unit
                     // Already fully in: this one takes its place without going out first.
                     // Its words and its icon turn to the new one's, as a track's name does: what
                     // differs, and only that (NoticeCard.draw).
-                    item != null && now - shownAt in BannerTime.IN_MS until BannerTime.IN_MS + holdMs -> {
+                    !wasExiting && item != null && now - shownAt in BannerTime.IN_MS until BannerTime.IN_MS + holdMs -> {
                         holdMs = bannerHoldMs
                         shownAt = now - BannerTime.IN_MS
                         // One already turning in is what leaves: a third in a burst starts from it.
@@ -397,9 +555,15 @@ class ShellNotices(
         fun gone() {
             synchronized(state) {
                 item = null
+                dragging = false
+                settling = false
+                settleExit = false
+                exiting = false
                 thread?.interrupt()
                 thread = null
             }
+            touchBounds = null
+            touch.reset()
         }
 
         /** Out now, as it goes by itself, from wherever it is: the list pulled over it, the back locking. */
@@ -423,15 +587,25 @@ class ShellNotices(
         private fun run() {
             var sc: SurfaceControl? = null
             var surface: Surface? = null
+            var blocker: SurfaceControl? = null
+            var blockerSurface: Surface? = null
             try {
                 val rear = geometry()
                 val height = Math.round(BANNER_H * rear.fitY)
                 sc = ShellLayer.create("notice-banner", layerStack(), ShellLayer.Z_BANNER, rear.widthPx, height, trusted = true, visible = false, alpha = 0f)
+                blocker = ShellLayer.create(
+                    "notice-banner-blocker", layerStack(), ShellLayer.Z_BANNER - 1,
+                    rear.widthPx, height, trusted = false, visible = false,
+                )
+                blockerSurface = Surface(blocker)
+                val clear = blockerSurface.lockCanvas(null)
+                try { clear.drawColor(0, PorterDuff.Mode.CLEAR) } finally { blockerSurface.unlockCanvasAndPost(clear) }
                 surface = Surface(sc)
                 val card = newCard()
                 val rect = RectF()
                 var drawn: NoticeShade.Item? = null
                 var drawnLook: NoticeCard.Look? = null
+                var placedX = Float.NaN
                 var placedY = Float.NaN
                 var alpha = -1f
                 val madeAt = SystemClock.uptimeMillis()
@@ -467,10 +641,11 @@ class ShellNotices(
                         // A LITTLE BLUR under the card, cut to it: what is behind it, text above all,
                         // no longer reads through it. SurfaceFlinger's, so it costs this nothing a frame.
                         SurfaceControl.Transaction().use { tx ->
-                            tx.setCrop(sc, android.graphics.Rect(
+                            val crop = android.graphics.Rect(
                                 Math.round(rect.left * rear.fitX), Math.round(rect.top * rear.fitY),
                                 Math.round(rect.right * rear.fitX), Math.round(rect.bottom * rear.fitY),
-                            ))
+                            )
+                            tx.setCrop(sc, crop).setCrop(blocker, crop)
                             ShellOverlay.roundCorners(tx, sc, RearThemeLook.noticeRadius(l.theme) * rear.fitX)
                             ShellOverlay.blurUnder(tx, sc, BANNER_BLUR_PX)
                             tx.apply()
@@ -489,30 +664,60 @@ class ShellNotices(
                         else { shownAt = SystemClock.uptimeMillis(); fresh = false; false }
                     }
                     if (waiting) { Thread.sleep(FRAME_MS); continue }
-                    val (t, hold) = synchronized(state) { (SystemClock.uptimeMillis() - shownAt) to holdMs }
-                    if (BannerTime.over(t, hold)) break
+                    val now = SystemClock.uptimeMillis()
+                    val (t, hold, fingerDown) = synchronized(state) {
+                        Triple((if (dragging) touchStartedAt else now) - shownAt, holdMs, dragging)
+                    }
+                    val drag = dragFrame(now)
+                    if (drag.finished) break
+                    val gestureInProgress = fingerDown || drag.settling
+                    if (!gestureInProgress && BannerTime.over(t, hold)) break
                     val shown = BannerTime.shown(t, hold)
-                    val y = -(1f - shown) * BANNER_H
-                    if (y != placedY) {
-                        SurfaceControl.Transaction().use { tx -> tx.setPosition(sc, 0f, y * rear.fitY).apply() }
+                    val y = -(1f - shown) * BANNER_H + drag.y
+                    val x = drag.x
+                    val visibleTop = maxOf(0f, rect.top + y)
+                    val visibleBottom = minOf(BANNER_H, rect.bottom + y)
+                    val visibleLeft = maxOf(0f, rect.left + x)
+                    val visibleRight = minOf(dev.kb896.aiusage.Panel.WIDTH.toFloat(), rect.right + x)
+                    val isExiting = synchronized(state) { exiting }
+                    touchBounds = if (!isExiting && shown > 0f && visibleBottom > visibleTop && visibleRight > visibleLeft) {
+                        NoticeBannerTouch.Bounds(visibleLeft, visibleTop, visibleRight, visibleBottom)
+                    } else null
+                    if (x != placedX || y != placedY) {
+                        SurfaceControl.Transaction().use { tx ->
+                            tx.setPosition(sc, x * rear.fitX, y * rear.fitY)
+                                .setPosition(blocker, x * rear.fitX, y * rear.fitY)
+                                .apply()
+                        }
+                        placedX = x
                         placedY = y
                     }
-                    if (alpha != shown) {
-                        SurfaceControl.Transaction().use { tx -> tx.setAlpha(sc, shown).setVisibility(sc, shown > 0f).apply() }
-                        alpha = shown
+                    val actualAlpha = shown * drag.alpha
+                    if (alpha != actualAlpha) {
+                        SurfaceControl.Transaction().use { tx ->
+                            tx.setAlpha(sc, actualAlpha)
+                                .setVisibility(sc, actualAlpha > 0f)
+                                .setVisibility(blocker, actualAlpha > 0f)
+                                .apply()
+                        }
+                        alpha = actualAlpha
                     }
                     // Held, it wakes for the frame it starts to leave on: asleep through that by up to
                     // IDLE_MS, it left with a jump.
-                    val nap = if (shown < 1f || turning) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
-                    if (nap == FRAME_MS) Thread.sleep(nap) else synchronized(state) { if (before == null) state.wait(nap) }
+                    val nap = if (shown < 1f || turning || drag.settling) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
+                    synchronized(state) { if (before == null && !dragging) state.wait(nap) }
                 }
             } catch (_: InterruptedException) {
             } catch (e: Throwable) {
                 Log.w(TAG, "notice banner stopped: ${e.message}")
             } finally {
+                touchBounds = null
+                touch.reset()
                 runCatching { surface?.release() }
+                runCatching { blockerSurface?.release() }
                 ShellLayer.remove(sc)
-                synchronized(state) { if (thread === Thread.currentThread()) { thread = null; item = null } }
+                ShellLayer.remove(blocker)
+                synchronized(state) { if (thread === Thread.currentThread()) { thread = null; item = null; exiting = false; settleExit = false } }
             }
         }
     }
@@ -527,6 +732,7 @@ class ShellNotices(
         const val BANNER_BLUR_PX = 30
         /** The longest a banner waits for the rear to light before its time starts anyway. */
         private const val LIT_WAIT_MS = 1_500L
+        private const val DRAG_SETTLE_MS = 190L
         private const val FRAME_MS = 16L
         private const val IDLE_MS = 100L
 

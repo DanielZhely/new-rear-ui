@@ -55,7 +55,7 @@ class StatePayloadTest {
 
     /** A payload written before configs existed must still decode, with defaults. */
     @Test fun `a payload with no config yields defaults`() {
-        val settled = PanelConfig.DEFAULT.copy(temperatureUnit = TemperatureUnit.resolve(TemperatureUnit.AUTO))
+        val settled = PanelConfig.DEFAULT.copy(temperatureUnit = TemperatureUnit.resolve(PanelConfig.DEFAULT.temperatureUnit))
         assertEquals(settled, StatePayload.decode(StatePayload.encode(state)).config)
     }
 

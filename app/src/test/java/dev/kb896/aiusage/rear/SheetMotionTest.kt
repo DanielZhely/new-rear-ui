@@ -74,9 +74,10 @@ class SheetMotionTest {
         assertEquals(OPEN, m.release(-100f, 400), 0f)
     }
 
-    @Test fun `a slow pull past halfway opens it, short of that it shuts`() {
+    @Test fun `a slow opening pull needs lower open threshold travel`() {
         assertEquals(OPEN, pulled(560f - OPEN * 0.6f).target, 0f)
-        assertEquals(0f, pulled(560f - OPEN * 0.4f).target, 0f)
+        assertEquals(OPEN, pulled(560f - OPEN * 0.29f).target, 0f)
+        assertEquals(0f, pulled(560f - OPEN * 0.27f).target, 0f)
     }
 
     @Test fun `open with a guest, a swipe up scrolls on to the slider`() {

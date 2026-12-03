@@ -29,6 +29,8 @@ class ControlCenterModel {
         data class Capture(val record: Boolean) : Effect
         /** Brightness drag blocked because automatic brightness is enabled. */
         data object AutoBlocked : Effect
+        /** Switch horizontally to the notifications shade ([dir]: -1 left, +1 right). */
+        data class SwitchToNotices(val dir: Float) : Effect
     }
 
     // ---- how far down ----
@@ -43,6 +45,9 @@ class ControlCenterModel {
     private var to = 0f
     private var settleAt = 0L
     private var settleMs = ControlCenter.SETTLE_MAX_MS
+    private var sideAt = 0L
+    private var sideDir = 0f
+    private var sideIn = false
 
     // ---- the opening pull ----
 
@@ -101,6 +106,17 @@ class ControlCenterModel {
 
     fun progress(nowMs: Long): Float {
         if (dragging) return ControlCenter.progress(open, chase.to(dy, nowMs))
+        if (sideAt != 0L) {
+            val elapsed = nowMs - sideAt
+            val t = (elapsed.toFloat() / SIDE_MS).coerceIn(0f, 1f)
+            if (t >= 1f) {
+                sideAt = 0L
+                open = sideIn
+                from = if (sideIn) 1f else 0f
+                to = from
+            }
+            return if (sideIn || elapsed < SIDE_HANDOFF_MS) 1f else 0f
+        }
         if (settleAt == 0L) return to
         val t = ((nowMs - settleAt) / settleMs.toFloat()).coerceIn(0f, 1f)
         // EASED OUT: it leaves at the finger's speed and slows into place — see settleMs.
@@ -108,16 +124,51 @@ class ControlCenterModel {
         return from + (to - from) * e
     }
 
+    /** Horizontal slide offset in panel units while switching shades. */
+    fun sideOffsetX(nowMs: Long): Float {
+        if (sideAt == 0L) return 0f
+        val t = ((nowMs - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        return if (sideIn) -sideDir * SIDE_TRAVEL * (1f - eased) else sideDir * SIDE_TRAVEL * eased
+    }
+
+    /** Horizontal slide alpha (0..1) while switching shades. */
+    fun sideAlpha(nowMs: Long): Float {
+        if (sideAt == 0L) return 1f
+        val t = ((nowMs - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        return if (sideIn) eased else 1f - eased
+    }
+
+    fun isSideAnimating(nowMs: Long): Boolean = sideAt != 0L && nowMs - sideAt < SIDE_MS
+    fun isSideSlidingOut(nowMs: Long): Boolean = sideAt != 0L && !sideIn && nowMs - sideAt < SIDE_MS
+    fun sideDimOut(nowMs: Long): Float = (1f - (nowMs - sideAt).toFloat() / SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
+
+    fun slideIn(dir: Float, atMs: Long) {
+        pulling = false; dragging = false; open = true; dy = 0f
+        settleAt = 0L; from = 1f; to = 1f
+        sideAt = atMs; sideDir = dir; sideIn = true
+        pressed = ControlCenterLayout.NONE
+    }
+
+    fun slideOut(dir: Float, atMs: Long): List<Effect> {
+        pulling = false; dragging = false; open = false; dy = 0f
+        settleAt = 0L; from = 0f; to = 0f
+        sideAt = atMs; sideDir = dir; sideIn = false
+        pressed = ControlCenterLayout.NONE
+        return listOf(Effect.ShutAt(atMs + SIDE_MS))
+    }
+
     /** Whether a finger landing now is the control centre's: it is down at all, or being pulled. */
     fun shown(nowMs: Long): Boolean = pulling || dragging || progress(nowMs) > 0.01f
 
     /** Shut, settled, and nothing in hand: its layers can go. */
-    fun isShut(nowMs: Long): Boolean = !pulling && !dragging && !open && progress(nowMs) <= 0f
+    fun isShut(nowMs: Long): Boolean = !pulling && !dragging && !open && !isSideAnimating(nowMs) && progress(nowMs) <= 0f
 
     /** Shut at once, nothing in hand (the rear went dark, the service is going). */
     fun reset() {
         open = false; dragging = false; pulling = false; dy = 0f
-        from = 0f; to = 0f; settleAt = 0L
+        from = 0f; to = 0f; settleAt = 0L; sideAt = 0L
         brightDragging = false
         pressed = ControlCenterLayout.NONE
     }
@@ -212,6 +263,10 @@ class ControlCenterModel {
         ControlCenterFinger.Action.Back -> {
             pressed = ControlCenterLayout.NONE
             settle(false, progress(atMs), 0f, atMs)
+        }
+        is ControlCenterFinger.Action.Switch -> {
+            pressed = ControlCenterLayout.NONE
+            slideOut(a.dir, atMs) + Effect.SwitchToNotices(a.dir)
         }
         ControlCenterFinger.Action.Cancel -> {
             pressed = ControlCenterLayout.NONE
@@ -329,4 +384,11 @@ class ControlCenterModel {
         locked = locked,
         autoStrobe = ControlCenterPainter.autoStrobe(nowMs, autoStrobeAt),
     )
+
+    companion object {
+        const val SIDE_MS = 220L
+        const val SIDE_HANDOFF_MS = 55L
+        const val SIDE_DIM_FADE_MS = 45L
+        const val SIDE_TRAVEL = 240f
+    }
 }

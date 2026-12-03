@@ -228,6 +228,7 @@ class RearUserService : IRearService.Stub {
      * Volatile because the keep-alive thread reads it and a binder thread writes it.
      */
     @Volatile private var dozing = false
+    @Volatile private var panelAod = false
 
     override fun setDozing(dozing: Boolean) {
         this.dozing = dozing
@@ -1028,7 +1029,7 @@ class RearUserService : IRearService.Stub {
     }
 
     /** The portal grid's size (PanelConfig.portalGrid), from the last payload. */
-    @Volatile private var portalGrid = dev.kb896.aiusage.data.PortalGrid.R3C4
+    @Volatile private var portalGrid = dev.kb896.aiusage.data.PortalGrid.R3C3
     /** The apps as a dome, not the grid (PanelConfig.portalDome), from the last payload. */
     @Volatile private var portalDome = false
     /** Where the dome is turned to, and going. Under [sheetLock]. */
@@ -1080,6 +1081,8 @@ class RearUserService : IRearService.Stub {
             lockedNoticeText = config.lockedNoticeText
             swapTopPulls = config.swapTopPulls
             synchronized(sheetLock) { gestures?.swapTopPulls = swapTopPulls }
+            controlCenter.swapTopPulls = swapTopPulls
+            notices.swapTopPulls = swapTopPulls
             shellSheet?.frameColor(config.portalFrameColor)
             val shownPkg = guest?.pkg
             val dpiWas = shownPkg?.let { portalDpi[it] }
@@ -1100,9 +1103,10 @@ class RearUserService : IRearService.Stub {
             shellSheet?.theme(config.theme, config.glassStyle, config.materialYouColors)
             // Handed on with every payload (the sheet ignores what it has already): a sheet
             // being made between this write and its publication picks it up there.
-            val regrid = portalGrid != config.portalGrid
-            portalGrid = config.portalGrid
-            shellSheet?.grid(config.portalGrid)
+            val fixedGrid = dev.kb896.aiusage.data.PortalGrid.R3C3
+            val regrid = portalGrid != fixedGrid
+            portalGrid = fixedGrid
+            shellSheet?.grid(fixedGrid)
             if (regrid) repage()
             portalNames = config.portalAppNames
             shellSheet?.names(config.portalAppNames)
@@ -1983,7 +1987,9 @@ class RearUserService : IRearService.Stub {
      */
     private fun forwardOpen(): Boolean {
         val g = guestRef.get() ?: return false
-        return g.onPrivate && g.onTop && privateLit && !pocketed && !sheetUp && !controlCenter.isUp && !notices.isUp && !lockVeiled && !pillOwns && !binOwns
+        return !panelAod && g.onPrivate && g.onTop && privateLit && !pocketed &&
+            !sheetUp && !controlCenter.isUp && !notices.isUp && !notices.bannerTouchActive &&
+            !lockVeiled && !pillOwns && !binOwns
     }
 
     /**
@@ -2545,7 +2551,12 @@ class RearUserService : IRearService.Stub {
     @Volatile private var rearTouchRetryAt = 0L
     private var warnedNoRearTouch = false
 
-    private fun touchWanted() = placedDisplayId >= 0 && (!dozing || guest?.onTop == true || cameraUp())
+    private fun touchWanted() = placedDisplayId >= 0 && PortalAction.rearTouchEnabled(
+        panelAod = panelAod,
+        dozing = dozing,
+        guestOnTop = guest?.onTop == true,
+        cameraUp = cameraUp(),
+    )
 
     /** The watch running if and only if [touchWanted]. Any thread. */
     private fun syncTouchWatch() = synchronized(touchLock) {
@@ -2879,6 +2890,10 @@ class RearUserService : IRearService.Stub {
         lastRearTouchAt.let { if (it == 0L) -1L else android.os.SystemClock.elapsedRealtime() - it }
 
     private fun onRearTouch(e: RearTouches.Event, from: EdgeGestures) {
+        if (panelAod) {
+            from.feed(e)
+            return
+        }
         lastRearTouchAt = android.os.SystemClock.elapsedRealtime()
         guestHoldTouch(e)
         // Used over the panel, the list keeps it awake as the sheet does.
@@ -2886,6 +2901,13 @@ class RearUserService : IRearService.Stub {
         var back = false
         synchronized(sheetLock) {
             if (from !== gestures) return
+            if (notices.touchBanner(e)) return
+            val gestureActions = from.feed(e)
+            if (notices.isUp && guest?.sheetOnTop != true && gestureActions.any { it is EdgeGestures.Action.TopPullStart }) {
+                notices.closeNow("switched to control centre", bannerLeaves = true)
+                runCatching { events?.onPanelOpenControlCenter() }
+                return
+            }
             // The screenshot's bin, and the recording's pill: nothing under them sees their finger.
             if (binTouch(e)) return
             if (pillTouch(e)) return
@@ -2896,8 +2918,8 @@ class RearUserService : IRearService.Stub {
             // The control centre over a guest takes its own first: its top pull, and every
             // finger while it is down (ShellControlCenter.touch).
             // The keypad up over them: its fingers are its own, not the panes' waiting under it.
-            val actions = if (sheetUp && sheetLocked) from.feed(e)
-            else notices.touch(e, controlCenter.touch(e, from.feed(e), ::controlCenterOpens), ::noticesOpens)
+            val actions = if (sheetUp && sheetLocked) gestureActions
+            else notices.touch(e, controlCenter.touch(e, gestureActions, ::controlCenterOpens), ::noticesOpens)
             // Xiaomi's chevron is under a private guest's picture, so ours (BackChevron).
             backChevron.touch(e) { from.onBackBand && forwardOpen() }
             for (a in actions) if (sheetAction(a, e.atMs)) back = true
@@ -3720,6 +3742,27 @@ class RearUserService : IRearService.Stub {
 
     override fun setPanelControlCenter(up: Boolean) {
         panelControlCenter = up
+        if (up && !notices.isSideAnimating) notices.closeNow("panel control centre opened", bannerLeaves = true)
+    }
+
+    override fun openNoticesBySlide(dir: Float) {
+        if (panelAod || dozing || pocketed || sheetUp || beginPending || cameraUp()) return
+        notices.openBySlide(dir)
+    }
+
+    override fun addPortalTile(): Boolean {
+        val cmp = "$PKG/dev.kb896.aiusage.service.PortalTileService"
+        return runCatching {
+            exec("cmd statusbar add-tile ${shellQuote(cmp)}")
+            true
+        }.getOrDefault(false)
+    }
+
+    override fun setPanelAod(aod: Boolean) {
+        if (panelAod == aod) return
+        panelAod = aod
+        if (aod) closeSheetNow("AOD entered", bannerLeaves = true)
+        syncTouchWatch()
     }
 
     override fun setPanelGuarded(guarded: Boolean) {
@@ -5237,7 +5280,11 @@ class RearUserService : IRearService.Stub {
             onCapture = { record -> capture(record) },
             onAutoBlocked = { context?.let { AutoBrightnessFeedback.vibrate(it) } },
             recording = { recordPid > 0 },
-        )
+        ).apply {
+            onSwitchToNotices = { dir ->
+                if (noticesOpens()) notices.openBySlide(dir)
+            }
+        }
     }
 
     /**
@@ -5245,8 +5292,11 @@ class RearUserService : IRearService.Stub {
      * only — over our panel the panel's own opens — not with the portal sheet up or coming,
      * and not over the camera we opened. Under [sheetLock] (the touch reader's).
      */
-    private fun controlCenterOpens(): Boolean =
-        !sheetUp && !beginPending && guest?.sheetOnTop == true && !cameraUp() && !notices.isUp
+    private fun controlCenterOpens(): Boolean {
+        val ok = !sheetUp && !beginPending && guest?.sheetOnTop == true && !cameraUp() && !panelControlCenter
+        if (ok && notices.isUp) notices.closeNow("switched to control centre", bannerLeaves = true)
+        return ok
+    }
 
     // -- the notifications over a guest, in the shell ----------------------------------------
     //
@@ -5263,7 +5313,15 @@ class RearUserService : IRearService.Stub {
             onLockedTap = { openLockPrompt("a notification") },
             lit = { rearLit(rearDisplay()) != false },
             onNeedFace = { ensureShellFaces() },
-        )
+        ).apply {
+            onSwitchToControlCenter = { dir ->
+                if (!sheetUp && !beginPending && guest?.sheetOnTop == true && !cameraUp() && !panelControlCenter) {
+                    controlCenter.openBySlide(dir)
+                } else if (!sheetUp && !beginPending && guest?.sheetOnTop != true && !cameraUp()) {
+                    runCatching { events?.onPanelOpenControlCenterSlide(dir) }
+                }
+            }
+        }
     }
     @Volatile private var noticesOn = true
     @Volatile private var noticesPop = true
@@ -5273,9 +5331,18 @@ class RearUserService : IRearService.Stub {
      * (over the panel or over a guest), blocked only when another overlay/camera/control
      * centre owns the screen or the panel is dozing/pocketed. Under [sheetLock].
      */
-    private fun noticesOpens(): Boolean =
-        !sheetUp && !beginPending && !cameraUp() && !controlCenter.isUp &&
-            !pocketed && (guest?.onTop == true || (!dozing && !panelControlCenter))
+    private fun noticesOpens(): Boolean {
+        val ok = PortalAction.noticesOpen(
+            panelAod = panelAod,
+            dozing = dozing,
+            pocketed = pocketed,
+            guestOnTop = guest?.onTop == true,
+            blocked = sheetUp || beginPending || cameraUp() ||
+                (guest?.onTop != true && panelControlCenter),
+        )
+        if (ok && controlCenter.isUp) controlCenter.closeNow("switched to notifications")
+        return ok
+    }
 
     override fun setNotices(list: android.os.Bundle?, pop: String?) {
         val items = notices.items(list)
@@ -5846,7 +5913,7 @@ dumpsys power 2>/dev/null | sed -n '/^Wake Locks:/,/^${'$'}/p' | head -12
         /** The font did not load: how long before it is tried again. */
         private const val SHEET_FONT_RETRY_MS = 60_000L
         /** The guest's icon on the sheet's Resume is rasterised this big (drawn at PortalSheet.APP_MARK). */
-        private const val GUEST_ICON_PX = 96
+        private const val GUEST_ICON_PX = 192
 
         /** The least time between two pokes keeping the panel awake under the sheet. */
         private const val POKE_EVERY_MS = 1_000L

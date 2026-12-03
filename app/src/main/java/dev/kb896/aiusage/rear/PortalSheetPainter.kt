@@ -40,6 +40,42 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     /** Active Material You palette when [theme] is [PanelTheme.MATERIAL_YOU]. */
     var palette: MaterialYouPalette = MaterialYouPalette.DEFAULT
 
+    /** Display aspect ratio (fitY / fitX) so icons render physically 1:1 square on non-uniform rear displays. */
+    var aspect: Float = 1f
+
+    private var namesTarget: Boolean? = null
+    private var namesFrom = 1f
+    private var namesTo = 1f
+    private var namesAt = 0L
+
+    val isNamesAnimating: Boolean
+        get() = namesAt != 0L && android.os.SystemClock.uptimeMillis() - namesAt < NAMES_ANIM_MS
+
+    private fun namesFraction(names: Boolean, nowMs: Long): Float {
+        if (namesTarget == null) {
+            namesTarget = names
+            namesFrom = if (names) 1f else 0f
+            namesTo = namesFrom
+            namesAt = 0L
+            return namesTo
+        }
+        if (names != namesTarget) {
+            namesFrom = currentNamesFraction(nowMs)
+            namesTo = if (names) 1f else 0f
+            namesAt = nowMs
+            namesTarget = names
+        }
+        return currentNamesFraction(nowMs)
+    }
+
+    private fun currentNamesFraction(nowMs: Long): Float {
+        if (namesAt == 0L) return namesTo
+        val t = ((nowMs - namesAt).toFloat() / NAMES_ANIM_MS).coerceIn(0f, 1f)
+        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        if (t >= 1f) { namesAt = 0L; namesFrom = namesTo }
+        return namesFrom + (namesTo - namesFrom) * eased
+    }
+
     /** Its own panes: its own node pool and lens cache, reset at every [draw]. */
     private val glass = GlassPainter()
 
@@ -377,6 +413,8 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         // Every page any of which shows, each its stride across: the one the scroll is on,
         // and its neighbours either side (a page is no wider than what shows).
         iconPaint.alpha = 255
+        val nf = namesFraction(names, android.os.SystemClock.uptimeMillis())
+        val baseTextAlpha = text.alpha
         val first = kotlin.math.floor(page).toInt()
         for (p in first - 1..first + 2) {
             if (p !in 0 until layout.pages) continue
@@ -389,12 +427,19 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                 // The icon and its name, one piece.
                 grown(canvas, c.centerX + dx, c.centerY + dy, g) {
                     icons.getOrNull(i)?.let { bmp ->
-                        val ic = PortalSheet.icon(c, names)
-                        iconRect.set(ic.left + dx, ic.top + dy, ic.right + dx, ic.bottom + dy)
+                        val ic = PortalSheet.icon(c, nf)
+                        setSquareIconRect(iconRect, ic.left + dx, ic.top + dy, ic.right + dx, ic.bottom + dy, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
                         canvas.drawBitmap(bmp, null, iconRect, iconPaint)
                     }
-                    if (names && i < labels.size) {
+                    if (nf > 0.02f && i < labels.size) {
+                        text.alpha = (baseTextAlpha * nf).toInt().coerceIn(0, 255)
+                        if (nf < 0.99f) {
+                            val shA = (((SHADOW ushr 24) and 0xFF) * nf * nf).toInt().coerceIn(0, 255)
+                            text.setShadowLayer(4f, 0f, 1.5f, (SHADOW and 0x00FFFFFF) or (shA shl 24))
+                        }
                         canvas.drawText(ellipsizedAppLabel(i, labels, c.width - 8f), c.centerX + dx, PortalSheet.nameBaseline(c) + dy, text)
+                        text.alpha = baseTextAlpha
+                        if (nf < 0.99f) text.setShadowLayer(4f, 0f, 1.5f, SHADOW)
                     }
                 }
             }
@@ -601,7 +646,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                     c.rotate(deg)
                     c.scale(t.along, t.across)
                     c.rotate(-deg)
-                    iconRect.set(-t.half, -t.half, t.half, t.half)
+                    val hw = if (aspect < 1f) t.half * aspect else t.half
+                    val hh = if (aspect > 1f) t.half / aspect else t.half
+                    iconRect.set(-hw, -hh, hw, hh)
                     c.drawBitmap(bmp, null, iconRect, iconPaint)
                     c.restore()
                 }
@@ -937,7 +984,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
 
     /** The guest's own icon, [s] square at [x], [y], its corners rounded. */
     private fun drawAppMark(canvas: Canvas, icon: Bitmap, x: Float, y: Float, s: Float) {
-        markBox.set(x, y, x + s, y + s)
+        setSquareIconRect(markBox, x, y, x + s, y + s, icon.width.toFloat() / icon.height.coerceAtLeast(1))
         markClip.rewind()
         markClip.addRoundRect(markBox, s * APP_CORNER, s * APP_CORNER, Path.Direction.CW)
         val saved = canvas.save()
@@ -948,6 +995,19 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         } finally {
             canvas.restoreToCount(saved)
         }
+    }
+
+    private fun setSquareIconRect(out: RectF, l: Float, t: Float, r: Float, b: Float, bmpAspect: Float = 1f) {
+        val w = r - l
+        val h = b - t
+        val a = aspect.takeIf { it > 0.01f } ?: 1f
+        val ba = bmpAspect.takeIf { it > 0.01f } ?: 1f
+        // In panel units under canvas.scale(fitX, fitY), physical aspect (sw * 1) / (sh * a) == ba.
+        val sw = minOf(w, h * a * ba)
+        val sh = sw / (a * ba)
+        val cx = (l + r) * 0.5f
+        val cy = (t + b) * 0.5f
+        out.set(cx - sw * 0.5f, cy - sh * 0.5f, cx + sw * 0.5f, cy + sh * 0.5f)
     }
 
     /**
@@ -987,6 +1047,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     }
 
     companion object {
+        private const val NAMES_ANIM_MS = 260L
         /** [draw]'s pressed: the slider's value, and its thumb held. */
         const val PRESS_VALUE = 10
         const val PRESS_THUMB = 11

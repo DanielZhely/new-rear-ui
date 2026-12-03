@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
         if (graph.bridge.status().granted) graph.bridge.bind()
         refreshStatus()
         buildSetupRows(autoOpen = false)
-        checkForUpdates()
+        checkForUpdates(force = true)
     }
 
     internal fun checkForUpdates(force: Boolean = false) {

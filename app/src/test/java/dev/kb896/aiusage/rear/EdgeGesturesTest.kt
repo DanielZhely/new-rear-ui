@@ -35,6 +35,13 @@ class EdgeGesturesTest {
         assertEquals(emptyList<Action>(), actions)
     }
 
+    @Test fun `a bottom pull survives a small sideways movement before moving up`() {
+        assertEquals(
+            listOf(Action.PullStart(530f), Action.PullEnd(500f)),
+            run(Down(600f, 560f, 0), Move(620f, 550f, 10), Move(620f, 530f, 20), Up(620f, 500f, 30)),
+        )
+    }
+
     @Test fun `a swipe in from the right edge is Back`() {
         assertEquals(listOf(Action.Back), run(Down(880f, 300f, 0), Move(840f, 305f, 10), Up(780f, 310f, 20)))
     }
@@ -224,6 +231,13 @@ class EdgeGesturesTest {
         assertEquals(
             listOf(Action.TopPullStart(100f), Action.TopPullEnd(200f)),
             run(Down(800f, 10f, 0), Move(800f, 100f, 10), Up(800f, 200f, 20)),
+        )
+    }
+
+    @Test fun `a notification pull survives a small sideways movement before moving down`() {
+        assertEquals(
+            listOf(Action.NoticePullStart(40f), Action.NoticePullEnd(80f)),
+            run(Down(400f, 10f, 0), Move(420f, 20f, 10), Move(420f, 40f, 20), Up(420f, 80f, 30)),
         )
     }
 

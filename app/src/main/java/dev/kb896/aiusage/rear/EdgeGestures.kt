@@ -138,20 +138,23 @@ class EdgeGestures(
         is RearTouches.Move -> { lastX = e.x; lastY = e.y; when (kind) {
             Kind.PULL -> when {
                 committed -> listOf(Action.PullMove(e.y))
-                downY - e.y >= SLOP && downY - e.y > abs(e.x - downX) -> { committed = true; listOf(Action.PullStart(e.y)) }
-                abs(e.x - downX) >= SLOP -> { kind = Kind.NONE; emptyList() }
+                downY - e.y >= SLOP && downY - e.y >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.PullStart(e.y)) }
+                abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (downY - e.y).coerceAtLeast(0f) * 1.25f -> { kind = Kind.NONE; emptyList() }
+                e.y - downY >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
             }
             Kind.TOP -> when {
                 committed -> listOf(Action.TopPullMove(e.y))
                 e.y - downY >= SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.TopPullStart(e.y)) }
-                abs(e.x - downX) >= SLOP || downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
+                abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (e.y - downY).coerceAtLeast(0f) * 1.25f ||
+                    downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
             }
             Kind.NOTICES -> when {
                 committed -> listOf(Action.NoticePullMove(e.y))
                 e.y - downY >= SLOP && e.y - downY >= abs(e.x - downX) * 0.75f -> { committed = true; listOf(Action.NoticePullStart(e.y)) }
-                abs(e.x - downX) >= SLOP || downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
+                abs(e.x - downX) >= SLOP * 2 && abs(e.x - downX) > (e.y - downY).coerceAtLeast(0f) * 1.25f ||
+                    downY - e.y >= SLOP -> { kind = Kind.NONE; emptyList() }
                 else -> emptyList()
             }
             Kind.SHEET -> sheetMove(e)

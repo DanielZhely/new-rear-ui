@@ -46,6 +46,7 @@ class SheetMotion {
 
     private var from = 0f
     private var startMs = 0L
+    private var settleVelocity = 0f
     private var base = 0f
     private var dragging = false
     private var downY = 0f
@@ -60,11 +61,7 @@ class SheetMotion {
         Phase.SHUT -> 0f
         Phase.OPEN -> target
         Phase.HELD -> if (dragging) (base - dy).coerceIn(floor, ceiling) else base
-        Phase.SETTLING -> {
-            val t = if (settleMs <= 0L) 1f else ((nowMs - startMs) / settleMs.toFloat()).coerceIn(0f, 1f)
-            val e = 1f - (1f - t) * (1f - t)
-            from + (target - from) * e
-        }
+        Phase.SETTLING -> Spring.at(from, target, settleVelocity, nowMs - startMs, settleMs)
     }
 
     private val top get() = detents.last()
@@ -168,6 +165,7 @@ class SheetMotion {
         dragging = false
         if (abs(to - from) < 0.5f) { rest(to); return }
         val toward = if (to > from) -velocity else velocity
+        settleVelocity = (-velocity).coerceIn(-ControlCenter.SPEED_MAX, ControlCenter.SPEED_MAX)
         settleMs = ControlCenter.settleMs(abs(to - from), toward)
         startMs = nowMs
         phase = Phase.SETTLING

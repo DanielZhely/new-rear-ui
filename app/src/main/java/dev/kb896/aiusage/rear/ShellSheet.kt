@@ -111,7 +111,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
      */
     fun begin(positionStart: Float = 0f): Boolean {
         position(positionStart)
-        shownAt.snap(positionStart, android.os.SystemClock.uptimeMillis())
+        shownAt.snap(minOf(positionStart, 24f), android.os.SystemClock.uptimeMillis())
         return overlay.begin()
     }
 

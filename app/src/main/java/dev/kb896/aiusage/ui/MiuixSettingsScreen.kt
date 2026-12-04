@@ -625,8 +625,8 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
         MiuixSectionCard(title = "Appearance") {
             val themes = listOf(PanelTheme.GLASS, PanelTheme.MATERIAL_YOU, PanelTheme.MIUIX)
             MiuixPillsRow(
-                label = "Rear theme",
-                options = listOf("Glass", "Material", "MiuiX"),
+                label = "Design",
+                options = listOf("Glass", "Material", "HyperOS"),
                 selectedIndex = themes.indexOf(config.theme).coerceAtLeast(0),
                 onSelect = { idx ->
                     activity.writeConfig { RearThemeLook.applyThemePreset(activity, it, themes[idx]) }
@@ -737,6 +737,60 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                             }
                         }
                     }
+                    val customActive = config.materialYouPreset == MaterialYouPalette.CUSTOM
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(miuixShape(12.dp))
+                            .background(
+                                if (customActive) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f),
+                            )
+                            .border(
+                                width = if (customActive) 1.5.dp else 1.dp,
+                                color = if (customActive) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                                shape = miuixShape(12.dp),
+                            )
+                            .clickable {
+                                activity.openColorPicker(config.materialYouColors.wallpaperPrimary) { seed ->
+                                    val custom = MaterialYouPalette.fromSeed(seed)
+                                    activity.writeConfig {
+                                        RearThemeLook.applyThemePreset(
+                                            activity,
+                                            it,
+                                            PanelTheme.MATERIAL_YOU,
+                                            MaterialYouPalette.CUSTOM,
+                                            custom,
+                                        )
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Custom color",
+                            fontSize = 13.sp,
+                            fontWeight = if (customActive) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (customActive) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(config.materialYouColors.wallpaperPrimary))
+                                .border(1.dp, Color(config.materialYouColors.outline).copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(config.materialYouColors.primary)),
+                            )
+                        }
+                    }
                 }
                 MiuixColorRow(
                     title = "Wallpaper accent",
@@ -796,6 +850,34 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                     infoDateColor = c,
                                     weatherColor = c,
                                     extrasColor = c,
+                                )
+                            }
+                        }
+                    },
+                )
+                MiuixColorRow(
+                    title = "Battery color",
+                    color = config.infoBatteryTint,
+                    onClick = {
+                        activity.openColorPicker(config.infoBatteryTint) { c ->
+                            activity.writeConfig {
+                                it.copy(
+                                    batteryColor = c,
+                                    infoBatteryColor = c,
+                                )
+                            }
+                        }
+                    },
+                )
+                MiuixColorRow(
+                    title = "Camera button color",
+                    color = config.cameraInfoTint,
+                    onClick = {
+                        activity.openColorPicker(config.cameraInfoTint) { c ->
+                            activity.writeConfig {
+                                it.copy(
+                                    cameraColor = c,
+                                    cameraInfoColor = c,
                                 )
                             }
                         }

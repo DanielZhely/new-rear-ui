@@ -52,7 +52,7 @@ internal class GuestReveal(private val coveredAtMs: Long) {
 
     companion object {
         /** How long the cover takes to fade away. */
-        const val SLIDE_MS = 240L
+        const val SLIDE_MS = 200L
         /**
          * The longest the cover waits for the guest to draw. With [SLIDE_MS] it stays inside
          * the launch's two-second survive wait, so the frame (shown after the cover has gone)

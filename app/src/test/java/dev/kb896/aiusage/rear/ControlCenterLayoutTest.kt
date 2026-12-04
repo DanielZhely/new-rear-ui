@@ -58,8 +58,8 @@ class ControlCenterLayoutTest {
 
     @Test fun `arriving, each piece is higher by the arrival's offset and grown about its own middle`() {
         val open = ControlCenterLayout.tileRect(2, 1f, PRO)
-        val half = ControlCenterLayout.tileRect(2, 0.5f, PRO)
-        val drop = Arrival.offset(0.5f, Panel.HEIGHT.toFloat())
+        val half = ControlCenterLayout.tileRect(2, Arrival.FADE_FROM, PRO)
+        val drop = Arrival.offset(Arrival.FADE_FROM, Panel.HEIGHT.toFloat())
         assertTrue(drop > 0f)
         assertEquals(open.centerX(), half.centerX(), 0.001f)
         assertEquals(open.centerY() - drop, half.centerY(), 0.001f)

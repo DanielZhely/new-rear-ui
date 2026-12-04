@@ -141,7 +141,7 @@ class NoticeShade(private val left: Float) {
         pulling = false
         val from = ControlCenter.progress(false, pullChase.shown.takeIf { !it.isNaN() } ?: (pullAt - pullFrom))
         val v = if (now - lastPullMs > ControlCenterFinger.STILL_MS) 0f else pullSpeed
-        return settle(from, ControlCenter.release(false, pullAt - pullFrom, v), now)
+        return settle(from, ControlCenter.release(false, pullAt - pullFrom, v), now, v)
     }
 
     /** Shut, by its settle. */
@@ -159,13 +159,20 @@ class NoticeShade(private val left: Float) {
         leaving.clear()
     }
 
-    private fun settle(from: Float, open: Boolean, now: Long): List<Effect> {
+    private var settleVelocity = 0f
+    private var settleMs = SETTLE_MS
+
+    private fun settle(from: Float, open: Boolean, now: Long, velocity: Float = 0f): List<Effect> {
         settleFrom = from
         settleTo = if (open) 1f else 0f
         settleAt = now
+        val maxP = ControlCenter.SPEED_MAX / ControlCenter.TRAVEL
+        settleVelocity = (velocity / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
+        val toward = if (open) velocity else -velocity
+        settleMs = ControlCenter.settleMs(kotlin.math.abs(settleTo - from) * ControlCenter.TRAVEL, toward)
         closing = 0f
         closeChase.reset()
-        return if (open) emptyList() else listOf(Effect.ShutAt(now + SETTLE_MS))
+        return if (open) emptyList() else listOf(Effect.ShutAt(now + settleMs))
     }
 
     /** How far open, 0 to 1. */
@@ -183,22 +190,21 @@ class NoticeShade(private val left: Float) {
         }
         if (pulling) return ControlCenter.progress(false, pullChase.to(pullAt - pullFrom, now))
         if (closing > 0f || closeChase.shown > 0f) return ControlCenter.progress(true, -shownClosing(now))
-        val t = ((now - settleAt).toFloat() / SETTLE_MS).coerceIn(0f, 1f)
-        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-        return settleFrom + (settleTo - settleFrom) * eased
+        if (settleAt == 0L) return settleTo
+        return Spring.at(settleFrom, settleTo, settleVelocity, now - settleAt, settleMs)
     }
 
     fun sideOffsetX(now: Long): Float {
         if (sideAt == 0L) return 0f
         val t = ((now - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
-        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        val eased = Spring.unit(t)
         return if (sideIn) -sideDir * SIDE_TRAVEL * (1f - eased) else sideDir * SIDE_TRAVEL * eased
     }
 
     fun sideAlpha(now: Long): Float {
         if (sideAt == 0L) return 1f
         val t = ((now - sideAt).toFloat() / SIDE_MS).coerceIn(0f, 1f)
-        val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+        val eased = Spring.unit(t)
         return if (sideIn) eased else 1f - eased
     }
 
@@ -243,7 +249,7 @@ class NoticeShade(private val left: Float) {
     }
 
     fun moving(now: Long): Boolean =
-        pulling || isSideAnimating(now) || now - settleAt < SETTLE_MS || leaving.isNotEmpty() ||
+        pulling || isSideAnimating(now) || (settleAt != 0L && now - settleAt < settleMs) || leaving.isNotEmpty() ||
             (flingMs > 0L && now - flingAt < flingMs) ||
             (finger != Finger.NONE && closeChase.shown != closing) ||
             (springKey != null && now - springAt < SPRING_MS)
@@ -353,7 +359,7 @@ class NoticeShade(private val left: Float) {
                     v < -ControlCenter.FLING -> false
                     else -> closing < ROW_H
                 }
-                settle(from, stayOpen, now)
+                settle(from, stayOpen, now, v)
             } else {
                 val scrollVel = if (now - lastMs > ControlCenterFinger.STILL_MS) 0f else -speed
                 val max = maxScroll()
@@ -480,8 +486,8 @@ class NoticeShade(private val left: Float) {
         const val GAP = 10f
         val RIGHT: Float get() = Panel.WIDTH - MARGIN
         const val DISMISS_DX = 150f
-        const val SETTLE_MS = 240L
-        const val SIDE_MS = 220L
+        const val SETTLE_MS = ControlCenter.SETTLE_MAX_MS
+        const val SIDE_MS = 280L
         const val SIDE_TRAVEL = 240f
         const val SPRING_MS = 180L
         const val FLY_MS = 240L

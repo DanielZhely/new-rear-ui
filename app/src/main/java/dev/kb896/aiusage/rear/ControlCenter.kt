@@ -41,9 +41,9 @@ object ControlCenter {
     /** How often a drag on the cell writes the setting, at most. */
     const val SEND_MS = 50L
     /** How long a new brightness reading takes to pour in. */
-    const val POUR_MS = 600f
+    const val POUR_MS = 380f
     /** How long a button or a tile takes to change colour, on to off and back. */
-    const val SWITCH_MS = 250f
+    const val SWITCH_MS = 180f
 
     /** Half-width of the neutral dead zone at the horizontal midpoint between Notifications and Control Center. */
     const val CENTER_GAP = 16f
@@ -83,9 +83,9 @@ object ControlCenter {
      * drew a panel in four or five frames, as if it had appeared rather than come (the owner,
      * 2026-11-08; 1.6 and 200 ms were still too quick). Panel units a millisecond.
      */
-    const val SETTLE_MIN_MS = 280L
-    const val SETTLE_MAX_MS = 480L
-    const val SPEED_MAX = 0.9f
+    const val SETTLE_MIN_MS = 260L
+    const val SETTLE_MAX_MS = 400L
+    const val SPEED_MAX = 1.6f
 
     /**
      * How long the rest of the way takes, [distance] to go at [speed] toward it (panel units
@@ -102,7 +102,7 @@ object ControlCenter {
      * finger; past it, it trails and catches up ([Chase]): a fast swipe brought the control centre
      * down in two frames, as if it had appeared (the owner, 2026-11-08).
      */
-    const val DRAG_SPEED_MAX = 3.2f
+    const val DRAG_SPEED_MAX = 4.0f
 
     /**
      * A value that follows its target at no more than [maxSpeed] units a millisecond: a panel under

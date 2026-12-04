@@ -383,7 +383,7 @@ class ShellOverlay(
 
     companion object {
         private const val TAG = "AiUsageRear"
-        private const val FRAME_MS = 16L
+        private const val FRAME_MS = 8L
         /** A frame that took longer than this was late at 60 a second. */
         private const val SLOW_MS = 17L
         private const val JOIN_MS = 300L

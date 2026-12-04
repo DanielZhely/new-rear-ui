@@ -41,7 +41,7 @@ enum class PanelTheme {
         ORIGINAL -> "Stock · Classic"
         GLASS -> "Stock · Glass"
         MATERIAL_YOU -> "Material You"
-        MIUIX -> "MiuiX"
+        MIUIX -> "HyperOS"
     }
 }
 
@@ -73,6 +73,7 @@ data class MaterialYouPalette(
 
     companion object {
         const val DYNAMIC = "dynamic"
+        const val CUSTOM = "custom"
 
         val LAVENDER = MaterialYouPalette(
             primary = 0xFFD0BCFF.toInt(),
@@ -201,6 +202,35 @@ data class MaterialYouPalette(
 
         fun presetFor(id: String): Preset = PRESETS.firstOrNull { it.id == id } ?: PRESETS[1]
 
-        fun presetLabel(id: String): String = PRESETS.firstOrNull { it.id == id }?.name ?: "Wallpaper"
+        fun presetLabel(id: String): String =
+            if (id == CUSTOM) "Custom" else PRESETS.firstOrNull { it.id == id }?.name ?: "Wallpaper"
+
+        /** Generates a full dark Material You palette from any full-spectrum [seedColor]. */
+        fun fromSeed(seedColor: Int): MaterialYouPalette {
+            val opaque = seedColor or 0xFF000000.toInt()
+            val hsv = FloatArray(3)
+            android.graphics.Color.colorToHSV(opaque, hsv)
+            val h = hsv[0]
+            val s = hsv[1]
+            val v = hsv[2]
+            fun hsvColor(hue: Float, sat: Float, value: Float): Int =
+                android.graphics.Color.HSVToColor(floatArrayOf(((hue % 360f) + 360f) % 360f, sat.coerceIn(0f, 1f), value.coerceIn(0f, 1f)))
+            val onPrimaryContainer = hsvColor(h, (s * 0.45f).coerceIn(0.03f, 0.52f), 0.98f)
+            return MaterialYouPalette(
+                primary = hsvColor(h, (s * 0.72f).coerceIn(0.04f, 0.88f), v.coerceIn(0.78f, 0.96f)),
+                onPrimary = hsvColor(h, (s * 0.85f).coerceIn(0.08f, 0.92f), 0.22f),
+                primaryContainer = hsvColor(h, (s * 0.80f).coerceIn(0.06f, 0.90f), 0.52f),
+                onPrimaryContainer = onPrimaryContainer,
+                surface = hsvColor(h, (s * 0.35f).coerceIn(0.02f, 0.45f), 0.10f),
+                surfaceContainer = hsvColor(h, (s * 0.35f).coerceIn(0.02f, 0.45f), 0.17f),
+                onSurface = hsvColor(h, (s * 0.12f).coerceIn(0.01f, 0.16f), 0.95f),
+                onSurfaceVariant = hsvColor(h, (s * 0.20f).coerceIn(0.02f, 0.24f), 0.84f),
+                outline = hsvColor(h, (s * 0.32f).coerceIn(0.03f, 0.38f), 0.38f),
+                wallpaperPrimary = opaque,
+                wallpaperSecondary = hsvColor(h, (s * 0.82f).coerceIn(0.06f, 0.92f), 0.14f),
+                secondary = hsvColor(h + 20f, (s * 0.62f).coerceIn(0.04f, 0.74f), 0.95f),
+                clockColor = onPrimaryContainer,
+            )
+        }
     }
 }

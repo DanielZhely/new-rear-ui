@@ -97,7 +97,7 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
             pending?.cancel(false)
             val n = now()
             morphStartMs = n
-            from = 1f; to = 1f; startMs = n; lengthMs = MORPH_IN_MS
+            from = 0f; to = 1f; startMs = n; lengthMs = MORPH_BLUR_IN_MS
             pending = clock.schedule({ synchronized(lock) { holds = 0 }; clear() }, HOLD_MAX_MS, TimeUnit.MILLISECONDS)
         }
         if (!overlay.begin()) Log.i(TAG, "guest curtain: no layer for it — the change shows as it is")
@@ -141,6 +141,7 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
         private val dim = Paint()
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
         private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val cardRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f }
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         private val box = RectF()
         private val iconBox = RectF()
@@ -165,8 +166,7 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
             val n = now()
             if (isMorph) {
                 val raw = ((n - mStart) / MORPH_IN_MS.toFloat()).coerceIn(0f, 1f)
-                val inv = 1f - raw
-                val e = 1f - inv * inv * inv
+                val e = Spring.unit(raw)
                 val l = fLeft + (tLeft - fLeft) * e
                 val t = fTop + (tTop - fTop) * e
                 val r = fRight + (tRight - fRight) * e
@@ -175,15 +175,22 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
                 val startRad = minOf(fRight - fLeft, fBottom - fTop) * 0.22f
                 val endRad = 28f
                 val rad = startRad + (endRad - startRad) * e
-                val cardAlpha = Math.round(255f * progress).coerceIn(0, 255)
+                val cardIn = (raw / 0.14f).coerceIn(0f, 1f)
+                val cardFade = if (progress < 0.999f && raw >= 0.99f) progress else cardIn * (0.45f + 0.55f * progress)
+                val cardAlpha = Math.round(255f * cardFade).coerceIn(0, 255)
                 cardPaint.color = (bgColor and 0x00FFFFFF) or (cardAlpha shl 24)
                 canvas.drawRoundRect(box, rad, rad, cardPaint)
+                val rimAlpha = Math.round(56f * cardFade).coerceIn(0, 255)
+                if (rimAlpha > 0) {
+                    cardRim.color = 0xFFFFFF or (rimAlpha shl 24)
+                    canvas.drawRoundRect(box, rad, rad, cardRim)
+                }
                 if (icon != null) {
-                    val iconFade = (1f - ((e - 0.35f) / 0.55f).coerceIn(0f, 1f)) * progress
+                    val iconFade = (1f - ((e - 0.45f) / 0.50f).coerceIn(0f, 1f)) * cardFade
                     val ia = Math.round(255f * iconFade).coerceIn(0, 255)
                     if (ia > 0) {
                         val baseSize = minOf(fRight - fLeft, fBottom - fTop)
-                        val curSize = baseSize * (1f + 0.4f * e)
+                        val curSize = baseSize * (1f + 0.65f * e)
                         val cx = box.centerX()
                         val cy = box.centerY()
                         iconBox.set(cx - curSize / 2f, cy - curSize / 2f, cx + curSize / 2f, cy + curSize / 2f)
@@ -231,22 +238,23 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
             }
         }
         if (count == 0) return 0xFF16161A.toInt()
-        // Darken slightly so the expanding surface feels like a sleek app launch container.
-        val dr = ((r / count) * 0.45f).toInt().coerceIn(14, 180)
-        val dg = ((g / count) * 0.45f).toInt().coerceIn(14, 180)
-        val db = ((b / count) * 0.45f).toInt().coerceIn(18, 180)
+        // Keep the icon's colour rich rather than near-black so the expanding container feels like the app.
+        val dr = ((r / count) * 0.85f).toInt().coerceIn(30, 230)
+        val dg = ((g / count) * 0.85f).toInt().coerceIn(30, 230)
+        val db = ((b / count) * 0.85f).toInt().coerceIn(34, 230)
         return Color.rgb(dr, dg, db)
     }
 
     private companion object {
         const val TAG = "AiUsageRear"
         /** Up, the wait for the new app's first picture, and clear again. */
-        const val IN_MS = 170L
-        const val SETTLE_MS = 240L
-        const val OUT_MS = 340L
-        const val MORPH_IN_MS = 260L
-        const val MORPH_SETTLE_MS = 110L
-        const val MORPH_OUT_MS = 200L
+        const val IN_MS = 80L
+        const val SETTLE_MS = 30L
+        const val OUT_MS = 110L
+        const val MORPH_BLUR_IN_MS = 140L
+        const val MORPH_IN_MS = 380L
+        const val MORPH_SETTLE_MS = 100L
+        const val MORPH_OUT_MS = 220L
         /** A curtain nobody lets fall comes down after this. */
         const val HOLD_MAX_MS = 6_000L
         /** Its own dim at full, over the overlay's. */

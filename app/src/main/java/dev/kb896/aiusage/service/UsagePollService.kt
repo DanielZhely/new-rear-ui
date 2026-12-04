@@ -731,7 +731,9 @@ class UsagePollService : Service() {
     private fun config(): PanelConfig {
         val loaded = ConfigStore(this).load()
         if (!loaded.theme.isMaterialYou) return loaded
-        val resolved = dev.kb896.aiusage.rear.RearThemeLook.resolveMaterialYou(this, loaded.materialYouPreset)
+        val resolved = dev.kb896.aiusage.rear.RearThemeLook.resolveMaterialYou(
+            this, loaded.materialYouPreset, loaded.materialYouColors,
+        )
         if (loaded.materialYouPreset == MaterialYouPalette.DYNAMIC && resolved != loaded.materialYouColors) {
             return dev.kb896.aiusage.rear.RearThemeLook.applyThemePreset(
                 this, loaded, PanelTheme.MATERIAL_YOU, MaterialYouPalette.DYNAMIC,

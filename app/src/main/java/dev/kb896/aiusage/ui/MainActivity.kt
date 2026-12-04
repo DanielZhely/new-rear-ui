@@ -185,7 +185,9 @@ class MainActivity : ComponentActivity() {
     // ── Config read/write ────────────────────────────────────────────────────
 
     private fun withResolvedTheme(config: PanelConfig): PanelConfig {
-        val resolved = dev.kb896.aiusage.rear.RearThemeLook.resolveMaterialYou(this, config.materialYouPreset)
+        val resolved = dev.kb896.aiusage.rear.RearThemeLook.resolveMaterialYou(
+            this, config.materialYouPreset, config.materialYouColors,
+        )
         if (config.theme.isMaterialYou &&
             config.materialYouPreset == MaterialYouPalette.DYNAMIC &&
             resolved != config.materialYouColors

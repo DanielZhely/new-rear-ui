@@ -239,9 +239,9 @@ class ControlCenterPainter(
             val shape = tileShape(i, rect, corner)
             val usable = usable(look, i)
             val on = if (usable) tileOn(look, i) else 0f
-            drawCcButton(canvas, rect, minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme), shape, on, lens, buttonGround) { c, color ->
+            drawCcButton(canvas, rect, minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme), shape, on, lens, buttonGround, tileIndex = i) { c, color ->
                 val ink = if (usable) color else (color and 0x00FFFFFF) or (0x40 shl 24)
-                val h = minOf(rect.width(), rect.height()) * 0.34f
+                val h = minOf(rect.width(), rect.height()) * 0.42f
                 // Always draw Control Center tile icons with crisp vector outlines instead of pixel-row bitmaps.
                 Glyphs.draw(c, QUICK_ICONS[i], PanelTheme.GLASS, rect.centerX() - h / 2f, rect.centerY() - h / 2f, h, ink, iconPaint, smooth = true)
             }
@@ -261,7 +261,7 @@ class ControlCenterPainter(
             look.pressed == ControlCenterLayout.AUTO -> PRESSED
             else -> look.auto
         }
-        drawCcButton(canvas, rect, r, shape, on, lens, buttonGround) { c, color ->
+        drawCcButton(canvas, rect, r, shape, on, lens, buttonGround, tileIndex = ControlCenterLayout.AUTO) { c, color ->
             drawAutoIcon(c, rect.centerX(), rect.centerY(), r, color)
         }
         if (look.autoStrobe > 0.01f) {
@@ -278,6 +278,7 @@ class ControlCenterPainter(
     private fun drawCcButton(
         canvas: Canvas, rect: RectF, radius: Float, shape: Path, on: Float,
         lens: LiquidCellPainter.Lens, buttonGround: () -> Int,
+        tileIndex: Int = -1,
         mark: (Canvas, Int) -> Unit,
     ) {
         if (theme.isModernFlat) {
@@ -289,7 +290,7 @@ class ControlCenterPainter(
                 onFill = RearThemeLook.tileOnFill(theme, palette),
                 border = RearThemeLook.cardBorder(theme, palette),
                 offInk = RearThemeLook.tileOffInk(theme, palette),
-                onInk = RearThemeLook.tileOnInk(theme, palette),
+                onInk = RearThemeLook.tileOnInk(theme, palette, tileIndex),
                 paint = sunPaint,
                 mark = mark,
             )

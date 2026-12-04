@@ -60,8 +60,7 @@ class SheetPager(stride: Float) {
         settling && gliding -> target + (from - target) * exp(-(nowMs - startMs).coerceAtLeast(0L) / GLIDE_MS)
         settling -> {
             val t = if (settleMs <= 0L) 1f else ((nowMs - startMs) / settleMs.toFloat()).coerceIn(0f, 1f)
-            val e = 1f - (1f - t) * (1f - t)
-            from + (target - from) * e
+            from + (target - from) * Spring.unit(t)
         }
         else -> target
     }
@@ -167,7 +166,7 @@ class SheetPager(stride: Float) {
 
     companion object {
         /** How long a glide's speed takes to die away (to 1/e), in ms: a flick at speed v carries v × this. */
-        const val GLIDE_MS = 325f
+        const val GLIDE_MS = 250f
         /** Within this of where it is going, in pixels, a glide has arrived. */
         const val REST_PX = 0.5f
     }

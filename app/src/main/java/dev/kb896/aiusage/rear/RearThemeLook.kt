@@ -21,18 +21,26 @@ import dev.kb896.aiusage.data.StockConfig
  */
 object RearThemeLook {
 
-    const val MIUIX_CARD_FILL = 0xFF1F2127.toInt()
-    const val MIUIX_SURFACE_ELEVATED = 0xFF2B2E37.toInt()
-    const val MIUIX_ACCENT = 0xFF3482FF.toInt()
+    const val MIUIX_CARD_FILL = 0xFF1C1E24.toInt()
+    const val MIUIX_SURFACE_ELEVATED = 0xCC2C2F38.toInt()
+    const val MIUIX_ACCENT = 0xFF0D84FF.toInt()
+    const val HYPEROS_YELLOW = 0xFFFF9F00.toInt()
+    const val HYPEROS_RED = 0xFFFF3B30.toInt()
+    const val HYPEROS_GREEN = 0xFF28CD41.toInt()
     const val MIUIX_ON_ACCENT = 0xFFFFFFFF.toInt()
     const val MIUIX_ON_SURFACE = 0xFFFFFFFF.toInt()
-    const val MIUIX_ON_SURFACE_VARIANT = 0xFFA2A7B2.toInt()
-    const val MIUIX_BORDER = 0x26FFFFFF
-    const val MIUIX_TRACK = 0xFF383C46.toInt()
-    const val MIUIX_BRIGHTNESS_FILL = 0xFFF5F7FA.toInt()
+    const val MIUIX_ON_SURFACE_VARIANT = 0xFFB0B6C2.toInt()
+    const val MIUIX_BORDER = 0x22FFFFFF
+    const val MIUIX_TRACK = 0xFF2C2F38.toInt()
+    const val MIUIX_BRIGHTNESS_FILL = 0xFFFFFFFF.toInt()
 
     /** Resolve Android 12+ system Monet colors when [preset] is [MaterialYouPalette.DYNAMIC]. */
-    fun resolveMaterialYou(context: Context, preset: String): MaterialYouPalette {
+    fun resolveMaterialYou(
+        context: Context,
+        preset: String,
+        customPalette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
+    ): MaterialYouPalette {
+        if (preset == MaterialYouPalette.CUSTOM) return customPalette
         if (preset != MaterialYouPalette.DYNAMIC) return MaterialYouPalette.presetFor(preset).palette
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return MaterialYouPalette.DEFAULT
         return runCatching {
@@ -73,8 +81,9 @@ object RearThemeLook {
         config: PanelConfig,
         theme: PanelTheme,
         materialYouPreset: String = config.materialYouPreset,
+        customPalette: MaterialYouPalette = config.materialYouColors,
     ): PanelConfig {
-        val palette = resolveMaterialYou(context, materialYouPreset)
+        val palette = resolveMaterialYou(context, materialYouPreset, customPalette)
         return when (theme) {
             PanelTheme.ORIGINAL -> config.copy(
                 theme = PanelTheme.ORIGINAL,
@@ -166,8 +175,8 @@ object RearThemeLook {
                     dateColor = palette.onPrimaryContainer,
                     infoDateColor = palette.onPrimaryContainer,
                     weatherColor = palette.secondary,
-                    batteryColor = palette.primary,
-                    infoBatteryColor = palette.primary,
+                    batteryColor = palette.onPrimaryContainer,
+                    infoBatteryColor = palette.onPrimaryContainer,
                     titleColor = palette.primary,
                     cameraColor = palette.onPrimaryContainer,
                     cameraInfoColor = palette.onPrimaryContainer,
@@ -190,9 +199,9 @@ object RearThemeLook {
                 theme = PanelTheme.MIUIX,
                 backdropKind = BackdropKind.SHADER,
                 shader = "silk",
-                background = 0xFF0A0D12.toInt(),
-                shaderColor = 0xFF1B4B9C.toInt(),
-                shaderColor2 = 0xFF06080D.toInt(),
+                background = 0xFF07090E.toInt(),
+                shaderColor = 0xFF0D6EFD.toInt(),
+                shaderColor2 = 0xFF05080F.toInt(),
                 bends = config.bends.copy(color = MIUIX_ACCENT),
                 stock = StockConfig(preset = "blue"),
                 metal = config.metal.copy(
@@ -202,25 +211,25 @@ object RearThemeLook {
                 extrasColor = MIUIX_ACCENT,
                 clockColor = 0xFFFFFFFF.toInt(),
                 infoClockColor = 0xFFFFFFFF.toInt(),
-                dateColor = 0xFFC8D3E6.toInt(),
-                infoDateColor = 0xFFC8D3E6.toInt(),
-                weatherColor = 0xFF9EC5FF.toInt(),
-                batteryColor = MIUIX_ACCENT,
-                infoBatteryColor = MIUIX_ACCENT,
+                dateColor = 0xFFD0D6E2.toInt(),
+                infoDateColor = 0xFFD0D6E2.toInt(),
+                weatherColor = 0xFF7BB8FF.toInt(),
+                batteryColor = 0xFFFFFFFF.toInt(),
+                infoBatteryColor = 0xFFFFFFFF.toInt(),
                 titleColor = MIUIX_ACCENT,
-                cameraColor = 0xFFE2E8F5.toInt(),
-                cameraInfoColor = 0xFFE2E8F5.toInt(),
+                cameraColor = 0xFFE8ECF4.toInt(),
+                cameraInfoColor = 0xFFE8ECF4.toInt(),
                 closeColor = MIUIX_ACCENT,
                 closeInfoColor = MIUIX_ACCENT,
                 notificationColor = MIUIX_ACCENT,
                 notificationBg = MIUIX_CARD_FILL,
                 mediaColor = MIUIX_ACCENT,
                 mediaPlaybackColor = MIUIX_ACCENT,
-                mediaVolumeColor = 0xFF70A8FF.toInt(),
+                mediaVolumeColor = 0xFF4CA3FF.toInt(),
                 mediaButtonsColor = 0xFFFFFFFF.toInt(),
                 mediaTitleColor = 0xFFFFFFFF.toInt(),
                 mediaArtistColor = MIUIX_ON_SURFACE_VARIANT,
-                mediaLyricsColor = 0xFFC8D3E6.toInt(),
+                mediaLyricsColor = 0xFFD0D6E2.toInt(),
                 tableColor = 0xFFFFFFFF.toInt(),
             )
         }
@@ -250,7 +259,7 @@ object RearThemeLook {
 
     fun noticeAppTint(theme: PanelTheme, palette: MaterialYouPalette, fallback: Int): Int = when (theme) {
         PanelTheme.MATERIAL_YOU -> palette.primary
-        PanelTheme.MIUIX -> 0xFF70A8FF.toInt()
+        PanelTheme.MIUIX -> 0xFF4CA3FF.toInt()
         else -> fallback
     }
 
@@ -281,13 +290,18 @@ object RearThemeLook {
 
     fun tileOnFill(theme: PanelTheme, palette: MaterialYouPalette): Int = when (theme) {
         PanelTheme.MATERIAL_YOU -> palette.primaryContainer
-        PanelTheme.MIUIX -> MIUIX_ACCENT
+        PanelTheme.MIUIX -> 0xFFFFFFFF.toInt()
         else -> 0xFFFFFFFF.toInt()
     }
 
-    fun tileOnInk(theme: PanelTheme, palette: MaterialYouPalette): Int = when (theme) {
+    fun tileOnInk(theme: PanelTheme, palette: MaterialYouPalette, tileIndex: Int = -1): Int = when (theme) {
         PanelTheme.MATERIAL_YOU -> palette.onPrimaryContainer
-        PanelTheme.MIUIX -> MIUIX_ON_ACCENT
+        PanelTheme.MIUIX -> when (tileIndex) {
+            0, ControlCenterLayout.RECORD -> HYPEROS_RED
+            2 -> HYPEROS_GREEN
+            ControlCenterLayout.AUTO -> HYPEROS_YELLOW
+            else -> MIUIX_ACCENT
+        }
         else -> Panel.Palette.BG
     }
 
@@ -330,13 +344,13 @@ object RearThemeLook {
 
     fun brightnessSunInside(theme: PanelTheme, palette: MaterialYouPalette): Int = when (theme) {
         PanelTheme.MATERIAL_YOU -> palette.onPrimary
-        PanelTheme.MIUIX -> MIUIX_CARD_FILL
+        PanelTheme.MIUIX -> HYPEROS_YELLOW
         else -> 0xCC000000.toInt()
     }
 
     fun brightnessSunOutside(theme: PanelTheme, palette: MaterialYouPalette): Int = when (theme) {
         PanelTheme.MATERIAL_YOU -> palette.onSurface
-        PanelTheme.MIUIX -> MIUIX_ON_SURFACE
+        PanelTheme.MIUIX -> HYPEROS_YELLOW
         else -> 0xE6FFFFFF.toInt()
     }
 
@@ -355,7 +369,7 @@ object RearThemeLook {
 
     fun tileCorner(theme: PanelTheme): Float = when (theme) {
         PanelTheme.MATERIAL_YOU -> 0.34f
-        PanelTheme.MIUIX -> 0.25f
+        PanelTheme.MIUIX -> 0.50f
         else -> CcButton.CORNER
     }
 

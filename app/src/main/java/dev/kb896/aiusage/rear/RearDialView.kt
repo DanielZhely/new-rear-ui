@@ -11961,11 +11961,9 @@ class RearDialView(context: Context) : View(context) {
             return ControlCenter.progress(ccOpen, shown)
         }
         if (ccAt == 0L) return ccTo
-        val t = ((frameNowMs - ccAt) / ccSettleMs.toFloat()).coerceIn(0f, 1f)
-        if (t < 1f) animating = true
-        // EASED OUT: it leaves at the finger's speed and slows into place — see settleMs.
-        val e = 1f - (1f - t) * (1f - t)
-        return ccFrom + (ccTo - ccFrom) * e
+        val elapsed = frameNowMs - ccAt
+        if (elapsed < ccSettleMs) animating = true
+        return Spring.at(ccFrom, ccTo, ccSettleVelocity, elapsed, ccSettleMs)
     }
 
     /** The finger's speed down the panel, in panel units a millisecond, while it drags. */
@@ -11973,6 +11971,7 @@ class RearDialView(context: Context) : View(context) {
     private var ccLastY = 0f
     private var ccLastAt = 0L
     private var ccSettleMs = ControlCenter.SETTLE_MAX_MS
+    private var ccSettleVelocity = 0f
 
     /** Go [open] from [from], carrying on at [velocity] (down positive) if it was moving that way. */
     private fun settleControlCenter(open: Boolean, from: Float, velocity: Float = 0f) {
@@ -11980,6 +11979,8 @@ class RearDialView(context: Context) : View(context) {
         ccFrom = from
         ccTo = if (open) 1f else 0f
         val toward = if (open) velocity else -velocity
+        val maxP = ControlCenter.SPEED_MAX / ControlCenter.TRAVEL
+        ccSettleVelocity = (velocity / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
         ccSettleMs = ControlCenter.settleMs(Math.abs(ccTo - from) * ControlCenter.TRAVEL, toward)
         ccAt = SystemClock.uptimeMillis()
         invalidate()
@@ -16087,7 +16088,7 @@ class RearDialView(context: Context) : View(context) {
         private const val FIELD_SEP = "\u0001"
         private const val RECORD_SEP = "\u0002"
 
-        private const val PAGE_SETTLE_MS = 340f
+        private const val PAGE_SETTLE_MS = 280f
 
         /** How long the volume ring takes to catch up with a step. Short: it is
          *  following a finger, not settling to a poll. */

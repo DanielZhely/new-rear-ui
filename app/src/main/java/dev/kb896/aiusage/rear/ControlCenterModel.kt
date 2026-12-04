@@ -118,11 +118,10 @@ class ControlCenterModel {
             return if (sideIn || elapsed < SIDE_HANDOFF_MS) 1f else 0f
         }
         if (settleAt == 0L) return to
-        val t = ((nowMs - settleAt) / settleMs.toFloat()).coerceIn(0f, 1f)
-        // EASED OUT: it leaves at the finger's speed and slows into place — see settleMs.
-        val e = 1f - (1f - t) * (1f - t)
-        return from + (to - from) * e
+        return Spring.at(from, to, settleVelocity, nowMs - settleAt, settleMs)
     }
+
+    private var settleVelocity = 0f
 
     /** Horizontal slide offset in panel units while switching shades. */
     fun sideOffsetX(nowMs: Long): Float {
@@ -215,6 +214,8 @@ class ControlCenterModel {
         from = at
         to = if (toOpen) 1f else 0f
         val toward = if (toOpen) v else -v
+        val maxP = ControlCenter.SPEED_MAX / ControlCenter.TRAVEL
+        settleVelocity = (v / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
         settleMs = ControlCenter.settleMs(Math.abs(to - at) * ControlCenter.TRAVEL, toward)
         settleAt = atMs
         return if (toOpen) emptyList() else listOf(Effect.ShutAt(atMs + settleMs))

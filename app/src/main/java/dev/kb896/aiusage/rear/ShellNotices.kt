@@ -344,8 +344,8 @@ class ShellNotices(
             val rect = RectF()
             return ShellOverlay.Painter { canvas, progress ->
                 val f = face ?: return@Painter false
-                // As the control centre's contents: nothing for the first of the pull, then arriving.
-                val arrive = if (sideSliding) 1f else ((progress - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                // Interactive from the start of the pull, with smoothstep arrival.
+                val arrive = if (sideSliding) 1f else Arrival.of(progress)
                 val left = geometry().cutoutUnits + 10f
                 val right = NoticeShade.RIGHT
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
@@ -353,7 +353,7 @@ class ShellNotices(
                 } else {
                     canvas.save()
                 }
-                canvas.translate(if (sideSliding) sideOffsetX else 0f, -(1f - arrive) * 48f)
+                if (sideSliding && sideOffsetX != 0f) canvas.translate(sideOffsetX, 0f)
                 if (empty) {
                     if (f !== emptyFace) { f.set(emptyPaint, PanelType.BODY); emptyFace = f }
                     emptyPaint.textSize = 30f * f.scale
@@ -362,17 +362,31 @@ class ShellNotices(
                     val cx = (geometry().cutoutUnits + dev.kb896.aiusage.Panel.WIDTH) / 2f
                     val fm = emptyPaint.fontMetrics
                     val cy = dev.kb896.aiusage.Panel.HEIGHT / 2f - (fm.ascent + fm.descent) / 2f
+                    canvas.save()
+                    val emptyScale = 0.86f + 0.14f * arrive
+                    canvas.translate(0f, -(1f - arrive) * 120f)
+                    canvas.scale(emptyScale, emptyScale, cx, cy)
                     canvas.drawText("No notifications", cx, cy, emptyPaint)
+                    canvas.restore()
                 }
-                for (r in rows) {
-                    val alpha = arrive * r.alpha
+                for ((idx, r) in rows.withIndex()) {
+                    val cardArrive = if (sideSliding) 1f else {
+                        val delay = (idx.coerceAtMost(4)) * 0.06f
+                        val c = ((progress - Arrival.FADE_FROM - delay) / (1f - Arrival.FADE_FROM - delay)).coerceIn(0f, 1f)
+                        c * c * (3f - 2f * c)
+                    }
+                    val alpha = cardArrive * r.alpha
                     if (alpha <= 0.004f || r.height < 1f) continue
-                    if (r.top > dev.kb896.aiusage.Panel.HEIGHT || r.top + r.height < 0f) continue
+                    val cardYOffset = -(1f - cardArrive) * 180f
+                    val drawTop = r.top + cardYOffset
+                    if (drawTop > dev.kb896.aiusage.Panel.HEIGHT || drawTop + r.height < 0f) continue
                     canvas.save()
                     // Whole as it goes, not squashed: its place closes under it while it fades.
-                    canvas.translate(r.dx, r.top)
+                    canvas.translate(r.dx, drawTop)
+                    val s = 0.84f + 0.16f * cardArrive
+                    canvas.scale(s, s, (left + right) / 2f, NoticeShade.ROW_H / 2f)
                     rect.set(left, 0f, right, NoticeShade.ROW_H)
-                    card.draw(canvas, rect, shown(r.item), alpha, square = false, screenTop = r.top - (1f - arrive) * 48f, look = look)
+                    card.draw(canvas, rect, shown(r.item), alpha, square = false, screenTop = drawTop, look = look)
                     canvas.restore()
                 }
                 clear?.let { c ->

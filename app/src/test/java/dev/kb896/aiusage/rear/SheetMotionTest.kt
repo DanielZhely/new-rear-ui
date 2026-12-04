@@ -136,8 +136,8 @@ class SheetMotionTest {
         val m = pulled(560f - OPEN * 0.6f)
         val ms = m.settleMs
         assertTrue(ms in ControlCenter.SETTLE_MIN_MS..ControlCenter.SETTLE_MAX_MS)
-        // Eased out: three quarters of the way at half time.
-        assertEquals(OPEN * 0.6f + OPEN * 0.4f * 0.75f, m.at(1_000 + ms / 2), 0.5f)
+        // Critically-damped spring: smooth mid-flight curve without a frame-1 jump.
+        assertEquals(Spring.at(OPEN * 0.6f, OPEN, 0f, ms / 2, ms), m.at(1_000 + ms / 2), 0.5f)
         assertEquals(Phase.SETTLING, m.phase)
         assertEquals(OPEN, m.at(1_000 + ms), 1e-3f)
         assertEquals(Phase.OPEN, m.phase)

@@ -210,8 +210,8 @@ internal class PanelPager(
             settling = false
             return offset
         }
-        val u = t.coerceIn(0f, 1f)
-        offset = from + (to - from) * (if (carried) 1f - (1f - u) * (1f - u) else Tween.easeInOut(u))
+        val v = if (!carried) 0f else if (to > from) carry else -carry
+        offset = Spring.at(from, to, v, (nowMs - startMs).coerceAtLeast(0L), duration.toLong().coerceAtLeast(1L))
         return offset
     }
 
@@ -224,7 +224,7 @@ internal class PanelPager(
         const val TOUCH_SLOP = 18f
 
         /** Units per millisecond that counts as a flick. */
-        const val FLING_SPEED = 0.35f
+        const val FLING_SPEED = 0.25f
 
         /** How far through a page a drag must get to commit, as a fraction. */
         const val COMMIT = 0.33f
@@ -232,7 +232,7 @@ internal class PanelPager(
         const val VELOCITY_BLEND = 0.4f
         /** A finger still this long before lifting has stopped. */
         const val STALE_MS = 80L
-        const val MIN_SETTLE_MS = 90f
+        const val MIN_SETTLE_MS = 60f
         /**
          * A flick's settle is this many times the way left over the finger's speed: a harder
          * flick lands sooner. At 2 the settle only matched the finger and then slowed, and a
@@ -240,7 +240,7 @@ internal class PanelPager(
          * owner, 2026-11-15). Never under [FLUNG_MIN_MS] for a whole page: quicker than that a
          * page appears rather than comes.
          */
-        const val FLUNG = 1.2f
-        const val FLUNG_MIN_MS = 150f
+        const val FLUNG = 1.1f
+        const val FLUNG_MIN_MS = 100f
     }
 }

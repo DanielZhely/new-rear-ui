@@ -251,8 +251,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             // sides always fade, so a column part-way in is not cut off hard.
             // The dome fades its own edges, all four (drawDome): not the grid's sides over them.
             val paging = layout.pages > 1 && dome == null
-            faded(canvas, layout.pagesLeft, sides = paging, top = PortalSheet.topFade(scroll)) { c ->
-                drawUpper(c, dy, g, layout, page, icons, labels, guestOnTop, pressed, guestIcon, names)
+            val drawLeft = if (paging) 0f else layout.pagesLeft
+            faded(canvas, drawLeft, layout.left, sides = paging, top = PortalSheet.topFade(scroll)) { c ->
+                drawUpper(c, dy, g, layout, page, icons, labels, guestOnTop, pressed, guestIcon, names, drawLeft)
             }
             if (guestOnTop && layout.slider != null && scroll < HINT_FADE_DISTANCE) {
                 drawSliderHint(canvas, layout.emptyX, dy, scroll)
@@ -320,7 +321,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
      * copy over it on the way, then nothing. With neither, drawn as it is. The blur needs a
      * hardware canvas (a RenderNode with a RenderEffect); on a software one the fade alone.
      */
-    private fun faded(canvas: Canvas, l: Float, sides: Boolean, top: Float, block: (Canvas) -> Unit) {
+    private fun faded(canvas: Canvas, l: Float, contentLeft: Float, sides: Boolean, top: Float, block: (Canvas) -> Unit) {
         val r = PortalSheet.PAGES_RIGHT
         val h = Panel.HEIGHT.toFloat()
         val clip = canvas.save()
@@ -329,7 +330,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             if (!sides && top <= 0.001f) { block(canvas); return }
             val layer = canvas.saveLayer(l, 0f, r, h, null)
             block(canvas)
-            mask(canvas, l, sides, top, blurred = false)
+            mask(canvas, l, contentLeft, sides, top, blurred = false)
             canvas.restoreToCount(layer)
         } finally {
             canvas.restoreToCount(clip)
@@ -342,11 +343,11 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
      * is blurred at one edge only (the sides' while pages move) and fades as the sharp does
      * at the other.
      */
-    private fun mask(canvas: Canvas, l: Float, sides: Boolean, top: Float, blurred: Boolean) {
+    private fun mask(canvas: Canvas, l: Float, contentLeft: Float, sides: Boolean, top: Float, blurred: Boolean) {
         val r = PortalSheet.PAGES_RIGHT
         val h = Panel.HEIGHT.toFloat()
         if (sides) {
-            maskPaint.shader = sideShader(l, blurred)
+            maskPaint.shader = sideShader(l, contentLeft, blurred)
             canvas.drawRect(l, 0f, r, h, maskPaint)
         }
         if (top > 0.001f) {
@@ -357,16 +358,27 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         }
     }
 
-    /** The sides' mask across the pages' width from [l]: the band's stops at the left, mirrored at the right. */
-    private fun sideShader(l: Float, blurred: Boolean): Shader {
-        if (cachedSidesLeft != l) { cachedSides.fill(null); cachedSidesLeft = l }
+    /** The sides' mask across [l]..[PortalSheet.PAGES_RIGHT]: fades only behind the cameras (left of [lensRight]), opaque in usable space. */
+    private fun sideShader(l: Float, contentLeft: Float, blurred: Boolean): Shader {
+        if (cachedSidesLeft != l || cachedSidesContentLeft != contentLeft) {
+            cachedSides.fill(null)
+            cachedSidesLeft = l
+            cachedSidesContentLeft = contentLeft
+        }
         cachedSides[if (blurred) 1 else 0]?.let { return it }
         val r = PortalSheet.PAGES_RIGHT
-        val band = EdgeFade.BAND / (r - l)
+        val span = (r - l).coerceAtLeast(1f)
+        val lensRight = (contentLeft - PortalSheet.LENS_GAP).coerceAtLeast(l)
+        val leftStart = 0f
+        val leftEnd = (lensRight - l) / span
+        val rightBand = EdgeFade.BAND / span
         val stops = EdgeFade.positions()
         val colours = if (blurred) EdgeFade.blurMask() else EdgeFade.sharpMask()
         val n = stops.size
-        val pos = FloatArray(2 * n) { i -> if (i < n) stops[i] * band else 1f - stops[2 * n - 1 - i] * band }
+        val pos = FloatArray(2 * n) { i ->
+            if (i < n) leftStart + stops[i] * (leftEnd - leftStart)
+            else 1f - stops[2 * n - 1 - i] * rightBand
+        }
         val col = IntArray(2 * n) { i -> if (i < n) colours[i] else colours[2 * n - 1 - i] }
         return LinearGradient(l, 0f, r, 0f, col, pos, Shader.TileMode.CLAMP).also { cachedSides[if (blurred) 1 else 0] = it }
     }
@@ -376,14 +388,15 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private val blurEffect = RenderEffect.createBlurEffect(EdgeFade.BLUR, EdgeFade.BLUR, Shader.TileMode.DECAL)
     private val maskPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val cachedSides = arrayOfNulls<Shader>(2)
-    /** The pages' left edge [cachedSides] were made for. */
+    /** The draw left and content left [cachedSides] were made for. */
     private var cachedSidesLeft = Float.NaN
+    private var cachedSidesContentLeft = Float.NaN
 
     /** The buttons, the pages of apps and their dots, [dy] down, each piece grown to [g]. */
     private fun drawUpper(
         canvas: Canvas, dy: Float, g: Float, layout: PortalSheet.Layout, page: Float,
         icons: List<Bitmap?>, labels: List<String>, guestOnTop: Boolean, pressed: Int, guestIcon: Bitmap?,
-        names: Boolean,
+        names: Boolean, drawLeft: Float = layout.pagesLeft,
     ) {
         // The dome is the whole of the sheet's upper part: under the buttons, which stand over it.
         dome?.let { pose -> drawDome(canvas, dy, g, layout, pose, icons) }
@@ -423,7 +436,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                 val i = layout.appAt(p, slot)
                 if (i < 0) return@forEachIndexed
                 // Wholly past the sides' fades: not drawn.
-                if (c.right + dx < layout.pagesLeft || c.left + dx > PortalSheet.PAGES_RIGHT) return@forEachIndexed
+                if (c.right + dx < drawLeft || c.left + dx > PortalSheet.PAGES_RIGHT) return@forEachIndexed
                 // The icon and its name, one piece.
                 grown(canvas, c.centerX + dx, c.centerY + dy, g) {
                     icons.getOrNull(i)?.let { bmp ->

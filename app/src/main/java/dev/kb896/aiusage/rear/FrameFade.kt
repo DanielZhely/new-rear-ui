@@ -53,7 +53,7 @@ class FrameFade {
     }
 
     companion object {
-        const val IN_MS = 300L
-        const val OUT_MS = 250L
+        const val IN_MS = 180L
+        const val OUT_MS = 140L
     }
 }

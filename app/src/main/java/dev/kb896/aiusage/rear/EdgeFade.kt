@@ -30,6 +30,12 @@ object EdgeFade {
     /** How much of the sharp content shows at [t] across the band. */
     fun sharp(t: Float): Float = t.coerceIn(0f, 1f)
 
+    /** Progressive fade-out behind the cameras: starts smoothly at 1 and disappears aggressively toward 0. */
+    fun cameraSharp(t: Float): Float {
+        val c = t.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
     /** How much of the blurred copy shows over it at [t]. */
     fun blurred(t: Float): Float {
         val c = t.coerceIn(0f, 1f)
@@ -48,6 +54,9 @@ object EdgeFade {
         val s = strength.coerceIn(0f, 1f)
         return colours { t -> 1f - s + s * sharp(t) }
     }
+
+    /** Camera-side sharp mask using [cameraSharp] for a stronger fade behind the lenses. */
+    fun cameraSharpMask(): IntArray = colours(::cameraSharp)
 
     /** The blurred copy's mask likewise: at [strength] 0 none of it, at 1 [blurred]. */
     fun blurMask(strength: Float = 1f): IntArray {

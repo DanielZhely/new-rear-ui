@@ -15,16 +15,16 @@ package dev.kb896.aiusage.rear
 object Arrival {
 
     /** The contents fade in from this far into the pull. */
-    const val FADE_FROM = 0.5f
+    const val FADE_FROM = 0.05f
     /** They slide this share of the pull's travel, over the part they are shown for. */
-    const val SLIDE = 0.5f
+    const val SLIDE = 0.55f
     /** The size they grow from into their place. */
-    const val GROW_FROM = 0.85f
+    const val GROW_FROM = 0.76f
 
     /** How far the contents have arrived, 0 to 1, at [progress]. */
     fun of(progress: Float): Float {
         val c = ((progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
-        return 1f - (1f - c) * (1f - c) * (1f - c)
+        return c * c * (3f - 2f * c)
     }
 
     /**

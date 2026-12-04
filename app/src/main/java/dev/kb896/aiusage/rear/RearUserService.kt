@@ -1908,13 +1908,14 @@ class RearUserService : IRearService.Stub {
      * [pkg], just closed, ended (`am stop-app`) on the worker, not waited for: unless it has been
      * opened again since, on the back, by then — that one is not ended. Any thread.
      */
-    private fun stopAfterClose(pkg: String) {
+    private fun stopAfterClose(pkg: String, removeTask: Int = -1) {
         runCatching {
             modeWorker.execute {
                 synchronized(placing) {
                     if (guest?.pkg == pkg) { Log.i(TAG, "portal: $pkg opened again before its stop — left running"); return@synchronized }
                     startedPids.remove(pkg)
-                    exec("am stop-app $pkg")
+                    if (removeTask >= 0) exec("am stack remove $removeTask; am stop-app $pkg")
+                    else exec("am stop-app $pkg")
                 }
             }
         }.onFailure { Log.w(TAG, "portal: stop after close not queued: ${it.message}") }
@@ -2514,13 +2515,16 @@ class RearUserService : IRearService.Stub {
             // opened again.
             "close" -> synchronized(placing) {
                 val g = guest ?: return
-                exec("am stack remove ${g.task}")
-                // The panel back first, the app ended after it, off this thread: ended first, the
-                // panel waited for a big app's process to die (TikTok's, with its services), and
-                // the Close read as slow (2026-11-09). Its task is already gone, so nothing shows.
                 startedPids.remove(g.pkg)
-                endGuest("closed")
-                stopAfterClose(g.pkg)
+                if (g.onPrivate) {
+                    // Private display tears down immediately; remove task + stop process off-path on modeWorker.
+                    endGuest("closed")
+                    stopAfterClose(g.pkg, removeTask = g.task)
+                } else {
+                    exec("am stack remove ${g.task}")
+                    endGuest("closed")
+                    stopAfterClose(g.pkg)
+                }
             }
             else -> Log.w(TAG, "portal: unknown guest action '$which'")
         }
@@ -3921,7 +3925,12 @@ class RearUserService : IRearService.Stub {
                 // stays blurred from the sheet into Panel, Front, Close or Resume, not cleared
                 // and blurred again (the owner, 2026-11-10).
                 runCatching { curtain.rise() }; curtainHeld = true
-                shutSheet(atMs) { try { onSheetButton(hit.index, onTop ?: false) } finally { releaseCurtain() } }
+                if (hit.index == 2) {
+                    afterShut = { try { onSheetButton(hit.index, onTop ?: false) } finally { releaseCurtain() } }
+                    sheetDown()
+                } else {
+                    shutSheet(atMs) { try { onSheetButton(hit.index, onTop ?: false) } finally { releaseCurtain() } }
+                }
             }
             is PortalSheet.Hit.Page -> {
                 steady(atMs)
@@ -4289,14 +4298,7 @@ class RearUserService : IRearService.Stub {
                     guest == null
                 }
             }
-            // On a private display there is no close to see, only a layer gone: covered too.
-            PortalAction.Step.CLOSE -> if (guest?.onPrivate != true) guestAction("close") else synchronized(placing) {
-                val g = guest ?: return
-                covered("the panel", { panelShown(g) }, { awaitPanelLive(g) }) {
-                    guestAction("close")
-                    guest == null
-                }
-            }
+            PortalAction.Step.CLOSE -> guestAction("close")
         }
     }
 
@@ -5904,7 +5906,7 @@ dumpsys power 2>/dev/null | sed -n '/^Wake Locks:/,/^${'$'}/p' | head -12
         private const val STRIP_SAMPLE_SCALE = 0.25f
         private const val BLACK = 0xFF000000.toInt()
         /** The sheet's settle, a frame at a time. */
-        private const val SHEET_FRAME_MS = 16L
+        private const val SHEET_FRAME_MS = 8L
         private val DEFAULT_WHOLE_REAR = setOf("org.nixgame.ruler")
         /** No rear touchscreen found: how long before getevent is asked again. */
         private const val TOUCH_RETRY_MS = 60_000L

@@ -29,8 +29,8 @@ android {
         // versionCode must increase for every update Android will accept, and a tag name
         // does not give a number to derive one from. CI_PIPELINE_IID is monotonic per
         // project, which is exactly the guarantee needed and nothing more.
-        versionCode = (System.getenv("VERSION_CODE") ?: "9").toInt()
-        versionName = System.getenv("CI_COMMIT_TAG")?.removePrefix("v") ?: "beta9"
+        versionCode = (System.getenv("VERSION_CODE") ?: "10").toInt()
+        versionName = System.getenv("CI_COMMIT_TAG")?.removePrefix("v") ?: "beta10"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "New Rear UI"

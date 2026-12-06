@@ -84,7 +84,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** Where the rear's lenses end, in panel units, as this sheet lays itself out (PortalSheet.layout). */
     val lensRight: Float get() = rear.cutoutUnits
 
-    private val overlay = ShellOverlay(layerStack, rear, "portal-sheet", "portal sheet", Drawing())
+    private val overlay = ShellOverlay(layerStack, rear, "portal-sheet", "portal sheet", Drawing(), captureBackdrop = true)
 
     /**
      * Told how far open the sheet is drawn, 0 to 1 (PortalSheet.progress: scrolled to the
@@ -396,6 +396,8 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             } else null
             sheetPainter.theme = frameLook.theme
             sheetPainter.palette = frameLook.palette
+            sheetPainter.glassStyle = frameLook.style
+            sheetPainter.backdrop = overlay.backdropNode
             sheetPainter.face = face
             sheetPainter.dome = domePose.takeIf { domeOn }
             // The lock fading out over what it gated, fading in (unlockFade).

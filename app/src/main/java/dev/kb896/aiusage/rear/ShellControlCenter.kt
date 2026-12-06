@@ -250,7 +250,7 @@ class ShellControlCenter(
         overlay?.let { return it }
         synchronized(making) {
             overlay?.let { return it }
-            val made = runCatching { ShellOverlay(layerStack(), geometry(), "control-centre", "control centre", Drawing(), z = ShellLayer.Z_PANES) }
+            val made = runCatching { ShellOverlay(layerStack(), geometry(), "control-centre", "control centre", Drawing(), z = ShellLayer.Z_PANES, captureBackdrop = true) }
                 .onFailure { Log.w(TAG, "control centre: no sheet: ${it.message}") }.getOrNull() ?: return null
             made.onProgress = onProgress
             overlay = made
@@ -360,7 +360,7 @@ class ShellControlCenter(
             // middling ground or the chosen style, as the portal sheet's (SheetTint).
             val lens = object : LiquidCellPainter.Lens {
                 override fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean) =
-                    glass.drawPane(canvas, rect, radius, SheetTint.of(style.theme.isGlass, style.style), shape = shape, rim = rim, source = null, local = true)
+                    glass.drawPane(canvas, rect, radius, SheetTint.of(style.theme.isGlass, style.style), shape = shape, rim = rim, source = overlay?.backdropNode, local = true)
             }
             return ShellOverlay.Painter { canvas, progress ->
                 val l = frameLook ?: return@Painter false
@@ -369,6 +369,7 @@ class ShellControlCenter(
                 painter.theme = style.theme
                 painter.palette = style.palette
                 glass.beginFrame(canvas.width, canvas.height)
+                glass.configure(style.style)
                 val drawProgress = if (sideSliding) 1f else progress
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
                     canvas.saveLayerAlpha(null, (sideAlpha.coerceIn(0f, 1f) * 255).toInt())

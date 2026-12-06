@@ -392,8 +392,22 @@ class RearDialView(context: Context) : View(context) {
         // refracted colour toward the hue and it stopped looking like glass — see the
         // shader, which multiplies instead, the way a coloured pane actually treats the
         // light going through it.
-        val tint = (paint.color and 0x00FFFFFF) or
-            ((sdfTintAmount * 255f).toInt().coerceIn(0, 255) shl 24)
+        val gs = config.glassStyle
+        val opq = gs?.opaqueness?.coerceIn(0f, 1f) ?: 0f
+        val styleTint = gs?.color ?: paint.color
+        val customTint = gs != null && (styleTint and 0x00FFFFFF) != 0x00FFFFFF
+        val baseRgb = (if (customTint) colorFor("glass:tint", styleTint) else paint.color) and 0x00FFFFFF
+        val tintRgb = if (opq > 0.004f && gs != null) {
+            val oc = colorFor("glass:opaque", gs.opaqueColor)
+            val r = Math.round(android.graphics.Color.red(baseRgb) * (1f - opq) + android.graphics.Color.red(oc) * opq).coerceIn(0, 255)
+            val g = Math.round(android.graphics.Color.green(baseRgb) * (1f - opq) + android.graphics.Color.green(oc) * opq).coerceIn(0, 255)
+            val b = Math.round(android.graphics.Color.blue(baseRgb) * (1f - opq) + android.graphics.Color.blue(oc) * opq).coerceIn(0, 255)
+            (r shl 16) or (g shl 8) or b
+        } else {
+            baseRgb
+        }
+        val effectiveAlpha = (sdfTintAmount + (1f - sdfTintAmount) * opq).coerceIn(0f, 1f)
+        val tint = tintRgb or ((effectiveAlpha * 255f).toInt().coerceIn(0, 255) shl 24)
 
         val node = sdfGlass(canvas, source, field, sdfKey + "|" + tint, tint)
         if (sdfLamp) sdfHalo(canvas, text, paint, left + pad, top + pad - paint.fontMetrics.ascent)
@@ -459,7 +473,11 @@ class RearDialView(context: Context) : View(context) {
         // the churn that filled the native heap the last time: a small Java object in
         // front of a large native allocation is the one shape the collector will not
         // hurry over.
-        var effect = sdfEffects[effectKey]
+        val gs = config.glassStyle
+        val curveScale = gs?.refraction?.coerceIn(0f, 2f) ?: 1f
+        val blurPx = gs?.blur?.coerceIn(0f, 64f) ?: 0f
+        val key = "$effectKey|$curveScale|${Math.round(blurPx)}"
+        var effect = sdfEffects[key]
         if (effect == null) {
             val shader = Glass.sdf
             shader.setInputBuffer(
@@ -472,17 +490,24 @@ class RearDialView(context: Context) : View(context) {
             )
             shader.setFloatUniform("size", w, h)
             shader.setFloatUniform("sdfTexSize", w, h)
-            shader.setFloatUniform("refractionHeight", Glass.SDF_REFRACTION)
+            shader.setFloatUniform("refractionHeight", Glass.SDF_REFRACTION * curveScale)
             shader.setFloatUniform("lightAngle", Glass.SDF_LIGHT_ANGLE)
             shader.setColorUniform("tint", tint)
-            effect =
-                android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+            val runtime = android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+            effect = if (blurPx > 0.5f) {
+                android.graphics.RenderEffect.createChainEffect(
+                    runtime,
+                    android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP),
+                )
+            } else {
+                runtime
+            }
             // BOUNDED, or this is the native-heap churn again by another route. A clock
             // needs eleven of these and a charge figure a hundred, and both are small,
             // fixed sets — but a cache with no ceiling is one bad key away from being a
             // leak, and the last one cost 158MB a minute before it was found.
             if (sdfEffects.size >= SDF_CACHE_MAX) sdfEffects.clear()
-            sdfEffects[effectKey] = effect
+            sdfEffects[key] = effect
         }
         node.setRenderEffect(effect)
         return node
@@ -1516,10 +1541,6 @@ class RearDialView(context: Context) : View(context) {
         paint.style = Paint.Style.FILL
         paint.textSize = typed(CLOCK_SIZE)
         paint.textAlign = Paint.Align.LEFT
-        val glass = config.theme.isGlass
-        val fm = paint.fontMetrics
-        val pad = SdfText.SPREAD
-        val fieldH = (fm.descent - fm.ascent + pad * 2f).toInt()
         var x = cx - span / 2f
         for ((i, ch) in figures.withIndex()) {
             val full = when (ch) { ':' -> colon; ClockFigures.BLANK -> 0f; else -> slot }
@@ -1536,15 +1557,7 @@ class RearDialView(context: Context) : View(context) {
             }
             val glyph = ch.toString()
             val adv = paint.measureText(glyph)
-            if (glass) {
-                val fieldW = (adv + pad * 2f).toInt()
-                val rightAt = x + (full + adv) / 2f + pad // slotRight, with this paint
-                val left = Math.round(rightAt - fieldW + pad).toFloat()
-                val top = Math.round(CLOCK_BASELINE - CLOCK_SIZE / 2f - fieldH / 2f).toFloat()
-                canvas.drawText(glyph, left + pad, top + pad - fm.ascent, paint)
-            } else {
-                canvas.drawText(glyph, x + (full - adv) / 2f, CLOCK_BASELINE, paint)
-            }
+            canvas.drawText(glyph, x + (full - adv) / 2f, CLOCK_BASELINE, paint)
             canvas.restore()
             canvas.restoreToCount(placed)
             x += w
@@ -3289,6 +3302,10 @@ class RearDialView(context: Context) : View(context) {
                 panePaint.style = Paint.Style.FILL
                 panePaint.color = config.glassStyle?.let { styledTint(it, liveTrackBox) } ?: Glass.TINT
                 into.drawRoundRect(liveTrackBox, LIVE_SLIDE_H / 2f, LIVE_SLIDE_H / 2f, panePaint)
+                config.glassStyle?.takeIf { it.opaqueness > 0.004f }?.let { gs ->
+                    panePaint.color = (gs.opaqueColor and 0x00FFFFFF) or (Math.round(gs.opaqueness.coerceIn(0f, 1f) * 255f).coerceIn(0, 255) shl 24)
+                    into.drawRoundRect(liveTrackBox, LIVE_SLIDE_H / 2f, LIVE_SLIDE_H / 2f, panePaint)
+                }
                 names(into, reveal = true)
             } else null
             // Swelling while it is held, as the lock's knob does.
@@ -3970,7 +3987,7 @@ class RearDialView(context: Context) : View(context) {
             canvas.translate(right - markerW + 10f + if (carry) (carryCx - (right - width / 2f)) * (1f - e2) else (1f - p) * w,
                 restY + CLOCK_SIZE * scale * 0.18f + if (carry) (carryCy - restY) * (1f - e2) else 0f)
             canvas.scale(markerScale, markerScale)
-            if (!drawSdfText(canvas, marker, extras, extras.measureText(marker) + SdfText.SPREAD, 0f)) {
+            if (!drawSdfText(canvas, marker, extras, extras.measureText(marker), 0f)) {
                 canvas.drawText(marker, 0f, CLOCK_SIZE * 0.35f, extras)
             }
             canvas.restore()
@@ -4314,6 +4331,7 @@ class RearDialView(context: Context) : View(context) {
     private fun drawPictureInPanelUnits(canvas: Canvas) {
         // Every pane this frame gets its own node — see GlassPainter.
         glassPainter.beginFrame(width, height)
+        glassPainter.configure(config.glassStyle)
         lab?.let { drawLab(canvas, it); return }
         // THE CONTROL CENTRE, over the panel blurred behind it. The panel is recorded into
         // a node of its own and drawn through a blur that deepens as the centre comes down;
@@ -4329,13 +4347,21 @@ class RearDialView(context: Context) : View(context) {
                 } finally {
                     ccNode.endRecording()
                 }
+                ccNode.setRenderEffect(null)
                 val blur = CC_BLUR * cc
-                ccNode.setRenderEffect(
+                ccBlurNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                val blurInto = ccBlurNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try {
+                    blurInto.drawRenderNode(ccNode)
+                } finally {
+                    ccBlurNode.endRecording()
+                }
+                ccBlurNode.setRenderEffect(
                     if (blur > 0.5f) android.graphics.RenderEffect.createBlurEffect(
                         blur, blur, android.graphics.Shader.TileMode.CLAMP,
                     ) else null,
                 )
-                recorder.drawRenderNode(ccNode)
+                recorder.drawRenderNode(ccBlurNode)
             } else {
                 drawPageAndSnap(canvas)
             }
@@ -5479,14 +5505,6 @@ class RearDialView(context: Context) : View(context) {
             canvas.clipRect(r.clip)
             if (glass < 0.996f) canvas.saveLayerAlpha(ringRect, (255 * glass).toInt())
             recorder.drawRenderNode(node)
-            // The two edges, lit. A lens with no edge has nowhere to start and reads as a
-            // smear in the panel rather than a thing lying on it.
-            vinylPaint.style = Paint.Style.STROKE
-            vinylPaint.strokeWidth = Glass.RING_RIM_WIDTH
-            vinylPaint.color = (Glass.RING_RIM_ALPHA shl 24) or 0x00FFFFFF
-            canvas.drawCircle(r.cx, r.cy, r.radius + half, vinylPaint)
-            canvas.drawCircle(r.cx, r.cy, r.radius - half, vinylPaint)
-            vinylPaint.style = Paint.Style.FILL
             if (glass < 0.996f) canvas.restore()
             canvas.restore()
         }
@@ -10796,6 +10814,10 @@ class RearDialView(context: Context) : View(context) {
                 panePaint.style = Paint.Style.FILL
                 panePaint.color = config.glassStyle?.let { styledTint(it, scratch) } ?: Glass.TINT
                 into.drawRoundRect(scratch, r, r, panePaint)
+                config.glassStyle?.takeIf { it.opaqueness > 0.004f }?.let { gs ->
+                    panePaint.color = (gs.opaqueColor and 0x00FFFFFF) or (Math.round(gs.opaqueness.coerceIn(0f, 1f) * 255f).coerceIn(0, 255) shl 24)
+                    into.drawRoundRect(scratch, r, r, panePaint)
+                }
                 drawLockLabel(into, region, LOCK_REVEAL, 255f)
             }
         } else {
@@ -11543,18 +11565,15 @@ class RearDialView(context: Context) : View(context) {
         liveClockCx = cx
         liveClockW = (span + markRoom) * clockFit
         val liveE = awayIn().let { it * it * (3f - 2f * it) }
-        val clockTint = config.clockGlassTint.coerceIn(0f, 1f).let { it + (1f - it) * liveE }
+        val clockTint = (config.glassStyle?.intensity?.coerceIn(0f, 2f)?.let { it * 0.5f } ?: config.clockGlassTint.coerceIn(0f, 1f)).let { it + (1f - it) * liveE }
         val glassClock = digitsKeep > 0.004f && config.theme.isGlass &&
             deferClock(canvas) { c ->
                 val layer = if (digitsKeep < 0.996f) c.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (255 * digitsKeep).toInt()) else -1
                 val fitted = fitClock(c, cx, clockFit)
                 // The clock's own glass tint (PanelConfig.clockGlassTint), the same as its hands'.
                 sdfTintAmount = CLOCK_SDF_TINT * clockTint
-                // And the lamp the analog face's hour hand carries: on every figure, letter and colon.
-                sdfLamp = true
                 drawGlassClock(c, figures, timeCx, span, slot, colon, ink, secondsScale)
                 marker?.let { drawClockMarker(c, it, markX, markBase, ink, markW, markScale) }
-                sdfLamp = false
                 sdfTintAmount = Glass.SDF_TINT
                 c.restoreToCount(fitted)
                 if (layer >= 0) c.restoreToCount(layer)
@@ -11810,6 +11829,7 @@ class RearDialView(context: Context) : View(context) {
     private var ccStartedOpen = false
     private var ccOnCell = false
     private val ccNode = android.graphics.RenderNode("control-centre")
+    private val ccBlurNode = android.graphics.RenderNode("control-centre-blur")
     private val ccDim = Paint()
 
     /** The brightness cell: its liquid, its level (0 to 1, -1 until read), whether it can be set. */
@@ -11981,7 +12001,7 @@ class RearDialView(context: Context) : View(context) {
         val toward = if (open) velocity else -velocity
         val maxP = ControlCenter.SPEED_MAX / ControlCenter.TRAVEL
         ccSettleVelocity = (velocity / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
-        ccSettleMs = ControlCenter.settleMs(Math.abs(ccTo - from) * ControlCenter.TRAVEL, toward)
+        ccSettleMs = ControlCenter.settleMs(Math.abs(ccTo - from) * ControlCenter.TRAVEL, toward, closing = !open)
         ccAt = SystemClock.uptimeMillis()
         invalidate()
     }
@@ -12066,7 +12086,7 @@ class RearDialView(context: Context) : View(context) {
                         ccOnCell && Math.abs(dy) > Math.abs(dx) -> Drag.BRIGHT
                         else -> Drag.CC
                     }
-                    if (drag == Drag.CC) ccChase.snap(0f, now)
+                    if (drag == Drag.CC) ccChase.snap(dy, now)
                     if (drag == Drag.BRIGHT) {
                         if (brightAuto) {
                             autoStrobeAt = now
@@ -12302,15 +12322,21 @@ class RearDialView(context: Context) : View(context) {
     /** A notification left the front (Match the front notifications): its card goes too. */
     fun removeNotice(key: String) {
         if (key.isEmpty()) return
-        pending.removeAll { it.key == key }
-        notice?.let { if (it.key == key) noticeAt = SystemClock.elapsedRealtime() - NOTICE_MS - 1 }
-        val i = history.indexOfFirst { listKey(it) == key }
-        if (i >= 0) removeHistoryAt(i)
+        fun hits(nKey: String) = nKey == key || dev.kb896.aiusage.data.NoticeMatch.matches(nKey, key)
+        pending.removeAll { hits(it.key) }
+        notice?.let { if (hits(it.key)) noticeAt = SystemClock.elapsedRealtime() - NOTICE_MS - 1 }
+        val removed = history.filter { hits(listKey(it)) }
+        if (removed.isNotEmpty()) {
+            history.removeAll { hits(listKey(it)) }
+            saveHistory()
+            removed.forEach(::forgetOnStrip)
+            invalidate()
+        }
     }
 
     /** What is on the front now (Match the front notifications): cards whose notification left go. */
     fun keepNotices(active: Set<String>, everything: Boolean = false) {
-        pending.removeAll { everything || it.key.isNotEmpty() && it.key !in active }
+        pending.removeAll { everything || (it.key.isNotEmpty() && active.none { a -> dev.kb896.aiusage.data.NoticeMatch.matches(it.key, a) }) }
         val keep = if (everything) history.map { false } else dev.kb896.aiusage.data.NoticeMatch.keep(history.map { it.key }, active)
         if (keep.all { it }) return
         val kept = history.filterIndexed { i, _ -> keep[i] }
@@ -12396,7 +12422,7 @@ class RearDialView(context: Context) : View(context) {
             }
             if (ch == ':') {
                 // The colon never rolls. It is punctuation, not a reading.
-                if (!drawSdfText(canvas, ":", extras, slotRight(x, full, ":"), CLOCK_BASELINE - CLOCK_SIZE / 2f)) {
+                if (!drawSdfText(canvas, ":", extras, slotRight(x, full, ":"), CLOCK_BASELINE + (extras.ascent() + extras.descent()) / 2f)) {
                     canvas.drawText(":", x, CLOCK_BASELINE, extras)
                 }
                 if (seconds) canvas.restore()
@@ -12435,7 +12461,7 @@ class RearDialView(context: Context) : View(context) {
         // Out-cubic: fast away from the old figure, easing onto the new one. Written
         // here rather than added to Tween because it is the only thing that wants it.
         val eased = 1f - (1f - t) * (1f - t) * (1f - t)
-        val mid = CLOCK_BASELINE - CLOCK_SIZE / 2f
+        val mid = CLOCK_BASELINE + (extras.ascent() + extras.descent()) / 2f
         canvas.save()
         // WIDE ENOUGH FOR THE FIELD, not just the figure. A signed distance field is
         // the glyph PLUS a margin for its spread to live in, and that margin is where
@@ -12546,10 +12572,6 @@ class RearDialView(context: Context) : View(context) {
      * paint settings it keeps.
      */
     private fun drawMarkerFlat(canvas: Canvas, paint: Paint, marker: String, x: Float, base: Float, width: Float, scale: Float) {
-        val glass = config.theme.isGlass
-        val fm = paint.fontMetrics
-        val pad = SdfText.SPREAD
-        val fieldH = (fm.descent - fm.ascent + pad * 2f).toInt()
         val ap = maxOf(paint.measureText("A"), paint.measureText("P"))
         canvas.save()
         if (scale < 0.999f) canvas.scale(scale, scale, x + width / 2f, base - CLOCK_SIZE * ClockStack.CENTRE)
@@ -12559,15 +12581,7 @@ class RearDialView(context: Context) : View(context) {
             val glyph = ch.toString()
             val adv = paint.measureText(glyph)
             val full = if (k == 0) ap else adv
-            if (glass) {
-                val fieldW = (adv + pad * 2f).toInt()
-                val rightAt = at + (full + adv) / 2f + pad
-                val left = Math.round(rightAt - fieldW + pad).toFloat()
-                val top = Math.round(CLOCK_BASELINE - CLOCK_SIZE / 2f - fieldH / 2f).toFloat()
-                canvas.drawText(glyph, left + pad, top + pad - fm.ascent, paint)
-            } else {
-                canvas.drawText(glyph, at + (full - adv) / 2f, CLOCK_BASELINE, paint)
-            }
+            canvas.drawText(glyph, at + (full - adv) / 2f, CLOCK_BASELINE, paint)
             at += full
         }
         canvas.restore()
@@ -12598,7 +12612,7 @@ class RearDialView(context: Context) : View(context) {
     private var colonShrink = 0f
 
     private fun slotRight(x: Float, w: Float, glyph: String): Float =
-        x + (w + extras.measureText(glyph)) / 2f + SdfText.SPREAD
+        x + (w + extras.measureText(glyph)) / 2f
 
     /** Per slot: the numeral shown, and when it arrived. See drawGlassClock. */
     private val clockRolls = HashMap<String, Pair<Char, Long>>()
@@ -16516,10 +16530,10 @@ class RearDialView(context: Context) : View(context) {
          * third — less than other glass figures' (Glass.SDF_TINT), which made the digital clock read
          * far more coloured than the analog one (the owner, 2026-11-09).
          */
-        private const val CLOCK_SDF_TINT = 0.95f
+        private const val CLOCK_SDF_TINT = 0.16f
         /** The lamp's halo behind a glass figure: its blur, in the type's size, and its strength. */
         private const val SDF_HALO_BLUR = 0.1f
-        private const val SDF_HALO_ALPHA = 0.5f
+        private const val SDF_HALO_ALPHA = 0.08f
         /**
          * The lamp's light inside a glass figure's edge, in the type's size: the line's width
          * (half of it shows, inside the edge) and softness, its strength, how far apart the dark
@@ -16527,7 +16541,7 @@ class RearDialView(context: Context) : View(context) {
          */
         private const val SDF_GLOW_WIDTH = 0.07f
         private const val SDF_GLOW_SOFT = 0.022f
-        private const val SDF_GLOW_ALPHA = 0.9f
+        private const val SDF_GLOW_ALPHA = 0.25f
         /** The battery glyph's width, in its height (the glass one is narrower; room for the charging bolt). */
         private const val BATTERY_GLYPH_W = 0.6f
         private const val CLOCK_PAD_X = 20f

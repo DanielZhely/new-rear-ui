@@ -5364,6 +5364,7 @@ class RearUserService : IRearService.Stub {
 
     override fun setQuick(which: String, on: Boolean) {
         val cmd = when (which) {
+            "silent" -> "cmd notification allow_dnd $PKG"
             "bluetooth" -> "cmd bluetooth_manager ${if (on) "enable" else "disable"}"
             "wifi" -> "cmd wifi set-wifi-enabled ${if (on) "enabled" else "disabled"}"
             "data" -> "svc data ${if (on) "enable" else "disable"}"

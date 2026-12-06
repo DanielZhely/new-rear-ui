@@ -10,6 +10,9 @@ package dev.kb896.aiusage.data
  * could ever clear them. Matching the front means the list is the front's.
  */
 object NoticeMatch {
+    fun matches(itemKey: String, activeKey: String): Boolean =
+        itemKey.isNotEmpty() && (itemKey == activeKey || itemKey.startsWith("$activeKey\u0000"))
+
     fun keep(keys: List<String>, active: Set<String>): List<Boolean> =
-        keys.map { it.isNotEmpty() && it in active }
+        keys.map { key -> active.any { matches(key, it) } }
 }

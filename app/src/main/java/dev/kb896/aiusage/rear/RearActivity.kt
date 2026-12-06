@@ -1520,6 +1520,7 @@ class RearActivity : Activity() {
         lockedAodTapDown = false
         dial.clearWakeBlackoutImmediately()
         aodTapDown = false
+        sendBroadcast(Intent(ACTION_NOTIFICATIONS_SYNC).setPackage(packageName))
         window.decorView.removeCallbacks(sleepPanel)
         // A spent lock still handing back is over: hide any existing slider before settling into AOD.
         window.decorView.removeCallbacks(restorePanel)
@@ -2097,6 +2098,7 @@ class RearActivity : Activity() {
         // resumed into an already-suspended display would never be told.
         dial.displayAwake = takesUpdates(display?.state) && !covered
         if (!dial.displayAwake) Log.i(TAG, "resumed onto a display in state ${display?.state} — the panel stops drawing until it changes")
+        sendBroadcast(Intent(ACTION_NOTIFICATIONS_SYNC).setPackage(packageName))
         armSleep()
     }
 

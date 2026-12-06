@@ -85,6 +85,8 @@ object ControlCenter {
      */
     const val SETTLE_MIN_MS = 260L
     const val SETTLE_MAX_MS = 400L
+    const val CLOSE_SETTLE_MIN_MS = 130L
+    const val CLOSE_SETTLE_MAX_MS = 210L
     const val SPEED_MAX = 1.6f
 
     /**
@@ -92,9 +94,11 @@ object ControlCenter {
      * a millisecond): the settle eases OUT, starting at twice its average speed, so this
      * starts it at the finger's — no stop, no slower restart — and slows it into place.
      */
-    fun settleMs(distance: Float, speed: Float): Long {
-        if (speed <= 0f) return SETTLE_MAX_MS
-        return (2f * distance / minOf(speed, SPEED_MAX)).toLong().coerceIn(SETTLE_MIN_MS, SETTLE_MAX_MS)
+    fun settleMs(distance: Float, speed: Float, closing: Boolean = false): Long {
+        val minMs = if (closing) CLOSE_SETTLE_MIN_MS else SETTLE_MIN_MS
+        val maxMs = if (closing) CLOSE_SETTLE_MAX_MS else SETTLE_MAX_MS
+        if (speed <= 0f) return maxMs
+        return (2f * distance / minOf(speed, SPEED_MAX)).toLong().coerceIn(minMs, maxMs)
     }
 
     /**

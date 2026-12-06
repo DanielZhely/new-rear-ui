@@ -1,10 +1,12 @@
 package dev.kb896.aiusage.rear
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
@@ -86,7 +88,12 @@ class ShellOverlay(
     private val z: Int = ShellLayer.Z_SHEET,
     /** The live blur under it when fully open, in SurfaceFlinger px: the sheets' [BLUR_MAX], or more for what must hide what is under it (GuestCurtain). */
     private val blurMax: Int = BLUR_MAX,
+    /** Capture the rear display once on open into [backdropNode] so glass panes can blur and refract it. */
+    private val captureBackdrop: Boolean = false,
 ) {
+    /** Captured rear display as a RenderNode in panel units, for backed glass panes. */
+    @Volatile var backdropNode: RenderNode? = null
+        private set
 
     /** What one sheet draws. Its methods run on the render thread, under [DRAW]. */
     interface Content {
@@ -283,6 +290,8 @@ class ShellOverlay(
         var frames = 0
         var slow = 0
         var worst = 0L
+        val backdrop = if (captureBackdrop) captureRearBackdrop(r) else null
+        backdropNode = backdrop
         try {
         while (!Thread.currentThread().isInterrupted && gen == r.gen) {
             val began = System.nanoTime()
@@ -336,9 +345,30 @@ class ShellOverlay(
             }
         }
         } finally {
+            backdropNode = null
+            backdrop?.discardDisplayList()
             val ms = (System.nanoTime() - opened) / 1_000_000
             if (frames > 0) Log.i(TAG, "$what: $frames frames in $ms ms, $slow over ${SLOW_MS} ms, the slowest $worst ms")
         }
+    }
+
+    private fun captureRearBackdrop(r: Run): RenderNode? {
+        val leaveOut = synchronized(r) { listOfNotNull(r.sheet, r.blocker) }
+        val shot = runCatching { RearCapture.capture(Panel.DISPLAY_ID, leaveOut) }.getOrNull() ?: return null
+        val bmp = try {
+            Bitmap.wrapHardwareBuffer(shot.buffer, shot.space)
+        } finally {
+            shot.buffer.close()
+        } ?: return null
+        val node = RenderNode("shell-backdrop")
+        node.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+        val c = node.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+        try {
+            c.drawBitmap(bmp, null, RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat()), null)
+        } finally {
+            node.endRecording()
+        }
+        return node
     }
 
     /**

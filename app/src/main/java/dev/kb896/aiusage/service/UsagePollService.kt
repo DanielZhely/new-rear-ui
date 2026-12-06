@@ -559,13 +559,20 @@ class UsagePollService : Service() {
                 val on = intent.getBooleanExtra(RearActivity.EXTRA_QUICK_ON, false)
                 brightnessWorker.execute {
                     if (which == "silent") {
-                        // The ringer is the app's to set: notification access brings Do Not
-                        // Disturb access with it, which is what silencing needs.
+                        // Ensure DND policy access is granted (via Shizuku) before setting RINGER_MODE_SILENT.
+                        val nm = getSystemService(android.app.NotificationManager::class.java)
+                        if (nm?.isNotificationPolicyAccessGranted != true) {
+                            Graph.of(this@UsagePollService).bridge.setQuick("silent", on)
+                        }
                         val audio = getSystemService(android.media.AudioManager::class.java)
+                        val target = if (on) android.media.AudioManager.RINGER_MODE_SILENT
+                            else android.media.AudioManager.RINGER_MODE_NORMAL
                         runCatching {
-                            audio.ringerMode = if (on) android.media.AudioManager.RINGER_MODE_SILENT
-                                else android.media.AudioManager.RINGER_MODE_NORMAL
+                            audio.ringerMode = target
                         }.onFailure { android.util.Log.w("AiUsagePoll", "ringer: ${it.message}") }
+                        if (on && audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) {
+                            runCatching { audio.ringerMode = android.media.AudioManager.RINGER_MODE_VIBRATE }
+                        }
                     } else {
                         Graph.of(this@UsagePollService).bridge.setQuick(which, on)
                     }

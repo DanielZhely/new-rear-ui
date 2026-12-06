@@ -1,6 +1,7 @@
 package dev.kb896.aiusage.rear
 
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -8,6 +9,8 @@ import android.graphics.RecordingCanvas
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
+import android.graphics.Shader
+import dev.kb896.aiusage.data.GlassStyle
 
 /**
  * Panes of glass, drawn into any canvas that can hold render nodes — the panel's view, or
@@ -26,6 +29,23 @@ class GlassPainter {
     /** The root canvas's size this frame: a source that spans it from its origin is root-space. */
     private var rootWidth = 0
     private var rootHeight = 0
+    private var blurRadius = 0f
+    private var curveScale = 1f
+    private var opaqueAlpha = 0
+    private var opaqueColor = 0xFFFFFFFF.toInt()
+
+    /** Applies the user's [GlassStyle] blur, curve, and opaqueness settings for this frame. */
+    fun configure(style: GlassStyle?) {
+        val nextBlur = style?.blur?.coerceIn(0f, 64f) ?: 0f
+        val nextCurve = style?.refraction?.coerceIn(0f, 4f) ?: 1f
+        if (nextBlur != blurRadius || nextCurve != curveScale) {
+            blurRadius = nextBlur
+            curveScale = nextCurve
+            lensCache.clear()
+        }
+        opaqueAlpha = Math.round((style?.opaqueness?.coerceIn(0f, 1f) ?: 0f) * 255f).coerceIn(0, 255)
+        opaqueColor = style?.opaqueColor ?: 0xFFFFFFFF.toInt()
+    }
 
     /** A new frame on a root canvas [width] by [height]: every node in the pool is free again. */
     fun beginFrame(width: Int, height: Int) {
@@ -247,7 +267,13 @@ class GlassPainter {
         //
         // It also costs nothing to remove: the blur was a second full-size pass over
         // every pane, on a display that redraws at 120Hz while anything is moving.
-        paneNode.setRenderEffect(if (refract) lensFor(w, h, radius, aberration, rr) else null)
+        paneNode.setRenderEffect(
+            when {
+                refract && curveScale > 0.01f -> lensFor(w, h, radius, aberration, rr)
+                blurRadius > 0.5f -> RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
+                else -> null
+            },
+        )
 
         canvas.save()
         if (shape != null) {
@@ -271,50 +297,15 @@ class GlassPainter {
             if (shape != null) canvas.drawPath(shape, panePaint)
             else canvas.drawRoundRect(rect, radius, radius, panePaint)
         }
+        if (opaqueAlpha > 0) {
+            panePaint.style = Paint.Style.FILL
+            panePaint.shader = null
+            panePaint.color = (opaqueColor and 0x00FFFFFF) or (opaqueAlpha shl 24)
+            if (shape != null) canvas.drawPath(shape, panePaint)
+            else canvas.drawRoundRect(rect, radius, radius, panePaint)
+        }
         canvas.restore()
 
-        if (!rim) return true
-
-        // The rim, over the top and outside the clip so it is not cut in half by it.
-        //
-        // AMBIENT when held: lit on one side and shaded on the other, with no colour of
-        // its own. That is the difference between a sheet of glass, which has an edge,
-        // and a bevelled object, which has a lit side.
-        val edge = if (held) Glass.ambient else Glass.highlight
-        edge.setFloatUniform("size", w, h)
-        edge.setFloatUniform("cornerRadii", rr[0], rr[1], rr[2], rr[3])
-        if (!held) edge.setColorUniform("color", Glass.LIGHT_COLOR)
-        edge.setFloatUniform("angle", light)
-        edge.setFloatUniform("falloff", Glass.LIGHT_FALLOFF)
-        panePaint.shader = edge
-        panePaint.alpha = if (held) (255 * Glass.AMBIENT_ALPHA).toInt() else 255
-        panePaint.style = Paint.Style.STROKE
-        val rw = if (held) Glass.THUMB_RIM_WIDTH else Glass.RIM_WIDTH
-        panePaint.strokeWidth = rw
-        if (shape != null) {
-            // Stroked round the shape itself, so a pane with a corner of its own — the
-            // notification card's, which follows the display's curve — is edged where it
-            // actually is rather than round the rounded rectangle it is not.
-            //
-            // THE SHADER MOVES, NOT THE CANVAS. The rim is computed in the pane's own
-            // space (0..w, 0..h) while the path is in the panel's, so translating the
-            // canvas would move both and change nothing. A local matrix on the shader
-            // offsets one without the other.
-            rimShift.setTranslate(rect.left, rect.top)
-            edge.setLocalMatrix(rimShift)
-            canvas.drawPath(shape, panePaint)
-            edge.setLocalMatrix(null)
-        } else {
-            canvas.save()
-            canvas.translate(rect.left, rect.top)
-            canvas.drawRoundRect(
-                rw / 2f, rw / 2f, w - rw / 2f, h - rw / 2f, radius, radius, panePaint,
-            )
-            canvas.restore()
-        }
-        panePaint.shader = null
-        panePaint.alpha = 255
-        panePaint.style = Paint.Style.FILL
         return true
     }
 
@@ -343,35 +334,13 @@ class GlassPainter {
             if (shape != null) canvas.drawPath(shape, panePaint)
             else canvas.drawRoundRect(rect, radius, radius, panePaint)
         }
-        if (!rim) return true
-
-        val edge = Glass.highlight
-        edge.setFloatUniform("size", rect.width(), rect.height())
-        edge.setFloatUniform("cornerRadii", rr[0], rr[1], rr[2], rr[3])
-        edge.setColorUniform("color", Glass.LIGHT_COLOR)
-        edge.setFloatUniform("angle", light)
-        edge.setFloatUniform("falloff", Glass.LIGHT_FALLOFF)
-        panePaint.shader = edge
-        panePaint.style = Paint.Style.STROKE
-        panePaint.strokeWidth = Glass.RIM_WIDTH
-        if (shape != null) {
-            // Round the shape itself, as the backed pane's rim is: see drawPane.
-            rimShift.setTranslate(rect.left, rect.top)
-            edge.setLocalMatrix(rimShift)
-            canvas.drawPath(shape, panePaint)
-            edge.setLocalMatrix(null)
-        } else {
-            canvas.save()
-            canvas.translate(rect.left, rect.top)
-            canvas.drawRoundRect(
-                Glass.RIM_WIDTH / 2f, Glass.RIM_WIDTH / 2f,
-                rect.width() - Glass.RIM_WIDTH / 2f, rect.height() - Glass.RIM_WIDTH / 2f,
-                radius, radius, panePaint,
-            )
-            canvas.restore()
+        if (opaqueAlpha > 0) {
+            panePaint.shader = null
+            panePaint.style = Paint.Style.FILL
+            panePaint.color = (opaqueColor and 0x00FFFFFF) or (opaqueAlpha shl 24)
+            if (shape != null) canvas.drawPath(shape, panePaint)
+            else canvas.drawRoundRect(rect, radius, radius, panePaint)
         }
-        panePaint.shader = null
-        panePaint.style = Paint.Style.FILL
         return true
     }
 
@@ -424,18 +393,25 @@ class GlassPainter {
         shader.setFloatUniform("size", w, h)
         shader.setFloatUniform("offset", 0f, 0f)
         shader.setFloatUniform("cornerRadii", rr[0], rr[1], rr[2], rr[3])
-        shader.setFloatUniform(
-            "refractionHeight", minOf(short * Glass.HEIGHT, Glass.HEIGHT_MAX),
-        )
+        val hCap = minOf(short * 0.36f, minOf(short * Glass.HEIGHT, Glass.HEIGHT_MAX) * curveScale.coerceIn(0f, 1.8f)).coerceAtLeast(1f)
+        shader.setFloatUniform("refractionHeight", hCap)
         // Negative: the library negates the amount on the way in, and the sign is which
         // way the backdrop is pushed. Positive here turns a lens into a pinch.
         shader.setFloatUniform(
-            "refractionAmount", -minOf(short * Glass.AMOUNT, Glass.AMOUNT_MAX),
+            "refractionAmount", -minOf(short * 0.28f, minOf(short * Glass.AMOUNT, Glass.AMOUNT_MAX) * curveScale.coerceIn(0f, 1.6f)),
         )
         shader.setFloatUniform("depthEffect", Glass.DEPTH)
         if (aberration > 0f) shader.setFloatUniform("chromaticAberration", aberration)
 
-        val lens = RenderEffect.createRuntimeShaderEffect(shader, "content")
+        val runtime = RenderEffect.createRuntimeShaderEffect(shader, "content")
+        val lens = if (blurRadius > 0.5f) {
+            RenderEffect.createChainEffect(
+                runtime,
+                RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP),
+            )
+        } else {
+            runtime
+        }
         // A CEILING, and a blunt one. The panel has a few dozen distinct pane shapes in
         // normal use; anything past that is a control mid-animation minting shapes it
         // will not ask for again, and holding those is the same mistake in slow motion.

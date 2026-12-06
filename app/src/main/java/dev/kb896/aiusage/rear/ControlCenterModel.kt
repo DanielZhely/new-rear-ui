@@ -216,7 +216,7 @@ class ControlCenterModel {
         val toward = if (toOpen) v else -v
         val maxP = ControlCenter.SPEED_MAX / ControlCenter.TRAVEL
         settleVelocity = (v / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
-        settleMs = ControlCenter.settleMs(Math.abs(to - at) * ControlCenter.TRAVEL, toward)
+        settleMs = ControlCenter.settleMs(Math.abs(to - at) * ControlCenter.TRAVEL, toward, closing = !toOpen)
         settleAt = atMs
         return if (toOpen) emptyList() else listOf(Effect.ShutAt(atMs + settleMs))
     }
@@ -235,7 +235,7 @@ class ControlCenterModel {
         }
         is ControlCenterFinger.Action.Pull -> {
             pressed = ControlCenterLayout.NONE
-            if (!dragging) chase.snap(0f, atMs)
+            if (!dragging) chase.snap(a.dy, atMs)
             dragging = true
             dy = a.dy
             emptyList()

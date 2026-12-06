@@ -12,6 +12,7 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
 
@@ -78,6 +79,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
 
     /** Its own panes: its own node pool and lens cache, reset at every [draw]. */
     private val glass = GlassPainter()
+
+    /** The Glass settings' style (blur, curve, opaqueness, opaque color) for unbacked panes. */
+    var glassStyle: GlassStyle? = null
+
+    /** Captured rear display RenderNode in panel units, for blurring and refracting behind buttons. */
+    var backdrop: RenderNode? = null
 
     /**
      * The body of a clear pane at a rect. The panel's reacts to how bright it is behind
@@ -231,6 +238,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         val arrived = Arrival.of(progress)
         if (arrived <= 0.004f) return
         glass.beginFrame(canvas.width, canvas.height)
+        glass.configure(glassStyle)
         text.color = ink
         val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
         val g = Arrival.scale(progress)
@@ -1053,7 +1061,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             return false
         }
         val tint = if (close) Panel.Palette.CRIT and 0x00FFFFFF else 0x00FFFFFF
-        val glassy = theme.isGlass && glass.drawPane(canvas, rect, radius, paneTint(rect), shape = buttonShape, source = null, local = true)
+        val glassy = theme.isGlass && glass.drawPane(canvas, rect, radius, paneTint(rect), shape = buttonShape, source = backdrop, local = true)
         // No mark: the name is the button's, drawn over it in the ink.
         CcButton.drawBody(canvas, buttonShape, on, tint, glassy, background = 0, paint = buttonPaint) { _, _ -> }
         return glassy

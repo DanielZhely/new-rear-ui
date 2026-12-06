@@ -656,17 +656,38 @@ private fun MiuixGlassSettingsDialog(
     val config = activity.uiConfigState.value
     var style by remember { mutableStateOf(config.glassStyle ?: GlassStyle.DEFAULT) }
     var pickingTint by remember { mutableStateOf(false) }
+    var pickingOutline by remember { mutableStateOf(false) }
     val labRef = remember { mutableStateOf<GlassSettings.LabView?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { labRef.value?.release() }
     }
 
+    fun commit(next: GlassStyle) {
+        style = next
+        activity.writeConfig { it.copy(glassStyle = next) }
+    }
+
     MiuixDialogShell(
         title = "Glass settings",
         onDismiss = onDismiss,
         buttons = {
-            MiuixButton(text = "Done", primary = true, onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MiuixButton(
+                    text = "Reset",
+                    onClick = { commit(GlassStyle.DEFAULT) },
+                    modifier = Modifier.weight(1f),
+                )
+                MiuixButton(
+                    text = "Done",
+                    primary = true,
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         },
     ) {
         AndroidView(
@@ -689,36 +710,57 @@ private fun MiuixGlassSettingsDialog(
             label = "Luminance reactivity",
             options = listOf("None", "Global", "Shard"),
             selectedIndex = style.reactivity.ordinal,
-            onSelect = { i ->
-                val next = style.copy(reactivity = modes[i])
-                style = next
-                activity.writeConfig { it.copy(glassStyle = next) }
-            },
-        )
-        MiuixColorRow(
-            title = "Tint",
-            color = style.color,
-            onClick = { pickingTint = true },
+            onSelect = { i -> commit(style.copy(reactivity = modes[i])) },
         )
         MiuixSliderRow(
-            label = "Tint intensity",
+            label = "Blur",
+            valueText = { "${it.roundToInt()} px" },
+            value = style.blur.coerceIn(0f, 24f),
+            range = 0f..24f,
+            isModified = kotlin.math.abs(style.blur - GlassStyle.DEFAULT.blur) > 0.25f,
+            onReset = { commit(style.copy(blur = GlassStyle.DEFAULT.blur)) },
+            onPreviewChange = { b -> style = style.copy(blur = b.roundToInt().toFloat()) },
+            onChangeFinished = { b -> commit(style.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 24f))) },
+        )
+        MiuixSliderRow(
+            label = "Curve",
+            valueText = { "${it.roundToInt()}%" },
+            value = (style.refraction * 100f).coerceIn(20f, 200f),
+            range = 20f..200f,
+            isModified = kotlin.math.abs(style.refraction - GlassStyle.DEFAULT.refraction) > 0.02f,
+            onReset = { commit(style.copy(refraction = GlassStyle.DEFAULT.refraction)) },
+            onPreviewChange = { p -> style = style.copy(refraction = (p.roundToInt() / 100f).coerceIn(0.2f, 2f)) },
+            onChangeFinished = { p -> commit(style.copy(refraction = (p.roundToInt() / 100f).coerceIn(0.2f, 2f))) },
+        )
+        MiuixSliderRow(
+            label = "Transparency",
             valueText = { "${it.roundToInt()}%" },
             value = (style.intensity * 100f).coerceIn(0f, 100f),
             range = 0f..100f,
             isModified = kotlin.math.abs(style.intensity - GlassStyle.DEFAULT.intensity) > 0.005f,
-            onReset = {
-                val next = style.copy(intensity = GlassStyle.DEFAULT.intensity)
-                style = next
-                activity.writeConfig { it.copy(glassStyle = next) }
-            },
-            onChange = { p ->
-                style = style.copy(intensity = (p / 100f).coerceIn(0f, 1f))
-            },
-            onChangeFinished = { p ->
-                val next = style.copy(intensity = (p / 100f).coerceIn(0f, 1f))
-                style = next
-                activity.writeConfig { it.copy(glassStyle = next) }
-            },
+            onReset = { commit(style.copy(intensity = GlassStyle.DEFAULT.intensity)) },
+            onPreviewChange = { p -> style = style.copy(intensity = (p / 100f).coerceIn(0f, 1f)) },
+            onChangeFinished = { p -> commit(style.copy(intensity = (p / 100f).coerceIn(0f, 1f))) },
+        )
+        MiuixColorRow(
+            title = "Tint color",
+            color = style.color,
+            onClick = { pickingTint = true },
+        )
+        MiuixSliderRow(
+            label = "Outline",
+            valueText = { "${it.roundToInt()}%" },
+            value = (style.outline * 100f).coerceIn(0f, 200f),
+            range = 0f..200f,
+            isModified = kotlin.math.abs(style.outline - GlassStyle.DEFAULT.outline) > 0.02f,
+            onReset = { commit(style.copy(outline = GlassStyle.DEFAULT.outline)) },
+            onPreviewChange = { p -> style = style.copy(outline = (p.roundToInt() / 100f).coerceIn(0f, 2f)) },
+            onChangeFinished = { p -> commit(style.copy(outline = (p.roundToInt() / 100f).coerceIn(0f, 2f))) },
+        )
+        MiuixColorRow(
+            title = "Outline color",
+            color = style.outlineColor,
+            onClick = { pickingOutline = true },
         )
     }
 
@@ -729,9 +771,19 @@ private fun MiuixGlassSettingsDialog(
             onDismiss = { pickingTint = false },
             onPick = { c ->
                 pickingTint = false
-                val next = style.copy(color = c or (0xFF shl 24))
-                style = next
-                activity.writeConfig { it.copy(glassStyle = next) }
+                commit(style.copy(color = c or (0xFF shl 24)))
+            },
+        )
+    }
+
+    if (pickingOutline) {
+        MiuixColorPickerDialog(
+            initial = style.outlineColor,
+            usedColours = activity.uiConfigState.value.usedColours(),
+            onDismiss = { pickingOutline = false },
+            onPick = { c ->
+                pickingOutline = false
+                commit(style.copy(outlineColor = c or (0xFF shl 24)))
             },
         )
     }

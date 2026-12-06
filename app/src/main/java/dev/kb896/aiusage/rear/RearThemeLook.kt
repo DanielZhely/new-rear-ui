@@ -128,7 +128,7 @@ object RearThemeLook {
                 shaderColor = 0xFF6D28D9.toInt(),
                 shaderColor2 = 0xFF090814.toInt(),
                 bends = config.bends.copy(color = 0xFFC26BFF.toInt()),
-                stock = StockConfig(preset = "blue"),
+                stock = config.stock.copy(preset = "tint", tint = 0xFF2F6FEB.toInt()),
                 metal = config.metal.copy(preset = "silver"),
                 extrasColor = 0xFFD9C2FF.toInt(),
                 clockColor = 0xFFFFFFFF.toInt(),
@@ -203,7 +203,7 @@ object RearThemeLook {
                 shaderColor = 0xFF0D6EFD.toInt(),
                 shaderColor2 = 0xFF05080F.toInt(),
                 bends = config.bends.copy(color = MIUIX_ACCENT),
-                stock = StockConfig(preset = "blue"),
+                stock = config.stock.copy(preset = "tint", tint = 0xFF2F6FEB.toInt()),
                 metal = config.metal.copy(
                     preset = "tint",
                     tint = (MIUIX_ACCENT and 0x00FFFFFF) or 0xCC000000.toInt(),

@@ -40,6 +40,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             field = value
             painter.theme = value.theme
             painter.palette = value.materialYouColors
+            painter.glassStyle = value.glassStyle
             painter.face = PanelType.face(resources, value.theme, value.font)
             invalidate()
         }
@@ -66,6 +67,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
 
     private val painter = PortalSheetPainter(config.theme, PanelType.face(resources, config.theme, config.font)).apply {
         palette = config.materialYouColors
+        glassStyle = config.glassStyle
         // As the shell's: no picture behind to react to, so clear glass over a middling ground.
         paneTint = { SheetTint.of(config.theme.isGlass, config.glassStyle) }
     }

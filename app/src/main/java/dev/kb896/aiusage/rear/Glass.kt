@@ -95,10 +95,14 @@ uniform float depthEffect;
 $SDF
 
 float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
+    float c = clamp(x, 0.0, 0.96);
+    return 1.0 - sqrt(1.0 - c * c * 0.92);
 }
 
 half4 main(float2 coord) {
+    if (refractionHeight <= 0.001) {
+        return content.eval(coord);
+    }
     float2 halfSize = size * 0.5;
     float2 centeredCoord = (coord + offset) - halfSize;
     float radius = radiusAt(coord, cornerRadii);
@@ -146,10 +150,14 @@ uniform float chromaticAberration;
 $SDF
 
 float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
+    float c = clamp(x, 0.0, 0.96);
+    return 1.0 - sqrt(1.0 - c * c * 0.92);
 }
 
 half4 main(float2 coord) {
+    if (refractionHeight <= 0.001) {
+        return content.eval(coord);
+    }
     float2 halfSize = size * 0.5;
     float2 centeredCoord = (coord + offset) - halfSize;
     float radius = radiusAt(coord, cornerRadii);
@@ -305,10 +313,14 @@ float2 gradSdRing(float2 p, float r) {
 }
 
 float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
+    float c = clamp(x, 0.0, 0.96);
+    return 1.0 - sqrt(1.0 - c * c * 0.92);
 }
 
 half4 main(float2 coord) {
+    if (refractionHeight <= 0.001) {
+        return content.eval(coord);
+    }
     float2 p = coord - center;
     float sd = sdRing(p, ringRadius, halfThickness);
 
@@ -359,10 +371,14 @@ uniform float lightAngle;
 layout(color) uniform half4 tint;
 
 float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
+    float c = clamp(x, 0.0, 0.96);
+    return 1.0 - sqrt(1.0 - c * c * 0.92);
 }
 
 half4 main(float2 coord) {
+    if (refractionHeight <= 0.001) {
+        return content.eval(coord);
+    }
     half2 p = coord / size * sdfTexSize;
     if (p.x < 0.0 || p.y < 0.0 || p.x >= sdfTexSize.x || p.y >= sdfTexSize.y) {
         return half4(0.0);
@@ -376,15 +392,20 @@ half4 main(float2 coord) {
     if (v.a < 1.0) {
         sd = 0.0;
     }
-    float2 normal = normalize(v.gb * 2.0 - 1.0);
-    float intensity = circleMap(1.0 - min(1.0, -sd * 1.5));
+    float2 n0 = sdfTex.eval(p).gb * 2.0 - 1.0;
+    float2 n1 = sdfTex.eval(p + float2(0.75, 0.0)).gb * 2.0 - 1.0;
+    float2 n2 = sdfTex.eval(p - float2(0.75, 0.0)).gb * 2.0 - 1.0;
+    float2 n3 = sdfTex.eval(p + float2(0.0, 0.75)).gb * 2.0 - 1.0;
+    float2 n4 = sdfTex.eval(p - float2(0.0, 0.75)).gb * 2.0 - 1.0;
+    float2 nSum = n0 + n1 + n2 + n3 + n4;
+    float2 normal = length(nSum) > 0.001 ? normalize(nSum) : float2(0.0, 1.0);
+    float intensity = circleMap(1.0 - min(1.0, -sd * 1.3));
     float2 refractedCoord = coord - intensity * refractionHeight * normal;
     half4 color = content.eval(refractedCoord) * v.a;
     float2 lightDir = float2(cos(lightAngle * 3.1415926 / 180.0), sin(lightAngle * 3.1415926 / 180.0));
     float bevelIntensity = clamp(dot(normal, lightDir), 0.0, 1.0);
-    color.rgb *= 1.0 + 0.5 * intensity * bevelIntensity;
-    bevelIntensity = clamp(dot(normal, -lightDir), 0.0, 1.0);
-    color.rgb *= 1.0 + 0.5 * bevelIntensity * min(1.0, smoothstep(1.0, 0.0, abs(intensity - 0.25) * 6.0));
+    color.rgb *= 1.0 + 0.75 * intensity * bevelIntensity;
+    color.rgb += half3(0.24 * intensity * bevelIntensity * v.a);
 
     // A WASH OF THE LIQUID'S COLOUR, laid over the glass rather than mixed into it.
     //
@@ -477,7 +498,7 @@ half4 main(float2 coord) {
      * eye reads the whole rectangle as glass, where a letterform is nearly ALL edge. Bent
      * as gently as a card it reads as slightly smudged type rather than as glass.
      */
-    const val SDF_REFRACTION = 26f
+    const val SDF_REFRACTION = 22f
 
     /** Where the light is, for the bevel. The same 45 degrees everything else here uses. */
     const val SDF_LIGHT_ANGLE = 45f

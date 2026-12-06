@@ -188,10 +188,16 @@ data class GlassStyle(
     val color: Int = 0xFFFFFFFF.toInt(),
     val intensity: Float = DEFAULT_INTENSITY,
     val reactivity: GlassReactivity = GlassReactivity.SHARD,
+    val blur: Float = 0f,
+    val refraction: Float = 1f,
+    val outline: Float = 1f,
+    val outlineColor: Int = 0xFFFFFFFF.toInt(),
+    val opaqueness: Float = 0f,
+    val opaqueColor: Int = 0xFFFFFFFF.toInt(),
 ) {
-    /** The colour at its intensity: up to half opaque. */
+    /** The colour at its intensity: up to fully opaque at 200%. */
     fun tint(): Int =
-        (color and 0x00FFFFFF) or (Math.round(intensity.coerceIn(0f, 1f) * MAX_ALPHA) shl 24)
+        (color and 0x00FFFFFF) or (Math.round(intensity.coerceIn(0f, 2f) * MAX_ALPHA).coerceIn(0, 255) shl 24)
 
     companion object {
         /** The most a piece of glass is ever tinted: half opaque. */

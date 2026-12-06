@@ -216,7 +216,7 @@ private fun HyperOsCapsuleTabBar(
                     backdrop = backdrop,
                     shape = { CircleShape },
                     effects = {
-                        blur(16.dp.toPx())
+                        blur(17.dp.toPx())
                     },
                     highlight = { null },
                     shadow = { null },
@@ -637,11 +637,91 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                MiuixArrowRow(
-                    title = "Glass settings",
-                    summary = "Reactivity and glass tint",
-                    onClick = { activity.activeDialog.value = ActiveDialog.GlassSettings },
-                )
+                val style = config.glassStyle ?: GlassStyle.DEFAULT
+                Column {
+                    MiuixSliderRow(
+                        label = "Blur",
+                        valueText = { "${it.roundToInt()} px" },
+                        value = style.blur.coerceIn(0f, 64f),
+                        range = 0f..64f,
+                        isModified = kotlin.math.abs(style.blur - GlassStyle.DEFAULT.blur) > 0.25f,
+                        onReset = {
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(blur = GlassStyle.DEFAULT.blur))
+                            }
+                        },
+                        onPreviewChange = { b ->
+                            activity.previewConfig(config.copy(glassStyle = style.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f))))
+                        },
+                        onChangeFinished = { b ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f)))
+                            }
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Curve",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (style.refraction * 100f).coerceIn(0f, 400f),
+                        range = 0f..400f,
+                        isModified = kotlin.math.abs(style.refraction - GlassStyle.DEFAULT.refraction) > 0.02f,
+                        onReset = {
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(refraction = GlassStyle.DEFAULT.refraction))
+                            }
+                        },
+                        onPreviewChange = { p ->
+                            activity.previewConfig(config.copy(glassStyle = style.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f))))
+                        },
+                        onChangeFinished = { p ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f)))
+                            }
+                        },
+                    )
+                    MiuixColorRow("Tint color", style.color) {
+                        activity.openColorPicker(style.color) { c ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(color = c or (0xFF shl 24)))
+                            }
+                        }
+                    }
+                    MiuixSliderRow(
+                        label = "Opaqueness",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (style.opaqueness * 100f).coerceIn(0f, 100f),
+                        range = 0f..100f,
+                        isModified = kotlin.math.abs(style.opaqueness - GlassStyle.DEFAULT.opaqueness) > 0.005f,
+                        onReset = {
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(opaqueness = GlassStyle.DEFAULT.opaqueness))
+                            }
+                        },
+                        onPreviewChange = { p ->
+                            activity.previewConfig(config.copy(glassStyle = style.copy(opaqueness = (p / 100f).coerceIn(0f, 1f))))
+                        },
+                        onChangeFinished = { p ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(opaqueness = (p / 100f).coerceIn(0f, 1f)))
+                            }
+                        },
+                    )
+                    MiuixColorRow("Opaque color", style.opaqueColor) {
+                        activity.openColorPicker(style.opaqueColor) { c ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(opaqueColor = c or (0xFF shl 24)))
+                            }
+                        }
+                    }
+                }
             }
             AnimatedVisibility(
                 visible = config.theme.isMaterialYou,
@@ -1023,11 +1103,9 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     when (config.shader) {
                         "stock" -> {
                             val s = config.stock
-                            if (s.preset == "tint") {
-                                MiuixColorRow("Color", s.tint) {
-                                    activity.openColorPicker(s.tint) { c ->
-                                        activity.writeConfig { it.copy(stock = it.stock.copy(tint = c)) }
-                                    }
+                            MiuixColorRow("Color", s.resolvedTint) {
+                                activity.openColorPicker(s.resolvedTint) { c ->
+                                    activity.writeConfig { it.copy(stock = it.stock.copy(preset = "tint", tint = c)) }
                                 }
                             }
                         }
@@ -1055,6 +1133,10 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                             c.copy(metal = c.metal.copy(tint = (c.metal.tint and 0xFFFFFF) or (MetalConfig().tint and 0xFF000000.toInt())))
                                         }
                                     },
+                                    onPreviewChange = { p ->
+                                        val alpha = (p.roundToInt() * 2.55f).roundToInt() shl 24
+                                        activity.previewConfig(config.copy(metal = m.copy(tint = (m.tint and 0xFFFFFF) or alpha)))
+                                    },
                                     onChange = { p ->
                                         val alpha = (p.roundToInt() * 2.55f).roundToInt() shl 24
                                         activity.writeConfig { c ->
@@ -1070,6 +1152,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 1f..10f,
                                 isModified = kotlin.math.abs(m.repetition - MetalConfig().repetition) > 0.01f,
                                 onReset = { activity.writeConfig { it.copy(metal = it.metal.copy(repetition = MetalConfig().repetition)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(metal = m.copy(repetition = (v * 10f).roundToInt() / 10f))) },
                                 onChange = { v -> activity.writeConfig { it.copy(metal = it.metal.copy(repetition = (v * 10f).roundToInt() / 10f)) } },
                             )
                             MiuixSliderRow(
@@ -1079,6 +1162,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0f..360f,
                                 isModified = m.angle != MetalConfig().angle,
                                 onReset = { activity.writeConfig { it.copy(metal = it.metal.copy(angle = MetalConfig().angle)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(metal = m.copy(angle = v.roundToInt()))) },
                                 onChange = { v -> activity.writeConfig { it.copy(metal = it.metal.copy(angle = v.roundToInt())) } },
                             )
                             MiuixSliderRow(
@@ -1088,6 +1172,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0f..100f,
                                 isModified = kotlin.math.abs(m.distortion - MetalConfig().distortion) > 0.005f,
                                 onReset = { activity.writeConfig { it.copy(metal = it.metal.copy(distortion = MetalConfig().distortion)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(metal = m.copy(distortion = v.roundToInt() / 100f))) },
                                 onChange = { v -> activity.writeConfig { it.copy(metal = it.metal.copy(distortion = v.roundToInt() / 100f)) } },
                             )
                         }
@@ -1114,6 +1199,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0f..360f,
                                 isModified = b.rotation != BendsConfig().rotation,
                                 onReset = { activity.writeConfig { it.copy(bends = it.bends.copy(rotation = BendsConfig().rotation)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(bends = b.copy(rotation = v.roundToInt()))) },
                                 onChange = { v -> activity.writeConfig { it.copy(bends = it.bends.copy(rotation = v.roundToInt())) } },
                             )
                             MiuixSliderRow(
@@ -1123,6 +1209,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0.2f..5f,
                                 isModified = kotlin.math.abs(b.scale - BendsConfig().scale) > 0.01f,
                                 onReset = { activity.writeConfig { it.copy(bends = it.bends.copy(scale = BendsConfig().scale)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(bends = b.copy(scale = (v * 10f).roundToInt() / 10f))) },
                                 onChange = { v -> activity.writeConfig { it.copy(bends = it.bends.copy(scale = (v * 10f).roundToInt() / 10f)) } },
                             )
                             MiuixSliderRow(
@@ -1132,6 +1219,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0.1f..5f,
                                 isModified = kotlin.math.abs(b.frequency - BendsConfig().frequency) > 0.01f,
                                 onReset = { activity.writeConfig { it.copy(bends = it.bends.copy(frequency = BendsConfig().frequency)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(bends = b.copy(frequency = (v * 10f).roundToInt() / 10f))) },
                                 onChange = { v -> activity.writeConfig { it.copy(bends = it.bends.copy(frequency = (v * 10f).roundToInt() / 10f)) } },
                             )
                             MiuixSliderRow(
@@ -1141,6 +1229,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 1f..20f,
                                 isModified = kotlin.math.abs(b.bandWidth - BendsConfig().bandWidth) > 0.01f,
                                 onReset = { activity.writeConfig { it.copy(bends = it.bends.copy(bandWidth = BendsConfig().bandWidth)) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(bends = b.copy(bandWidth = (v * 10f).roundToInt() / 10f))) },
                                 onChange = { v -> activity.writeConfig { it.copy(bends = it.bends.copy(bandWidth = (v * 10f).roundToInt() / 10f)) } },
                             )
                         }
@@ -1163,6 +1252,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0.65f..2f,
                                 isModified = kotlin.math.abs(config.shaderScale - PanelConfig().shaderScale) > 0.01f,
                                 onReset = { activity.writeConfig { it.copy(shaderScale = PanelConfig().shaderScale) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(shaderScale = (v * 20f).roundToInt() / 20f)) },
                                 onChange = { v -> activity.writeConfig { it.copy(shaderScale = (v * 20f).roundToInt() / 20f) } },
                             )
                             MiuixSliderRow(
@@ -1172,6 +1262,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                                 range = 0f..360f,
                                 isModified = config.shaderRotation != PanelConfig().shaderRotation,
                                 onReset = { activity.writeConfig { it.copy(shaderRotation = PanelConfig().shaderRotation) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(shaderRotation = v.roundToInt())) },
                                 onChange = { v -> activity.writeConfig { it.copy(shaderRotation = v.roundToInt()) } },
                             )
                         }
@@ -2005,7 +2096,7 @@ internal fun MiuixPillsRow(
     val dark = isSystemInDarkTheme()
     val safeIndex = selectedIndex.coerceIn(0, options.size - 1)
     val trackBg = if (dark) Color(0xFF121215) else Color(0xFFECEEF3)
-    val pillBg = if (dark) Color(0xFF34363D) else Color.White
+    val pillBg = MiuixTheme.colorScheme.secondary
     val pillBorder = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
 
     Column(
@@ -2142,13 +2233,12 @@ internal fun MiuixSliderRow(
             onValueChange = { next ->
                 dragging = true
                 live = next
-                onChange?.invoke(next)
                 onPreviewChange?.invoke(next)
             },
             valueRange = range,
             onValueChangeFinished = {
                 dragging = false
-                onChangeFinished?.invoke(live)
+                (onChangeFinished ?: onChange)?.invoke(live)
             },
             modifier = Modifier.fillMaxWidth(),
         )

@@ -85,8 +85,8 @@ object ControlCenter {
      */
     const val SETTLE_MIN_MS = 260L
     const val SETTLE_MAX_MS = 400L
-    const val CLOSE_SETTLE_MIN_MS = 130L
-    const val CLOSE_SETTLE_MAX_MS = 210L
+    const val CLOSE_SETTLE_MIN_MS = SETTLE_MIN_MS
+    const val CLOSE_SETTLE_MAX_MS = SETTLE_MAX_MS
     const val SPEED_MAX = 1.6f
 
     /**

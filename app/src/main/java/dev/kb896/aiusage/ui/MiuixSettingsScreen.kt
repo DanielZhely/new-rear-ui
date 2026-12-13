@@ -377,6 +377,78 @@ private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
         update.checked -> "No newer version found."
         else -> "Check GitHub Releases for a newer version."
     }
+    item(key = "card_credits") {
+        val subtle = MiuixTheme.colorScheme.onSurfaceVariantSummary
+        val linkColor = if (isSystemInDarkTheme()) Color(0xFF5CAEFF) else Color(0xFF196FE8)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = "Made with \u2661 by:",
+                fontSize = 12.sp,
+                color = subtle,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(miuixShape(8.dp))
+                        .clickable {
+                            runCatching {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/DanielZhely")))
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_github),
+                        contentDescription = "GitHub",
+                        tint = linkColor,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "DanielZhely",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = linkColor,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(miuixShape(8.dp))
+                        .clickable {
+                            runCatching {
+                                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.tiktok.com/@xiaomi17promax_hype")))
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = ImageVector.vectorResource(R.drawable.ic_tiktok),
+                        contentDescription = "TikTok",
+                        tint = linkColor,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "@xiaomi17promax_hype",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = linkColor,
+                    )
+                }
+            }
+        }
+    }
     item(key = "card_updates") {
         MiuixSectionCard(title = "Updates") {
             Column(
@@ -638,7 +710,86 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 exit = shrinkVertically() + fadeOut(),
             ) {
                 val style = config.glassStyle ?: GlassStyle.DEFAULT
+                val presets = remember {
+                    listOf(
+                        "Clear" to GlassStyle.DEFAULT,
+                        "Frost" to GlassStyle(blur = 28f, refraction = 0.8f, dispersion = 0.4f, opaqueness = 0.14f),
+                        "Prism" to GlassStyle(blur = 4f, refraction = 2.2f, dispersion = 2.2f),
+                        "Smoked" to GlassStyle(blur = 18f, refraction = 1.1f, dispersion = 0.6f, color = 0xFF141824.toInt(), opaqueness = 0.35f, opaqueColor = 0xFF0A0C12.toInt()),
+                        "Bubble" to GlassStyle(blur = 10f, refraction = 2.6f, dispersion = 1.6f, color = 0xFF7DD3FC.toInt(), opaqueness = 0.10f, opaqueColor = 0xFF38BDF8.toInt()),
+                    )
+                }
+                val activePreset = presets.indexOfFirst { (_, p) ->
+                    kotlin.math.abs(style.blur - p.blur) < 0.5f &&
+                        kotlin.math.abs(style.refraction - p.refraction) < 0.05f &&
+                        kotlin.math.abs(style.dispersion - p.dispersion) < 0.05f &&
+                        style.color == p.color &&
+                        kotlin.math.abs(style.opaqueness - p.opaqueness) < 0.01f &&
+                        style.opaqueColor == p.opaqueColor
+                }
                 Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Glass style",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            if (activePreset < 0) {
+                                Text(
+                                    text = "Custom",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            presets.forEachIndexed { idx, (name, picked) ->
+                                val active = idx == activePreset
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(miuixShape(10.dp))
+                                        .background(
+                                            if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                            else MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f),
+                                        )
+                                        .border(
+                                            width = if (active) 1.5.dp else 1.dp,
+                                            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                                            shape = miuixShape(10.dp),
+                                        )
+                                        .clickable {
+                                            activity.writeConfig { it.copy(glassStyle = picked) }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = name,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     MiuixSliderRow(
                         label = "Blur",
                         valueText = { "${it.roundToInt()} px" },
@@ -680,6 +831,28 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                             activity.writeConfig {
                                 val cur = it.glassStyle ?: GlassStyle.DEFAULT
                                 it.copy(glassStyle = cur.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f)))
+                            }
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Prism",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (style.dispersion * 100f).coerceIn(0f, 250f),
+                        range = 0f..250f,
+                        isModified = kotlin.math.abs(style.dispersion - GlassStyle.DEFAULT.dispersion) > 0.02f,
+                        onReset = {
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(dispersion = GlassStyle.DEFAULT.dispersion))
+                            }
+                        },
+                        onPreviewChange = { p ->
+                            activity.previewConfig(config.copy(glassStyle = style.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f))))
+                        },
+                        onChangeFinished = { p ->
+                            activity.writeConfig {
+                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                                it.copy(glassStyle = cur.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f)))
                             }
                         },
                     )
@@ -1481,6 +1654,28 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
 
     item(key = "general_behavior") {
         MiuixSectionCard(title = "Gestures & power") {
+            MiuixArrowRow(
+                title = "Rear screen timeout",
+                summary = RearTimeout.summary(config.rearTimeoutSeconds),
+                onClick = {
+                    val selected = RearTimeout.OPTIONS
+                        .indexOf(RearTimeout.sanitize(config.rearTimeoutSeconds))
+                        .coerceAtLeast(0)
+                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
+                        title = "Rear screen timeout",
+                        options = RearTimeout.OPTIONS.map { RearTimeout.label(it) },
+                        selected = selected,
+                        onSelect = { idx ->
+                            val chosen = RearTimeout.OPTIONS.getOrElse(idx) { RearTimeout.DEFAULT_SECONDS }
+                            if (chosen == RearTimeout.NEVER) {
+                                activity.activeDialog.value = ActiveDialog.ConfirmNeverTimeout
+                            } else {
+                                activity.writeConfig { it.copy(rearTimeoutSeconds = chosen) }
+                            }
+                        },
+                    )
+                },
+            )
             MiuixSwitchRow(
                 title = "Pocket mode",
                 summary = "Turn the rear screen off when covered in a pocket or bag",
@@ -1505,7 +1700,6 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 activity.activeDialog.value = ActiveDialog.SetupChecklist
             }
             MiuixArrowRow("Troubleshooting & reset") { activity.activeDialog.value = ActiveDialog.Advanced }
-            MiuixArrowRow("Privacy policy") { Privacy.openPolicy(activity) }
         }
     }
 
@@ -1624,6 +1818,7 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                             range = 0f..100f,
                             isModified = kotlin.math.abs(config.clockGlassTint - PanelConfig().clockGlassTint) > 0.005f,
                             onReset = { activity.writeConfig { it.copy(clockGlassTint = PanelConfig().clockGlassTint) } },
+                            onPreviewChange = { p -> activity.previewConfig(config.copy(clockGlassTint = p.roundToInt() / 100f)) },
                             onChange = { p -> activity.writeConfig { it.copy(clockGlassTint = p.roundToInt() / 100f) } },
                         )
                     }

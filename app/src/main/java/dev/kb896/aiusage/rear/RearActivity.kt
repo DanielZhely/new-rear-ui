@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.RearTimeout
 import dev.kb896.aiusage.data.StatePayload
 
 class RearActivity : Activity() {
@@ -260,6 +261,11 @@ class RearActivity : Activity() {
         const val EXTRA_PANEL_AOD = "panelAod"
         /** The shell saw a pull up from under Xiaomi's bottom window: the control centre closes. */
         const val ACTION_CLOSE_CONTROL_CENTER = "dev.kb896.aiusage.CLOSE_CONTROL_CENTER"
+        const val ACTION_CONTROL_CENTER_DRAG = "dev.kb896.aiusage.CONTROL_CENTER_DRAG"
+        const val ACTION_CONTROL_CENTER_RELEASE = "dev.kb896.aiusage.CONTROL_CENTER_RELEASE"
+        const val EXTRA_CC_DY = "cc_dy"
+        const val EXTRA_CC_VELOCITY = "cc_velocity"
+        const val EXTRA_CC_LIFTED = "cc_lifted"
         const val ACTION_OPEN_CONTROL_CENTER = "dev.kb896.aiusage.OPEN_CONTROL_CENTER"
         const val ACTION_OPEN_CONTROL_CENTER_SLIDE = "dev.kb896.aiusage.OPEN_CONTROL_CENTER_SLIDE"
         const val ACTION_OPEN_NOTICES_SLIDE = "dev.kb896.aiusage.OPEN_NOTICES_SLIDE"
@@ -347,7 +353,7 @@ class RearActivity : Activity() {
          * name without reaching for it again, and short enough that a panel left face-up
          * on a desk is not costing a core.
          */
-        const val AWAKE_MS = 30_000L
+        const val AWAKE_MS = 15_000L
         private const val AOD_REFRESH_RATE_CAP = 60f
         /**
          * How long the rear proximity sensor has to stay covered before pocket mode switches
@@ -469,6 +475,12 @@ class RearActivity : Activity() {
                 // Somebody is using the portal sheet over the panel: not a panel to doze.
                 ACTION_PORTAL_POKE -> if (!inAod) armSleep()
                 ACTION_CLOSE_CONTROL_CENTER -> dial.closeControlCenter()
+                ACTION_CONTROL_CENTER_DRAG -> dial.dragControlCenter(intent.getFloatExtra(EXTRA_CC_DY, 0f))
+                ACTION_CONTROL_CENTER_RELEASE -> dial.releaseControlCenter(
+                    intent.getFloatExtra(EXTRA_CC_DY, 0f),
+                    intent.getFloatExtra(EXTRA_CC_VELOCITY, 0f),
+                    intent.getBooleanExtra(EXTRA_CC_LIFTED, true),
+                )
                 ACTION_OPEN_CONTROL_CENTER -> dial.openControlCenter()
                 ACTION_OPEN_CONTROL_CENTER_SLIDE -> dial.openControlCenterBySlide(intent.getFloatExtra(EXTRA_SLIDE_DIR, 1f))
                 ACTION_BACK_LOCK -> dial.backLocked = intent.getBooleanExtra(EXTRA_BACK_LOCKED, true)
@@ -757,7 +769,7 @@ class RearActivity : Activity() {
             // Arriving during the double tap's dim it is a wake, as it would be in the dark:
             // the dim called off and the slider up (lockPanel). Left alone it was shown under
             // the veil — the hold refused while the dim runs — and went dark with the display.
-            if (sleepStage.dimming) lockPanel()
+            if (sleepStage.dimming) lockPanel(guardPage = true)
             window.decorView.removeCallbacks(restorePanel)
             awaitingDoze = false
             holdScreen(true)
@@ -802,7 +814,7 @@ class RearActivity : Activity() {
                 addAction(ACTION_AOD_SLEEP_FAILED)
                 addAction(ACTION_ENTER_AOD)
                 addAction(ACTION_AOD_UNLOCK_TIMEOUT)
-                addAction(ACTION_MIRROR_SYNC); addAction(ACTION_PORTAL_POKE); addAction(ACTION_PORTAL_STEP_BACK); addAction(ACTION_CLOSE_CONTROL_CENTER); addAction(ACTION_OPEN_CONTROL_CENTER); addAction(ACTION_OPEN_CONTROL_CENTER_SLIDE); addAction(ACTION_BACK_LOCK); addAction(ACTION_RECORDING)
+                addAction(ACTION_MIRROR_SYNC); addAction(ACTION_PORTAL_POKE); addAction(ACTION_PORTAL_STEP_BACK); addAction(ACTION_CLOSE_CONTROL_CENTER); addAction(ACTION_CONTROL_CENTER_DRAG); addAction(ACTION_CONTROL_CENTER_RELEASE); addAction(ACTION_OPEN_CONTROL_CENTER); addAction(ACTION_OPEN_CONTROL_CENTER_SLIDE); addAction(ACTION_BACK_LOCK); addAction(ACTION_RECORDING)
                 addAction(ACTION_PORTAL_COVERED)
                 addAction(ACTION_NOTIFICATION_REMOVED); addAction(ACTION_NOTIFICATIONS_ACTIVE)
                 addAction(ACTION_LIVE); addAction(ACTION_LIVE_REMOVED)
@@ -831,18 +843,35 @@ class RearActivity : Activity() {
         }
         if (!calibrating) {
             val decoded = StatePayload.decode(payload)
+            val timeoutChanged = dial.config.rearTimeoutSeconds != decoded.config.rearTimeoutSeconds
             dial.config = decoded.config
             dial.state = decoded.state
             dial.weather = decoded.weather
             // Table perimeter lights are removed; ensure no sensor listener stays active.
             tableWatch(false)
             liveKeepAwake = decoded.config.liveKeepAwake
+            if (decoded.config.skipWakeSlider && (dial.isLocked || guardedAfterWake || dial.wakeBlackout)) {
+                guardedAfterWake = false
+                aodSliderRevealed = false
+                lastLockedAodTapAt = 0L
+                lastLockedAodTapRaisedSlider = false
+                lockedAodTapDown = false
+                sleepStage.unlocked(bySwipe = true)
+                dial.clearWakeBlackoutImmediately()
+                dial.sleepBackdropFade = 0f
+                if (dial.isLocked) {
+                    unlockingBySpent = true
+                    try { dial.unlock() } finally { unlockingBySpent = false }
+                }
+            }
             if (aodOn != decoded.config.alwaysOn) {
                 aodOn = decoded.config.alwaysOn
                 // Switched off under a panel in always-on: the slider is always-on's, and goes
                 // with it. Left up, it ran out a second and a half later as a spent lock, let
                 // go of the display and the back went dark — keep awake or not.
                 if (!aodOn && inAod) { exitAod(); dial.unlock() }
+                armSleep()
+            } else if (timeoutChanged) {
                 armSleep()
             }
             calibrationView.geometry = PanelGeometry.of(decoded.config.effectiveRingLayout)
@@ -867,11 +896,12 @@ class RearActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun lockPanel() {
+    private fun lockPanel(guardPage: Boolean = false) {
         // During the double tap's dim this is a wake like one in the dark: the dim is called
         // off first, or the hold below is refused (holdScreen) and the card is shown under
         // the veil, to go dark with the display a few seconds later.
-        if (sleepStage.dimming) endDim(off = false)
+        val wasDimming = sleepStage.dimming
+        if (wasDimming) endDim(off = false)
         // CALL OFF ANY RESTORE ALREADY IN FLIGHT. A lock that expired a moment ago has a
         // hand-back queued for a few seconds' time, and a notification arriving inside
         // that window would otherwise be shown for a second and then have the panel
@@ -880,6 +910,16 @@ class RearActivity : Activity() {
         window.decorView.removeCallbacks(restorePanel)
         awaitingDoze = false
         holdScreen(true)
+        if (dial.config.skipWakeSlider) {
+            guardedAfterWake = false
+            armSleep()
+            return
+        }
+        if (guardPage || wasDimming) {
+            guardedAfterWake = true
+            dial.wakeBlackout = true
+            dial.sleepSliderAlpha = 1f
+        }
         dial.lock()
     }
 
@@ -930,6 +970,7 @@ class RearActivity : Activity() {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (aodOn && inAod) {
+                    if (dial.isLocked && dial.lockBand().contains(e.x, e.y)) return false
                     aodDoubleTapConsumed = true
                     window.decorView.removeCallbacks(directAodWake)
                     directAodWakeAt = 0L
@@ -976,8 +1017,13 @@ class RearActivity : Activity() {
         if (touchCovered) return true
         dial.toPanel(ev) // real pixels into panel units — the Pro Max's display is larger
         if (aodOn && inAod && dial.isLocked && !aodSleepRequested) {
+            val onSliderBand = ev.actionMasked == MotionEvent.ACTION_DOWN && dial.lockBand().contains(ev.x, ev.y)
             when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
+                MotionEvent.ACTION_DOWN -> if (onSliderBand) {
+                    lastLockedAodTapAt = 0L
+                    lastLockedAodTapRaisedSlider = false
+                    lockedAodTapDown = false
+                } else {
                     val isSecondTap = lastLockedAodTapAt != 0L &&
                         ev.eventTime - lastLockedAodTapAt <= android.view.ViewConfiguration.getDoubleTapTimeout() &&
                         kotlin.math.hypot(
@@ -1077,12 +1123,9 @@ class RearActivity : Activity() {
                         aodTapDown = false
                         if (tapped) {
                             if (dial.config.skipWakeSlider) {
-                                directAodWakeAt = ev.eventTime
                                 window.decorView.removeCallbacks(directAodWake)
-                                window.decorView.postDelayed(
-                                    directAodWake,
-                                    android.view.ViewConfiguration.getDoubleTapTimeout().toLong(),
-                                )
+                                directAodWakeAt = 0L
+                                exitAod()
                             } else {
                                 dial.lock()
                                 aodSliderRevealed = true
@@ -1176,7 +1219,7 @@ class RearActivity : Activity() {
         if (!aodSleepRequested) return
         aodSleepRequested = false
         aodSleepWentDark = false
-        if (aodOn && inAod && !dial.config.skipWakeSlider && !dial.isLocked) {
+        if (aodOn && inAod && !dial.config.skipWakeSlider && !frontLocked() && !dial.isLocked) {
             dial.lock()
             aodSliderRevealed = true
             updateAodRefreshRate()
@@ -1337,6 +1380,7 @@ class RearActivity : Activity() {
         sleepStage.reset()
         val restoreWakeSlider = !off && !dial.config.skipWakeSlider
         if (restoreWakeSlider) {
+            guardedAfterWake = true
             dial.sleepBackdropFade = 1f
             dial.wakeBlackout = true
             dial.lock()
@@ -1511,6 +1555,16 @@ class RearActivity : Activity() {
 
     private fun enterAod() {
         if (inAod) return
+        if (sleepStage.dimming) {
+            sleepStage.reset()
+            dimAnimator?.cancel()
+            dimAnimator = null
+            veil?.let { v ->
+                v.alpha = 0f
+                (v.parent as? ViewGroup)?.removeView(v)
+            }
+            dial.sleepBackdropFade = 0f
+        }
         inAod = true
         aodSleepRequested = false
         aodSleepWentDark = false
@@ -1686,9 +1740,9 @@ class RearActivity : Activity() {
         if (!restore) return
         Log.i(TAG, "pocket: out of it — back as it was, the slider up${if (guest) " (a guest on top: no slider over it)" else ""}")
         if (!guest && !inAod) {
-            guardedAfterWake = true
-            // lockPanel: a spent lock's hand-back called off, the hold back, the slider up
-            lockPanel()
+            guardedAfterWake = !dial.config.skipWakeSlider
+            // lockPanel: a spent lock's hand-back called off, the hold back, the slider up if enabled
+            lockPanel(guardPage = !dial.config.skipWakeSlider)
         }
         // Lit already (somebody lit it in the pocket, and the holds were refused) the
         // display-state edge has been and gone: the hold is taken here. Dark, the edge to
@@ -1713,6 +1767,7 @@ class RearActivity : Activity() {
      */
     private val sleepPanel = Runnable {
         if (covered) return@Runnable
+        if (timeoutMs() <= 0L) return@Runnable
         // On the live activities' panel, and asked to stay: look again in another while.
         if (liveKeepAwake && !inAod && dial.liveShowing) { armSleep(); return@Runnable }
         // An alarm ringing or a call coming in: lit for as long as it is.
@@ -1726,6 +1781,8 @@ class RearActivity : Activity() {
         if (aodOn) enterAod() else holdScreen(false)
     }
 
+    private fun timeoutMs(): Long = RearTimeout.ms(dial.config.rearTimeoutSeconds)
+
     /**
      * Start the countdown again, or cancel it outright if the panel is meant to stay up.
      *
@@ -1734,7 +1791,9 @@ class RearActivity : Activity() {
     private fun armSleep() {
         window.decorView.removeCallbacks(sleepPanel)
         if (covered) return
-        window.decorView.postDelayed(sleepPanel, AWAKE_MS)
+        val delayMs = timeoutMs()
+        if (delayMs <= 0L) return
+        window.decorView.postDelayed(sleepPanel, delayMs)
     }
 
     /**

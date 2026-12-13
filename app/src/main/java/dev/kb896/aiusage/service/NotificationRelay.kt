@@ -62,6 +62,15 @@ class NotificationRelay : NotificationListenerService() {
             // The live activities already under way: the back is told of them now.
             if (ConfigStore(this).load().liveActivities) all.forEach { runCatching { live(it) } }
         }
+        pruneOrphanLivePictures()
+    }
+
+    private fun pruneOrphanLivePictures() {
+        runCatching {
+            val keep = liveKeys.mapTo(HashSet()) { livePicture(it).name }
+            filesDir.listFiles { _, name -> name.startsWith("live-") && name.endsWith(".png") }
+                ?.forEach { if (it.name !in keep) it.delete() }
+        }
     }
 
     /** The notifications now showing as live activities, by key: so one that stops being live, or goes, is taken off the back. */
@@ -340,10 +349,22 @@ class NotificationRelay : NotificationListenerService() {
         }
     }
 
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     override fun onListenerDisconnected() {
         RelayWatch.connected = false
+        mainHandler.removeCallbacksAndMessages(null)
         if (matchingRegistered) runCatching { unregisterReceiver(matching) }
         matchingRegistered = false
+        if (debugRegistered) runCatching { unregisterReceiver(debugUnbind) }
+        debugRegistered = false
+        liveKeys.clear()
+        urgentWasDark.clear()
+        callAnswers.clear()
+        answeredHere.clear()
+        silenced.clear()
+        focusKeys.clear()
+        leftAt.clear()
     }
 
     // ---- matching the front (PanelConfig.matchFrontNotifications) ----
@@ -577,7 +598,7 @@ class NotificationRelay : NotificationListenerService() {
         // back first, with nothing there to remove, and this card after it — to stay for good,
         // on the front there being nothing left to dismiss.
         val asked = android.os.SystemClock.elapsedRealtime()
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        mainHandler.postDelayed({
             val left = leftAt[sbn.key]
             if (config.matchFrontNotifications && left != null && left >= asked) return@postDelayed
             relay(app, sbn, title, body, next, config)

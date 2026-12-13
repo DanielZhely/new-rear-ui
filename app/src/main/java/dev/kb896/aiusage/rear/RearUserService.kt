@@ -7,6 +7,7 @@ import dev.kb896.aiusage.BuildConfig
 import dev.kb896.aiusage.IRearEvents
 import dev.kb896.aiusage.IRearService
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.RearTimeout
 import dev.kb896.aiusage.data.StatePayload
 import dev.kb896.aiusage.rear.SurfaceDump.Where
 import java.io.BufferedReader
@@ -1080,6 +1081,11 @@ class RearUserService : IRearService.Stub {
             portalFrameColor = config.portalFrameColor
             lockedNoticeText = config.lockedNoticeText
             swapTopPulls = config.swapTopPulls
+            val nextTimeoutMs = RearTimeout.ms(config.rearTimeoutSeconds)
+            if (rearTimeoutMs != nextTimeoutMs) {
+                rearTimeoutMs = nextTimeoutMs
+                syncGuestHold()
+            }
             synchronized(sheetLock) { gestures?.swapTopPulls = swapTopPulls }
             controlCenter.swapTopPulls = swapTopPulls
             notices.swapTopPulls = swapTopPulls
@@ -2928,6 +2934,7 @@ class RearUserService : IRearService.Stub {
             backChevron.touch(e) { from.onBackBand && forwardOpen() }
             for (a in actions) if (sheetAction(a, e.atMs)) back = true
             if (e is RearTouches.Down) {
+                if (panelCcDragging && !panelControlCenter) panelCcDragging = false
                 // Something may change on the guest: its edge is read again soon.
                 strip.poke()
                 touchDownX = e.x
@@ -2964,6 +2971,7 @@ class RearUserService : IRearService.Stub {
 
     private val holdLock = Any()
     private val guestHold = GuestHold()
+    @Volatile private var rearTimeoutMs: Long = RearActivity.AWAKE_MS
     private val backLock = DisplayWakeLock("AiUsage:guest-hold")
     private val backGuard = BackGuard()
     /**
@@ -3048,12 +3056,14 @@ class RearUserService : IRearService.Stub {
                     doubleTapAt = if (backGuard.on || onPrivate) 0L else lastDoubleTapAt,
                     now = now,
                     appHolding = onPrivate && privateAppHolds,
+                    holdMs = rearTimeoutMs,
                 )
                 when (s.act) {
                     GuestHold.Act.TAKE -> if (backLock.acquire(display)) {
                         guestHold.taken()
                         holdTaken = true
-                        Log.i(TAG, "portal: holding the back lit, ${GuestHold.HOLD_MS / 1000} s past the last touch")
+                        val desc = if (rearTimeoutMs <= 0L) "until locked/sleep" else "${rearTimeoutMs / 1000} s past the last touch"
+                        Log.i(TAG, "portal: holding the back lit, $desc")
                     }
                     GuestHold.Act.LET_GO -> {
                         // Ran out: HyperOS's own ten seconds from here, bright and then dim, as
@@ -3347,10 +3357,26 @@ class RearUserService : IRearService.Stub {
             // Only a pull from the bottom band opens the sheet: a drag that began on a sheet
             // since gone (the rear dozed, the layers died) opens nothing.
             } else if (!a.onSheet) openSheet(a.y, atMs)
-            is EdgeGestures.Action.PullMove -> if (driving && sheetAlive()) shellSheet?.position(motion.drag(a.y, atMs))
-            is EdgeGestures.Action.PullEnd -> if (driving) {
-                driving = false
-                if (sheetAlive()) { motion.release(a.y, atMs); afterMotion(atMs) }
+            is EdgeGestures.Action.PullMove -> when {
+                panelCcDragging -> {
+                    val ms = (atMs - panelCcLastAt).coerceAtLeast(1L)
+                    panelCcVelocity = 0.6f * ((a.y - panelCcLastY) / ms) + 0.4f * panelCcVelocity
+                    panelCcLastY = a.y
+                    panelCcLastAt = atMs
+                    runCatching { events?.onPanelControlCenterDrag(a.y - touchDownY) }
+                }
+                driving && sheetAlive() -> shellSheet?.position(motion.drag(a.y, atMs))
+            }
+            is EdgeGestures.Action.PullEnd -> {
+                if (panelCcDragging) {
+                    panelCcDragging = false
+                    val v = if (atMs - panelCcLastAt > 80L) 0f else panelCcVelocity
+                    runCatching { events?.onPanelControlCenterRelease(a.y - touchDownY, v, true) }
+                }
+                if (driving) {
+                    driving = false
+                    if (sheetAlive()) { motion.release(a.y, atMs); afterMotion(atMs) }
+                }
             }
             is EdgeGestures.Action.SlideStart -> if (sheetAlive()) slideStart(a.x, atMs)
             is EdgeGestures.Action.SlideMove -> if (sheetAlive()) slideMove(a.x, atMs)
@@ -3378,6 +3404,10 @@ class RearUserService : IRearService.Stub {
                 if (sheetAlive()) tap(a.x, a.y, atMs)
             }
             EdgeGestures.Action.Cancel -> {
+                if (panelCcDragging) {
+                    panelCcDragging = false
+                    runCatching { events?.onPanelControlCenterRelease(0f, 0f, false) }
+                }
                 stoppedGlideOnDown = false
                 setPressed(-1)
                 if (sheetAlive()) steady(atMs)
@@ -3405,9 +3435,13 @@ class RearUserService : IRearService.Stub {
         // tap was the only way back to the clock, and nobody could know of it (a user, 2026-11-09).
         if (cameraUp()) { closeCameraFromBack("the portal's pull"); return }
         // The panel's control centre down: this pull is the swipe up closing it, which Xiaomi's
-        // bottom window kept from the panel. It closes; no sheet.
+        // bottom window kept from the panel. Track the finger 1:1 like opening; no sheet.
         if (panelControlCenter && guest?.sheetOnTop != true) {
-            runCatching { events?.onPanelCloseControlCenter() }
+            panelCcDragging = true
+            panelCcLastY = y
+            panelCcLastAt = atMs
+            panelCcVelocity = 0f
+            runCatching { events?.onPanelControlCenterDrag(y - touchDownY) }
             return
         }
         if (!pullOpens()) { Log.i(TAG, "portal sheet: the panel is guarded (lock slider / always-on / control centre) — no sheet over it"); return }
@@ -3470,6 +3504,10 @@ class RearUserService : IRearService.Stub {
 
     /** The panel's control centre is down (IRearService.setPanelControlCenter). */
     @Volatile private var panelControlCenter = false
+    private var panelCcDragging = false
+    private var panelCcLastY = 0f
+    private var panelCcLastAt = 0L
+    private var panelCcVelocity = 0f
 
     // -- screenshots and recordings of the back --------------------------------------------
     //

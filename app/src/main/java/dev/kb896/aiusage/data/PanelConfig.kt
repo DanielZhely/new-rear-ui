@@ -194,6 +194,7 @@ data class GlassStyle(
     val outlineColor: Int = 0xFFFFFFFF.toInt(),
     val opaqueness: Float = 0f,
     val opaqueColor: Int = 0xFFFFFFFF.toInt(),
+    val dispersion: Float = 1f,
 ) {
     /** The colour at its intensity: up to fully opaque at 200%. */
     fun tint(): Int =
@@ -531,6 +532,8 @@ data class PanelConfig(
     val alwaysOn: Boolean = false,
     /** Wake straight to the main panel instead of showing the unlock slider after AOD or sleep. */
     val skipWakeSlider: Boolean = false,
+    /** Rear screen sleep timeout in seconds ([RearTimeout.OPTIONS]; [RearTimeout.NEVER] stays on). */
+    val rearTimeoutSeconds: Int = RearTimeout.DEFAULT_SECONDS,
     /** In always-on, the battery level above the clock. */
     val aodBattery: Boolean = false,
     /**
@@ -1014,5 +1017,40 @@ data class PanelConfig(
             0xFFFFFF78.toInt() to Panel.Palette.PERSONAL,
         ).entries.associate { (old, new) -> old.toString() to new.toString() }
         private val OLD_COLOR_VALUE = Regex("""(?<=[:\[,])-?\d+(?=[,\]\}])""")
+    }
+}
+
+/** Rear screen sleep timeout presets, in seconds (0 = never). */
+object RearTimeout {
+    const val DEFAULT_SECONDS = 15
+    const val NEVER = 0
+    val OPTIONS = listOf(5, 10, 15, 30, 60, 120, 180, 300, 600, NEVER)
+
+    fun sanitize(seconds: Int): Int = if (seconds in OPTIONS) seconds else DEFAULT_SECONDS
+
+    /** Timeout in milliseconds, or -1L when set to [NEVER]. */
+    fun ms(seconds: Int): Long {
+        val clean = sanitize(seconds)
+        return if (clean == NEVER) -1L else clean * 1_000L
+    }
+
+    fun label(seconds: Int): String = when (val clean = sanitize(seconds)) {
+        NEVER -> "Never"
+        60 -> "1 min"
+        120 -> "2 min"
+        180 -> "3 min"
+        300 -> "5 min"
+        600 -> "10 min"
+        else -> "${clean}s"
+    }
+
+    fun summary(seconds: Int): String = when (val clean = sanitize(seconds)) {
+        NEVER -> "Never (keeps rear screen always on)"
+        60 -> "1 minute"
+        120 -> "2 minutes"
+        180 -> "3 minutes"
+        300 -> "5 minutes"
+        600 -> "10 minutes"
+        else -> "$clean seconds"
     }
 }

@@ -72,11 +72,12 @@ class GuestHold {
         doubleTapAt: Long,
         now: Long,
         appHolding: Boolean = false,
+        holdMs: Long = HOLD_MS,
     ): Step {
         val down = rearLit != true || dozing || pocketed
         if (!guestOnTop) appHeldAt = 0L
         else if (appHolding && !down) appHeldAt = now
-        return decide(guestOnTop, down, rearLit, dozing, pocketed, maxOf(lastTouchAt, appHeldAt), doubleTapAt, now)
+        return decide(guestOnTop, down, rearLit, dozing, pocketed, maxOf(lastTouchAt, appHeldAt), doubleTapAt, now, holdMs)
     }
 
     private fun decide(
@@ -88,25 +89,28 @@ class GuestHold {
         lastTouchAt: Long,
         doubleTapAt: Long,
         now: Long,
+        holdMs: Long,
     ): Step {
         if (guestOnTop && down) spentTouchAt = lastTouchAt
+        val neverTimeout = holdMs <= 0L
         val sinceTouch = now - lastTouchAt
         val sinceDoubleTap = if (doubleTapAt == 0L) Long.MAX_VALUE else now - doubleTapAt
         var recheck = NO_RECHECK
-        val ranOut = guestOnTop && !down && lastTouchAt > spentTouchAt && sinceTouch >= HOLD_MS
+        val ranOut = !neverTimeout && guestOnTop && !down && lastTouchAt > spentTouchAt && sinceTouch >= holdMs
         val why = when {
             !guestOnTop -> "no guest on top"
             dozing -> "asleep on purpose"
             pocketed -> "in a pocket"
             rearLit != true -> "the back is dark"
             lastTouchAt <= spentTouchAt -> "no touch since"
-            sinceTouch >= HOLD_MS -> "${HOLD_MS / 1000} s past the last touch"
+            !neverTimeout && sinceTouch >= holdMs -> "${holdMs / 1000} s past the last touch"
             sinceDoubleTap < QUIET_MS -> {
                 recheck = QUIET_MS - sinceDoubleTap
                 "a double tap"
             }
+            neverTimeout -> null
             else -> {
-                recheck = HOLD_MS - sinceTouch
+                recheck = holdMs - sinceTouch
                 null
             }
         }

@@ -39,9 +39,19 @@ object BackNotices {
     }
 
     private fun loadIcon(context: Context, pkg: String) {
-        if (pkg !in icons) runCatching {
+        if (pkg in icons) return
+        if (icons.size >= 32) {
+            val active = items.mapTo(HashSet()) { it.pkg }
+            icons.keys.retainAll(active)
+            if (icons.size >= 32) icons.clear()
+        }
+        runCatching {
             val bmp = context.packageManager.getApplicationIcon(pkg).toBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
-            icons[pkg] = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            try {
+                icons[pkg] = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            } finally {
+                bmp.recycle()
+            }
         }
     }
 

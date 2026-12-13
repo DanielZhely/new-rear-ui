@@ -259,7 +259,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             // sides always fade, so a column part-way in is not cut off hard.
             // The dome fades its own edges, all four (drawDome): not the grid's sides over them.
             val paging = layout.pages > 1 && dome == null
-            val drawLeft = if (paging) 0f else layout.pagesLeft
+            val drawLeft = if (paging || dome != null) 0f else layout.pagesLeft
             faded(canvas, drawLeft, layout.left, sides = paging, top = PortalSheet.topFade(scroll)) { c ->
                 drawUpper(c, dy, g, layout, page, icons, labels, guestOnTop, pressed, guestIcon, names, drawLeft)
             }
@@ -682,6 +682,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         // picture over it, whole in the middle and gone by the edge. The blur needs a hardware
         // canvas (a RenderNode with a RenderEffect); on a software one the fade alone.
         val l = area.left; val t0 = area.top + dy; val r = area.right; val b = area.bottom + dy
+        // Extend the layer and DST_IN rects to x=0 (behind the lenses) and pad vertical
+        // bounds so subpixel rounding on saveLayer vs non-AA drawRect never leaves an unmasked
+        // 1px icon hairline at area.left or top/bottom during arrival.
+        val ml = 0f
+        val mt = kotlin.math.floor(t0.toDouble()).toFloat() - 2f
+        val mb = kotlin.math.ceil(b.toDouble()).toFloat() + 2f
         // The sheet's buttons stand over the dome: under each the dome is not drawn as it is but
         // blurred right down and dimmed (below), so the button's name is read against a soft
         // ground, not against icons (the owner, 2026-11-10).
@@ -691,13 +697,13 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             domeButtons.addRoundRect(bx.left, bx.top + dy, bx.right, bx.bottom + dy, rad, rad, Path.Direction.CW)
         }
         canvas.save()
-        canvas.clipRect(l, t0, r, b)
+        canvas.clipRect(ml, t0, r, b)
         if (layout.buttons.isNotEmpty()) canvas.clipOutPath(domeButtons)
         domeMasks(area, dy)
-        val layer = canvas.saveLayer(l, t0, r, b, null)
+        val layer = canvas.saveLayer(ml, mt, r, mb, null)
         draw(canvas)
-        maskPaint.shader = domeSharpX; canvas.drawRect(l, t0, r, b, maskPaint)
-        maskPaint.shader = domeSharpY; canvas.drawRect(l, t0, r, b, maskPaint)
+        maskPaint.shader = domeSharpX; canvas.drawRect(ml, mt, r, mb, maskPaint)
+        maskPaint.shader = domeSharpY; canvas.drawRect(ml, mt, r, mb, maskPaint)
         canvas.restoreToCount(layer)
         canvas.restore()
         if (layout.buttons.isNotEmpty()) {

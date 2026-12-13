@@ -376,9 +376,6 @@ float circleMap(float x) {
 }
 
 half4 main(float2 coord) {
-    if (refractionHeight <= 0.001) {
-        return content.eval(coord);
-    }
     half2 p = coord / size * sdfTexSize;
     if (p.x < 0.0 || p.y < 0.0 || p.x >= sdfTexSize.x || p.y >= sdfTexSize.y) {
         return half4(0.0);
@@ -399,7 +396,7 @@ half4 main(float2 coord) {
     float2 n4 = sdfTex.eval(p - float2(0.0, 0.75)).gb * 2.0 - 1.0;
     float2 nSum = n0 + n1 + n2 + n3 + n4;
     float2 normal = length(nSum) > 0.001 ? normalize(nSum) : float2(0.0, 1.0);
-    float intensity = circleMap(1.0 - min(1.0, -sd * 1.3));
+    float intensity = refractionHeight > 0.001 ? circleMap(1.0 - min(1.0, -sd * 1.3)) : 0.0;
     float2 refractedCoord = coord - intensity * refractionHeight * normal;
     half4 color = content.eval(refractedCoord) * v.a;
     float2 lightDir = float2(cos(lightAngle * 3.1415926 / 180.0), sin(lightAngle * 3.1415926 / 180.0));

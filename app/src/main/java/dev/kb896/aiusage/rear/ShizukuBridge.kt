@@ -715,6 +715,20 @@ class ShizukuBridge(private val context: Context) {
         override fun onPanelStepBack() = toPanel(RearActivity.ACTION_PORTAL_STEP_BACK)
 
         override fun onPanelCloseControlCenter() = toPanel(RearActivity.ACTION_CLOSE_CONTROL_CENTER)
+        override fun onPanelControlCenterDrag(dy: Float) {
+            context.sendBroadcast(
+                android.content.Intent(RearActivity.ACTION_CONTROL_CENTER_DRAG).setPackage(context.packageName)
+                    .putExtra(RearActivity.EXTRA_CC_DY, dy),
+            )
+        }
+        override fun onPanelControlCenterRelease(dy: Float, velocity: Float, lifted: Boolean) {
+            context.sendBroadcast(
+                android.content.Intent(RearActivity.ACTION_CONTROL_CENTER_RELEASE).setPackage(context.packageName)
+                    .putExtra(RearActivity.EXTRA_CC_DY, dy)
+                    .putExtra(RearActivity.EXTRA_CC_VELOCITY, velocity)
+                    .putExtra(RearActivity.EXTRA_CC_LIFTED, lifted),
+            )
+        }
         override fun onPanelOpenControlCenter() = toPanel(RearActivity.ACTION_OPEN_CONTROL_CENTER)
         override fun onPanelOpenControlCenterSlide(dir: Float) {
             context.sendBroadcast(

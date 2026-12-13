@@ -23,4 +23,14 @@ class PanelConfigAlwaysOnTest {
         val restored = Json.decodeFromString(PanelConfig.serializer(), saved)
         assertEquals(true, restored.skipWakeSlider)
     }
+
+    @Test
+    fun `rear timeout defaults to 15s and includes never option`() {
+        assertEquals(15, PanelConfig().rearTimeoutSeconds)
+        val old = Json { ignoreUnknownKeys = true }.decodeFromString(PanelConfig.serializer(), "{}")
+        assertEquals(15, old.rearTimeoutSeconds)
+        assertEquals(listOf(5, 10, 15, 30, 60, 120, 180, 300, 600, 0), RearTimeout.OPTIONS)
+        assertEquals(15_000L, RearTimeout.ms(15))
+        assertEquals(-1L, RearTimeout.ms(RearTimeout.NEVER))
+    }
 }

@@ -34,6 +34,7 @@ import dev.kb896.aiusage.data.ArtImport
 import dev.kb896.aiusage.data.BackdropKind
 import dev.kb896.aiusage.data.GlassReactivity
 import dev.kb896.aiusage.data.GlassStyle
+import dev.kb896.aiusage.data.RearTimeout
 import dev.kb896.aiusage.rear.Parallax
 import dev.kb896.aiusage.ui.video.RearSize
 import kotlinx.coroutines.delay
@@ -71,6 +72,7 @@ sealed class ActiveDialog {
     data object Credits : ActiveDialog()
     data object MediaHelp : ActiveDialog()
     data object ConfirmRemoveXiaomiApp : ActiveDialog()
+    data object ConfirmNeverTimeout : ActiveDialog()
     data class RearReport(val text: String) : ActiveDialog()
     data class ChoicePicker(
         val title: String,
@@ -97,7 +99,6 @@ fun MiuixDialogHost(activity: MainActivity) {
             },
         )
         is ActiveDialog.PrivacyNotice -> MiuixPrivacyNoticeDialog(
-            onOpenPolicy = { Privacy.openPolicy(activity) },
             onDismiss = {
                 activity.markPrivacyNoticeSeen()
                 dismiss()
@@ -161,6 +162,18 @@ fun MiuixDialogHost(activity: MainActivity) {
             onConfirm = {
                 dismiss()
                 activity.setXiaomiRearAppPub(installed = false)
+            },
+        )
+        ActiveDialog.ConfirmNeverTimeout -> MiuixConfirmDialog(
+            title = "Keep rear screen always on?",
+            message = "Setting the timeout to Never keeps the rear OLED display lit indefinitely until you turn it off or cover it. " +
+                "This can cause heavy battery drainage and permanent screen damage (burn-in).",
+            confirmText = "Enable Never",
+            danger = true,
+            onCancel = dismiss,
+            onConfirm = {
+                dismiss()
+                activity.writeConfig { it.copy(rearTimeoutSeconds = RearTimeout.NEVER) }
             },
         )
         is ActiveDialog.RearReport -> MiuixDialogShell(
@@ -478,20 +491,13 @@ internal fun MiuixColorPickerDialog(
 
 @Composable
 private fun MiuixPrivacyNoticeDialog(
-    onOpenPolicy: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     MiuixDialogShell(
         title = "Your privacy",
         onDismiss = onDismiss,
         buttons = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                MiuixButton(text = "Privacy policy", onClick = onOpenPolicy, modifier = Modifier.weight(1f))
-                MiuixButton(text = "OK", onClick = onDismiss, modifier = Modifier.weight(1f))
-            }
+            MiuixButton(text = "OK", onClick = onDismiss, modifier = Modifier.fillMaxWidth())
         },
     ) {
         Text(

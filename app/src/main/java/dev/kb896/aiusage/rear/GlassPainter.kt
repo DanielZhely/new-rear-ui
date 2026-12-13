@@ -31,16 +31,19 @@ class GlassPainter {
     private var rootHeight = 0
     private var blurRadius = 0f
     private var curveScale = 1f
+    private var dispersionScale = 1f
     private var opaqueAlpha = 0
     private var opaqueColor = 0xFFFFFFFF.toInt()
 
-    /** Applies the user's [GlassStyle] blur, curve, and opaqueness settings for this frame. */
+    /** Applies the user's [GlassStyle] blur, curve, dispersion, and opaqueness settings for this frame. */
     fun configure(style: GlassStyle?) {
         val nextBlur = style?.blur?.coerceIn(0f, 64f) ?: 0f
         val nextCurve = style?.refraction?.coerceIn(0f, 4f) ?: 1f
-        if (nextBlur != blurRadius || nextCurve != curveScale) {
+        val nextDispersion = style?.dispersion?.coerceIn(0f, 3f) ?: 1f
+        if (nextBlur != blurRadius || nextCurve != curveScale || nextDispersion != dispersionScale) {
             blurRadius = nextBlur
             curveScale = nextCurve
+            dispersionScale = nextDispersion
             lensCache.clear()
         }
         opaqueAlpha = Math.round((style?.opaqueness?.coerceIn(0f, 1f) ?: 0f) * 255f).coerceIn(0, 255)
@@ -267,9 +270,15 @@ class GlassPainter {
         //
         // It also costs nothing to remove: the blur was a second full-size pass over
         // every pane, on a display that redraws at 120Hz while anything is moving.
+        val effectiveAberration = when {
+            dispersionScale <= 0.01f -> 0f
+            aberration > 0f -> (aberration * dispersionScale).coerceIn(0f, 3f)
+            dispersionScale > 1.05f -> ((dispersionScale - 1f) * 0.65f).coerceIn(0f, 2f)
+            else -> 0f
+        }
         paneNode.setRenderEffect(
             when {
-                refract && curveScale > 0.01f -> lensFor(w, h, radius, aberration, rr)
+                refract && curveScale > 0.01f -> lensFor(w, h, radius, effectiveAberration, rr)
                 blurRadius > 0.5f -> RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
                 else -> null
             },

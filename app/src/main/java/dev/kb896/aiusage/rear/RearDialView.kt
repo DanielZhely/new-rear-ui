@@ -474,7 +474,7 @@ class RearDialView(context: Context) : View(context) {
         // front of a large native allocation is the one shape the collector will not
         // hurry over.
         val gs = config.glassStyle
-        val curveScale = gs?.refraction?.coerceIn(0f, 2f) ?: 1f
+        val curveScale = gs?.refraction?.coerceIn(0f, 3f) ?: 1f
         val blurPx = gs?.blur?.coerceIn(0f, 64f) ?: 0f
         val key = "$effectKey|$curveScale|${Math.round(blurPx)}"
         var effect = sdfEffects[key]
@@ -874,8 +874,16 @@ class RearDialView(context: Context) : View(context) {
     private var miniTo = 0f
     private var miniAt = 0L
 
-    /** App icons, kept because the same few apps notify over and over. */
+    /** App icons, kept bounded so long-running sessions never pin every installed app's Drawable forever. */
     private val icons = mutableMapOf<String, android.graphics.drawable.Drawable?>()
+
+    private fun iconFor(pkg: String): android.graphics.drawable.Drawable? = icons[pkg] ?: run {
+        if (icons.size >= 48) icons.clear()
+        runCatching {
+            if ('/' in pkg) context.packageManager.getActivityIcon(android.content.ComponentName.unflattenFromString(pkg)!!)
+            else context.packageManager.getApplicationIcon(pkg)
+        }.getOrNull().also { icons[pkg] = it }
+    }
 
     /** The close button's ring and cross. Anti-aliased: it is the one curve here. */
     private val closePaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1063,6 +1071,12 @@ class RearDialView(context: Context) : View(context) {
     ): Float {
         val leg = legs[key]
         if (leg == null) {
+            if (legs.size > 96) {
+                legs.entries.removeIf {
+                    frameNowMs - it.value.startMs > 30_000L &&
+                        (it.key.startsWith("live:") || it.key.startsWith("aod-badge:"))
+                }
+            }
             legs[key] = Leg(target, target, frameNowMs)
             return target
         }
@@ -1735,15 +1749,19 @@ class RearDialView(context: Context) : View(context) {
     private fun accentOf(pkg: String): Int = badgeAccents[pkg] ?: run {
         // NOT KEPT WHERE THE ICON COULD NOT BE HAD: white was kept for the app from then on, and a
         // call's card was grey whenever its first try had failed (the owner, 2026-11-16).
-        val icon = icons.getOrPut(pkg) { runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull() }
-            ?: return 0xFFFFFFFF.toInt()
+        val icon = iconFor(pkg) ?: return 0xFFFFFFFF.toInt()
+        if (badgeAccents.size >= 48) badgeAccents.clear()
         runCatching {
             val bmp = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
-            icon.setBounds(0, 0, 32, 32)
-            icon.draw(Canvas(bmp))
-            val px = IntArray(32 * 32)
-            bmp.getPixels(px, 0, 32, 0, 0, 32, 32)
-            AodBadges.accent(px)
+            try {
+                icon.setBounds(0, 0, 32, 32)
+                icon.draw(Canvas(bmp))
+                val px = IntArray(32 * 32)
+                bmp.getPixels(px, 0, 32, 0, 0, 32, 32)
+                AodBadges.accent(px)
+            } finally {
+                bmp.recycle()
+            }
         }.getOrDefault(0xFFFFFFFF.toInt()).also { badgeAccents[pkg] = it }
     }
 
@@ -1850,7 +1868,7 @@ class RearDialView(context: Context) : View(context) {
         val ink = extras.color
         for ((i, b) in badges.withIndex()) {
             val k = tag + b.pkg
-            val icon = icons.getOrPut(b.pkg) { runCatching { context.packageManager.getApplicationIcon(b.pkg) }.getOrNull() } ?: continue
+            val icon = iconFor(b.pkg) ?: continue
             // Out of the camera's middle to its place on the rim: as it lands, or — the ones
             // waiting as always-on comes in — one after another from when it began.
             val born = badgeBorn.getOrPut(k) {
@@ -2075,7 +2093,7 @@ class RearDialView(context: Context) : View(context) {
     private val snap: SnapPanel by lazy {
         SnapPanel(object : SnapPanel.Host {
             override fun picture(path: String) = pictureOf(path)
-            override fun icon(pkg: String) = icons.getOrPut(pkg) { runCatching { context.packageManager.getApplicationIcon(pkg) }.getOrNull() }
+            override fun icon(pkg: String) = iconFor(pkg)
             override fun typed(size: Float) = this@RearDialView.typed(size)
             override val face: Paint get() = extras
             override fun ink(light: Float) = liveInk(light)
@@ -2327,7 +2345,7 @@ class RearDialView(context: Context) : View(context) {
         // ITS HEAD IS AN APP'S, AS EVERY LIVE CARD'S (the owner, 2026-11-19, in place of the stars):
         // the icon and name of the app the words were shared out of; this app's own when none is known.
         val iconOf = live.iconPkg.ifEmpty { live.pkg }
-        icons.getOrPut(iconOf) { runCatching { context.packageManager.getApplicationIcon(iconOf) }.getOrNull() }?.let { icon ->
+        iconFor(iconOf)?.let { icon ->
             icon.setBounds(left.toInt(), LIVE_TOP.toInt(), (left + LIVE_ICON).toInt(), (LIVE_TOP + LIVE_ICON).toInt())
             icon.alpha = 255
             icon.draw(canvas)
@@ -3038,14 +3056,7 @@ class RearDialView(context: Context) : View(context) {
 
         // ---- who: the app, the time ----
         val iconOf = live.iconPkg.ifEmpty { live.pkg }
-        icons.getOrPut(iconOf) {
-            runCatching {
-                // "package/class": that screen's own icon — the dialler's, which is not its app's
-                // (HyperOS: Phone and Contacts are one app with two icons).
-                if ('/' in iconOf) context.packageManager.getActivityIcon(android.content.ComponentName.unflattenFromString(iconOf)!!)
-                else context.packageManager.getApplicationIcon(iconOf)
-            }.getOrNull()
-        }?.let { icon ->
+        iconFor(iconOf)?.let { icon ->
             icon.setBounds(left.toInt(), LIVE_TOP.toInt(), (left + LIVE_ICON).toInt(), (LIVE_TOP + LIVE_ICON).toInt())
             icon.alpha = 255
             icon.draw(canvas)
@@ -3614,7 +3625,12 @@ class RearDialView(context: Context) : View(context) {
         var frames = arrayOfNulls<android.graphics.Bitmap>(LiveArrow.STEPS + 1)
     }
     private val liveArrows = HashMap<String, ArrowGlass>()
-    private val arrowWork = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "live-arrow").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 } }
+    private var arrowWork: java.util.concurrent.ExecutorService? = null
+    private fun arrowExecutor(): java.util.concurrent.ExecutorService =
+        arrowWork?.takeIf { !it.isShutdown }
+            ?: java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "live-arrow").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+            }.also { arrowWork = it }
 
     /**
      * What [picture] covers, fitted in the middle of a field's own room (LiveArrow.INNER in
@@ -3680,7 +3696,7 @@ class RearDialView(context: Context) : View(context) {
             val standing = if (now == null) null else st.from?.let {
                 LiveArrow.between(it, now, LiveArrow.step((frameNowMs - st.startMs).toFloat()) / steps.toFloat())
             } ?: now
-            arrowWork.execute {
+            arrowExecutor().execute {
                 val made = runCatching {
                     val coverage = arrowCoverage(picture)
                     val shape = LiveArrow.shape(coverage)
@@ -4212,6 +4228,18 @@ class RearDialView(context: Context) : View(context) {
             context.getSystemService(android.hardware.SensorManager::class.java)
                 ?.unregisterListener(gravityListener)
         }
+        arrowWork?.shutdownNow()
+        arrowWork = null
+        liveArrows.clear()
+        pendingArrows.clear()
+        pendingOver.clear()
+        pendingRings.clear()
+        pendingButtons.clear()
+        pendingClock.clear()
+        sdfFields.values.forEach { it.recycle() }
+        sdfFields.clear()
+        sdfEffects.clear()
+        sdfGlowPaths.clear()
         super.onDetachedFromWindow()
     }
 
@@ -9467,9 +9495,7 @@ class RearDialView(context: Context) : View(context) {
         val left = NOTICE_LEFT + NOTICE_PAD
         val right = Panel.WIDTH - NOTICE_PAD
 
-        val icon = icons.getOrPut(item.pkg) {
-            runCatching { context.packageManager.getApplicationIcon(item.pkg) }.getOrNull()
-        }
+        val icon = iconFor(item.pkg)
         // Bigger, and held further off the right edge than the text is.
         //
         // The strip is clipped by the DISPLAY'S own top-right corner, whose arc centre
@@ -11565,7 +11591,7 @@ class RearDialView(context: Context) : View(context) {
         liveClockCx = cx
         liveClockW = (span + markRoom) * clockFit
         val liveE = awayIn().let { it * it * (3f - 2f * it) }
-        val clockTint = (config.glassStyle?.intensity?.coerceIn(0f, 2f)?.let { it * 0.5f } ?: config.clockGlassTint.coerceIn(0f, 1f)).let { it + (1f - it) * liveE }
+        val clockTint = config.clockGlassTint.coerceIn(0f, 1f).let { it + (1f - it) * liveE }
         val glassClock = digitsKeep > 0.004f && config.theme.isGlass &&
             deferClock(canvas) { c ->
                 val layer = if (digitsKeep < 0.996f) c.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (255 * digitsKeep).toInt()) else -1
@@ -11645,20 +11671,19 @@ class RearDialView(context: Context) : View(context) {
                 // hand too: what the next hand over them bends (PillClockPainter). Null until
                 // the painter has drawn it, or where it cannot be.
                 var lit: android.graphics.RenderNode? = null
+                val gs = config.glassStyle
+                val customTint = gs != null && (gs.color and 0x00FFFFFF) != 0x00FFFFFF
+                val pillInk = if (customTint) colorFor("glass:tint", gs!!.color) else ink
                 pillClock.draw(
-                    c, dial, angles, ink, pillSeconds, pillsKeep, glass = config.theme.isGlass, tintStrength = clockTint,
+                    c, dial, angles, pillInk, pillSeconds, pillsKeep, glass = config.theme.isGlass, tintStrength = clockTint,
                     time = lampSeconds,
                     light = { hand -> lit = litGround(c, lit ?: clockGround(), hand) },
                 ) { cc, r, radius, tint, turn, outline, overLamp ->
-                    // As glassCard draws a card — held, its ambient rim, the ground under it —
-                    // but in the clock's own colour, as the glass figures are: not the Glass
-                    // settings' tint, not the light under it.
+                    // Honor Glass settings' custom tint/opaqueness when customized, else the clock's own tint.
                     drawGlassPane(
                         cc, r, radius, tint, shape = outline,
                         source = (if (overLamp) lit else null) ?: clockGround(),
-                        // Over the lamp no light is split: its bright edge came through the
-                        // hand in coloured fringes (the owner, 2026-11-10: "artifacts").
-                        held = true, aberration = if (overLamp) 0f else Glass.BUTTON_ABERRATION, styled = false, lightTurn = turn,
+                        held = true, aberration = if (overLamp) 0f else Glass.BUTTON_ABERRATION, styled = customTint, lightTurn = turn,
                     )
                 }
             }
@@ -12036,6 +12061,33 @@ class RearDialView(context: Context) : View(context) {
         settleControlCenter(false, controlCenterProgress())
     }
 
+    /** Live bottom-edge drag closing the control centre when intercepted by Xiaomi's bottom window. */
+    fun dragControlCenter(dy: Float) {
+        if (!ccOpen && drag != Drag.CC && ccAt == 0L) return
+        if (ccAt != 0L) {
+            ccOpen = controlCenterProgress() > 0.5f
+            ccAt = 0L
+            ccTo = if (ccOpen) 1f else 0f
+        }
+        val now = SystemClock.uptimeMillis()
+        if (drag != Drag.CC) {
+            drag = Drag.CC
+            ccChase.snap(0f, now)
+        }
+        ccDy = dy
+        invalidate()
+    }
+
+    /** Finish a bottom-edge drag closing the control centre at [dy] and finger [velocity]. */
+    fun releaseControlCenter(dy: Float, velocity: Float, lifted: Boolean) {
+        if (drag != Drag.CC && !ccOpen && ccAt == 0L) return
+        val at = ControlCenter.progress(ccOpen, ccChase.shown.takeIf { !it.isNaN() } ?: dy)
+        val open = if (lifted) ControlCenter.release(ccOpen, dy, velocity) else ccOpen
+        drag = Drag.UNDECIDED
+        ccDy = 0f
+        settleControlCenter(open, at, if (lifted) velocity else 0f)
+    }
+
     /** Shut at once: a lock, always-on. */
     private fun closeControlCenterNow() {
         if (!ccOpen && ccTo == 0f && ccSideAt == 0L && drag != Drag.CC && drag != Drag.CC_SWITCH && drag != Drag.BRIGHT) return
@@ -12086,7 +12138,7 @@ class RearDialView(context: Context) : View(context) {
                         ccOnCell && Math.abs(dy) > Math.abs(dx) -> Drag.BRIGHT
                         else -> Drag.CC
                     }
-                    if (drag == Drag.CC) ccChase.snap(dy, now)
+                    if (drag == Drag.CC) ccChase.snap(0f, now)
                     if (drag == Drag.BRIGHT) {
                         if (brightAuto) {
                             autoStrobeAt = now
@@ -13282,7 +13334,12 @@ class RearDialView(context: Context) : View(context) {
         width: Float = 0f,
         animate: Boolean = true,
     ) {
-        val state = rolls.getOrPut(key) { Roll(text) }
+        val state = rolls[key] ?: run {
+            if (rolls.size > 64) {
+                rolls.entries.removeIf { it.value.leaving == null && it.key.startsWith("aod-badge-n:") }
+            }
+            Roll(text).also { rolls[key] = it }
+        }
         if (text != state.shown) {
             // A first sighting is not a change. getOrPut has already seeded `shown` with
             // the text, so this only fires for a genuine replacement.
@@ -14694,7 +14751,9 @@ class RearDialView(context: Context) : View(context) {
         // again coming out — always, as the videos do with their ease. See SpeedRamp.
         silkSpeed.toward(if (aod || videoPaused || wakeBlackout) 0f else 1f, frameNowMs)
         val speed = silkSpeed.at(frameNowMs)
-        if (silkLastMs != 0L) silkTime += 0.1f * (frameNowMs - silkLastMs) / 1000f * speed
+        if (silkLastMs != 0L) silkTime += 0.1f * (frameNowMs - silkLastMs).coerceIn(0L, 100L) / 1000f * speed
+        if (silkTime >= 3600f && (aod || wakeBlackout || speed <= 0.001f)) silkTime %= 3600f
+        if (silkTime >= 7200f) silkTime %= 3600f
         val moving = speed > 0f || silkSpeed.turning(frameNowMs)
         silkLastMs = if (moving) frameNowMs else 0L
         // The silk's time is a tenth of the wall's, as its original; the bends' is in seconds.

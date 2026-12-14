@@ -128,6 +128,61 @@ class RearDialView(context: Context) : View(context) {
     private val barTrack = Paint().apply { color = Panel.Palette.TRACK }
     private val barFill = Paint()
     private val ray = resources.getDrawable(R.drawable.acrnm_ray, null)
+    private val widgetsRenderer = RearWidgetsRenderer(context)
+    private var widgetsNoticing = 0f
+    private var widgetsDx = 0f
+    private var widgetsDy = 0f
+    private var widgetsFullscreenPresence = 0f
+    private var widgetsFullscreenDx = 0f
+    private var widgetsFullscreenDy = 0f
+    private var widgetsPageWasWanted = false
+    private val widgetsSolidBgPaint = Paint()
+    private var widgetCarouselTarget = 0
+    private var widgetCarouselFloat = 0f
+    private var widgetCarouselFrom = 0f
+    private var widgetCarouselAt = 0L
+    private var widgetCarouselDragging = false
+    private var widgetTapAction = 0
+
+    private fun widgetCarouselCount(nowMs: Long): Int =
+        WidgetLayout.visibleIds(config.widgets, widgetsRenderer.chargingSnapshot(nowMs).plugged).size
+
+    fun setWidgetCarouselIndex(index: Int) {
+        val now = SystemClock.uptimeMillis()
+        val count = widgetCarouselCount(now)
+        val target = index.coerceIn(0, (count - 1).coerceAtLeast(0))
+        if (target == widgetCarouselTarget && !widgetCarouselDragging) return
+        widgetCarouselFrom = currentWidgetCarousel(now)
+        widgetCarouselTarget = target
+        widgetCarouselAt = now
+        widgetCarouselDragging = false
+        invalidate()
+    }
+
+    private fun currentWidgetCarousel(nowMs: Long): Float {
+        val maxIdx = (widgetCarouselCount(nowMs) - 1).coerceAtLeast(0)
+        if (widgetCarouselTarget > maxIdx) widgetCarouselTarget = maxIdx
+        if (widgetCarouselDragging) return widgetCarouselFloat
+        if (widgetCarouselAt == 0L) {
+            widgetCarouselFloat = widgetCarouselTarget.toFloat()
+            return widgetCarouselFloat
+        }
+        val t = ((nowMs - widgetCarouselAt) / 260f).coerceIn(0f, 1f)
+        val eased = Tween.easeInOut(t)
+        widgetCarouselFloat = widgetCarouselFrom + (widgetCarouselTarget - widgetCarouselFrom) * eased
+        if (t < 1f) animating = true else widgetCarouselAt = 0L
+        return widgetCarouselFloat
+    }
+
+    private fun wantsFullscreenWidgetsPage(): Boolean =
+        onlyAccount == null && config.widgets.fullscreen
+
+    fun fullscreenWidgetsPage(): Int =
+        if (onlyAccount == null && mediaPageAvailable()) mediaPage + 1
+        else if (readoutGone) 1 else PAGE_MEDIA
+
+    private fun isShowingFullscreenWidgets(): Boolean =
+        wantsFullscreenWidgetsPage() && (pager.page == fullscreenWidgetsPage() || widgetsFullscreenPresence > 0.5f)
 
     /**
      * The record, decoded once.
@@ -1217,8 +1272,11 @@ class RearDialView(context: Context) : View(context) {
                 // The live activities' panel is not shown over always-on (liveIn), but it is left
                 // where it was, on the card it was on: waking, the back comes back to it, as it
                 // comes back to the page it was on (the owner, 2026-11-11).
+                val stayOnWidgets = wantsFullscreenWidgetsPage() && pager.page == fullscreenWidgetsPage()
                 aodReturnPage = pager.page
-                pager.goTo(PAGE_NOTICES, now, AOD_FADE_MS.toFloat()) // the clock page is the always-on page, reached with the fade
+                if (!stayOnWidgets) {
+                    pager.goTo(PAGE_NOTICES, now, AOD_FADE_MS.toFloat()) // the clock page is the always-on page, reached with the fade
+                }
             } else {
                 aodUntil = now
                 aodPeek = false
@@ -1248,7 +1306,9 @@ class RearDialView(context: Context) : View(context) {
             removeCallbacks(finishWakeBlackout)
             field = value
             wakeBlackoutSince = if (value) 0L else SystemClock.uptimeMillis()
-            if (value) pager.jumpTo(PAGE_NOTICES)
+            if (value && !(wantsFullscreenWidgetsPage() && pager.page == fullscreenWidgetsPage())) {
+                pager.jumpTo(PAGE_NOTICES)
+            }
             syncVideo(fresh = !value)
             invalidate()
             if (!value) postDelayed(finishWakeBlackout, AOD_FADE_MS)
@@ -1358,6 +1418,7 @@ class RearDialView(context: Context) : View(context) {
      * the veil and stays as it is. The slider gets its own lighter veil after it is drawn.
      */
     private fun drawAodVeil(canvas: Canvas) {
+        if (isShowingFullscreenWidgets()) return
         val wakeAlpha = wakeBlackoutAlpha(frameNowMs)
         if (wakeAlpha > 0f) {
             if (wakeBlackout) {
@@ -1684,6 +1745,7 @@ class RearDialView(context: Context) : View(context) {
 
     /** The slider's own, lighter veil in always-on: dimmed a little, never as much as the page. */
     private fun drawAodSliderVeil(canvas: Canvas) {
+        if (isShowingFullscreenWidgets()) return
         if (wakeBlackoutAlpha(frameNowMs) > 0f) return
         if (!aod && aodUntil == 0L) return
         if (!locked) return
@@ -4320,12 +4382,21 @@ class RearDialView(context: Context) : View(context) {
             } else {
                 postInvalidateOnAnimation()
             }
+        } else if (widgetsRenderer.timerRuntime.running && displayAwake && !frozen(frameNowMs) &&
+            (widgetsNoticing > 0.01f || widgetsFullscreenPresence > 0.01f)
+        ) {
+            postInvalidateDelayed(250L)
         }
         removeCallbacks(lockExpiryTick)
         if (aod && locked && !lockExpiredSent && !lockGrabbed && lockSpringAt == 0L && displayAwake) {
-            val left = (lockArmedAt + AOD_LOCK_MS - SystemClock.uptimeMillis()).coerceAtLeast(16L)
+            val left = (lockArmedAt + aodLockDurationMs() - SystemClock.uptimeMillis()).coerceAtLeast(16L)
             postDelayed(lockExpiryTick, left + 16L)
         }
+    }
+
+    private fun aodLockDurationMs(): Long {
+        val t = dev.kb896.aiusage.data.RearTimeout.ms(config.rearTimeoutSeconds)
+        return if (t in 1L until AOD_LOCK_MS) t else AOD_LOCK_MS
     }
 
     /** The picture itself: the scene, refracted or flat, and its overlays. */
@@ -4893,6 +4964,12 @@ class RearDialView(context: Context) : View(context) {
         // Straight after the bands, so a ring's own label is legible on top of it.
         if (pendingOver.isNotEmpty()) active.add(GROUP_OVER)
         if (pendingButtons.isNotEmpty()) active.add(GROUP_BUTTONS)
+        val hasSmallWidgets = !config.widgets.fullscreen && widgetsNoticing > 0.004f &&
+            widgetsRenderer.hasActiveWidgets(config, frameNowMs, aodFade(frameNowMs))
+        val hasFullscreenWidgets = config.widgets.fullscreen && widgetsFullscreenPresence > 0.004f
+        if (hasSmallWidgets || hasFullscreenWidgets) {
+            active.add(GROUP_WIDGETS)
+        }
         // The lock group also carries the always-on veil and the table lights, which
         // show without any slider: in always-on the slider is always up, which hid
         // that the group never came on for the lights alone on a plain page.
@@ -4920,6 +4997,36 @@ class RearDialView(context: Context) : View(context) {
         }
     }
 
+    private fun drawRearWidgets(canvas: Canvas) {
+        if (onlyAccount != null) return
+        val fullscreen = config.widgets.fullscreen
+        val presence = if (fullscreen) widgetsFullscreenPresence else widgetsNoticing
+        if (presence <= 0.004f) return
+        if (!fullscreen && wakeBlackoutAlpha(frameNowMs) > 0f) return
+        canvas.save()
+        canvas.translate(
+            if (fullscreen) widgetsFullscreenDx else widgetsDx,
+            if (fullscreen) widgetsFullscreenDy else widgetsDy,
+        )
+        val activeCarousel = if (fullscreen && config.widgets.fullscreenCarousel) {
+            currentWidgetCarousel(frameNowMs)
+        } else 0f
+        widgetsRenderer.draw(
+            canvas = canvas,
+            config = config,
+            typeface = extrasDate.typeface ?: label.typeface,
+            weather = shownWeather(),
+            pageAlpha = presence,
+            aodBlend = aodFade(frameNowMs),
+            nowMs = frameNowMs,
+            fullscreen = fullscreen,
+            carouselFloat = activeCarousel,
+        ) { c, rect, radius, tint, rim ->
+            drawGlassPane(c, rect, radius, tint = tint, rim = rim)
+        }
+        canvas.restore()
+    }
+
     /** [draw], minus whatever the ripple has already taken. See [sweepFront]. */
     private inline fun swept(canvas: Canvas, draw: (Canvas) -> Unit) {
         val front = sweepFront
@@ -4937,21 +5044,36 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun drawOverlayGroup(group: Int, canvas: Canvas) {
-        when (group) {
-            GROUP_RINGS -> swept(canvas) { drawPendingRings(it) }
-            GROUP_OVER -> swept(canvas) { drawPendingOver(it) }
-            GROUP_BUTTONS -> swept(canvas) { drawPendingButtons(it) }
-            GROUP_LOCK -> {
-                drawAodVeil(canvas)
-                if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
-                    drawNoticeGlow(canvas)
-                    drawAodBadges(canvas)
+        val fullscreenWipeTop = if (wantsFullscreenWidgetsPage() && widgetsFullscreenPresence > 0.004f) {
+            (widgetsFullscreenDy - dyNow).coerceIn(0f, Panel.HEIGHT.toFloat())
+        } else Panel.HEIGHT.toFloat()
+        val clipToAboveFullscreen = (group == GROUP_RINGS || group == GROUP_OVER || group == GROUP_BUTTONS) &&
+            fullscreenWipeTop < Panel.HEIGHT.toFloat() - 0.5f
+        if (clipToAboveFullscreen) {
+            if (fullscreenWipeTop <= 0.5f) return
+            canvas.save()
+            canvas.clipRect(0f, 0f, Panel.WIDTH.toFloat(), fullscreenWipeTop)
+        }
+        try {
+            when (group) {
+                GROUP_RINGS -> swept(canvas) { drawPendingRings(it) }
+                GROUP_OVER -> swept(canvas) { drawPendingOver(it) }
+                GROUP_BUTTONS -> swept(canvas) { drawPendingButtons(it) }
+                GROUP_WIDGETS -> swept(canvas) { drawRearWidgets(it) }
+                GROUP_LOCK -> {
+                    drawAodVeil(canvas)
+                    if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
+                        drawNoticeGlow(canvas)
+                        drawAodBadges(canvas)
+                    }
+                    drawLockOverlay(canvas)
+                    if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
                 }
-                drawLockOverlay(canvas)
-                if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
+                GROUP_NOTICE -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
+                else -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawCharge(canvas)
             }
-            GROUP_NOTICE -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
-            else -> if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawCharge(canvas)
+        } finally {
+            if (clipToAboveFullscreen) canvas.restore()
         }
     }
 
@@ -5778,7 +5900,7 @@ class RearDialView(context: Context) : View(context) {
         //
         // Fired ONCE. This runs every frame, and putting the display out is not something
         // to ask for sixty times a second.
-        val minLockMs = if (aod) AOD_LOCK_MS else LOCK_MIN_MS
+        val minLockMs = if (aod) aodLockDurationMs() else LOCK_MIN_MS
         if (locked && !lockExpiredSent && !lockGrabbed && lockSpringAt == 0L &&
             frameNowMs - lockArmedAt > minLockMs && lockSpent(nowReal)
         ) {
@@ -5798,57 +5920,62 @@ class RearDialView(context: Context) : View(context) {
         // track arrived — pause bars over a paused track, for good.
         if (media != null || departing != null) settlePlaying(frameNowMs)
         val wantsMediaPage = onlyAccount == null && mediaPageAvailable()
+        val wantsWidgetsPage = wantsFullscreenWidgetsPage()
         val gone = readoutGone
         val basePages = if (gone) 1 else 2
+        val desiredPages = basePages + (if (wantsMediaPage) 1 else 0) + (if (wantsWidgetsPage) 1 else 0)
+        val oldWidgetsPage = basePages + (if (mediaPageWasWanted) 1 else 0)
+        val targetWidgetsPage = basePages + (if (wantsMediaPage) 1 else 0)
         if (gone != readoutWasGone) {
             // The readout page came or went — an account connected, or the last one signed
             // out. The pager's pages are renumbered, so it is put on the home page at once.
             readoutWasGone = gone
-            pager.pages = basePages + (if (wantsMediaPage) 1 else 0)
+            pager.pages = desiredPages
             pager.goTo(homePage, frameNowMs)
             pager.advance(frameNowMs + PAGE_SETTLE_MS.toLong())
             if (aod) aodReturnPage = homePage
         }
         val readoutAt = if (onlyAccount == null && !gone) Panel.HEIGHT.toFloat() else 0f
-        if (wantsMediaPage) {
-            pager.pages = basePages + 1
-            // With the readout, music arriving announces itself: the strip slides into the
-            // readout and the page below is there to swipe to. Without it there is nothing
-            // on the clock page to carry the news, so the media page itself slides up into
-            // view when music starts — and walks back home when it stops, as it already
-            // did. Not under always-on, which has its own idea of the page, not over a
-            // finger, and not on a panel that comes up with music already playing.
-            if (gone && mediaWantKnown && !mediaPageWasWanted && !aod && !pager.animating() &&
+        if (wantsMediaPage || wantsWidgetsPage) {
+            if (pager.pages < desiredPages) pager.pages = desiredPages
+            // Preserve position on Fullscreen Widgets when media starts or stops shifting page index.
+            if (wantsWidgetsPage && widgetsPageWasWanted && mediaWantKnown && mediaPageWasWanted != wantsMediaPage && pager.page == oldWidgetsPage) {
+                pager.jumpTo(targetWidgetsPage)
+                if (aod && aodReturnPage == oldWidgetsPage) aodReturnPage = targetWidgetsPage
+            }
+            if (wantsMediaPage && config.autoSwitchToMedia && gone && mediaWantKnown && !mediaPageWasWanted && !aod && !pager.animating() &&
                 pager.restingAt(homePage)
             ) pager.settleTo(mediaPage, frameNowMs)
-            // COME BACK TO THE PAGE YOU WERE ON.
-            //
-            // The :rear process is destroyed and recreated constantly — every recovery,
-            // every re-placement, every time HyperOS decides to — and it holds no state,
-            // by design, so that a respawned panel is never briefly wrong. That is right
-            // for everything it DRAWS, all of which arrives in one payload. It is wrong
-            // for where you were standing: being put back on the readout because the
-            // system restarted a process is the panel losing your place for a reason
-            // that is nothing to do with you.
-            //
-            // Restored WITHOUT animating, and only once. A panel that comes up and then
-            // visibly scrolls to the media page is showing you a transition you did not
-            // make; it should simply already be there.
+            if (!wantsMediaPage && pager.pages > desiredPages) {
+                val stayWidgets = wantsWidgetsPage && widgetsPageWasWanted && pager.page == targetWidgetsPage
+                if (aod || stayWidgets) {
+                    if (aod && aodReturnPage == mediaPage) aodReturnPage = homePage
+                    pager.pages = desiredPages
+                } else {
+                    pager.settleTo(homePage, frameNowMs)
+                    if (pager.restingAt(homePage)) pager.pages = desiredPages
+                }
+            } else if (!wantsWidgetsPage && pager.pages > desiredPages) {
+                val safeTarget = if (wantsMediaPage && pager.page == mediaPage) mediaPage else homePage
+                if (aod) {
+                    if (aodReturnPage >= desiredPages) aodReturnPage = safeTarget
+                    pager.pages = desiredPages
+                } else {
+                    pager.settleTo(safeTarget, frameNowMs)
+                    if (pager.restingAt(safeTarget)) pager.pages = desiredPages
+                }
+            }
             if (!pageRestored) {
                 pageRestored = true
-                // Saved indices are the pager's own, and they moved when the page above
-                // arrived: what used to be 0 and 1 is 1 and 2. Anything from before is
-                // read through PAGE_BASE so an upgrade lands you where you left off
-                // rather than one page up from it.
-                val saved = if (gone) homePage else panelPrefs.getInt(KEY_PAGE, PAGE_READOUT)
-                    .coerceIn(0, pager.pages - 1)
+                val saved = if (gone && !wantsWidgetsPage) {
+                    homePage
+                } else {
+                    panelPrefs.getInt(KEY_PAGE, homePage).coerceIn(0, desiredPages - 1)
+                }
                 if (aod) {
-                    // Always-on owns the page while it is up — a panel re-placed while the
-                    // display was off enters it before its first frame, and this restore
-                    // then put the readout under the veil. The saved page is where the
-                    // swipe returns to; the clock page is what shows.
                     aodReturnPage = saved
-                    pager.goTo(PAGE_NOTICES, frameNowMs)
+                    val aodPage = if (wantsWidgetsPage && saved == targetWidgetsPage) targetWidgetsPage else PAGE_NOTICES
+                    pager.goTo(aodPage, frameNowMs)
                 } else if (saved != homePage) {
                     pager.goTo(saved, frameNowMs)
                 } else {
@@ -5857,14 +5984,8 @@ class RearDialView(context: Context) : View(context) {
                 pager.advance(frameNowMs + PAGE_SETTLE_MS.toLong())
             }
         } else if (pager.pages > basePages) {
-            // The media page can vanish while you are standing on it — the music stops,
-            // and the page it was about goes with it. Walk back rather than cutting: the
-            // panel drops a page only once it has actually returned to the first one, so
-            // what you see is the readout arriving, not the panel blinking.
-            // In always-on the clock page stays where it is; only the page the swipe
-            // returns to moves.
             if (aod) {
-                if (aodReturnPage == mediaPage) aodReturnPage = homePage
+                if (aodReturnPage >= basePages) aodReturnPage = homePage
                 if (pager.restingAt(PAGE_NOTICES)) pager.pages = basePages
             } else {
                 pager.settleTo(homePage, frameNowMs)
@@ -5874,7 +5995,11 @@ class RearDialView(context: Context) : View(context) {
         // Two pages even with nothing playing: the notifications are always there. Only a
         // single-account preview has no paging at all, which is what it has always had.
         if (onlyAccount == null && pager.pages < basePages) pager.pages = basePages
+        if (onlyAccount == null && pager.pages != desiredPages && pager.restingAt(pager.page) && pager.page < desiredPages) {
+            pager.pages = desiredPages
+        }
         mediaPageWasWanted = wantsMediaPage
+        widgetsPageWasWanted = wantsWidgetsPage
         mediaWantKnown = true
 
 
@@ -5892,9 +6017,19 @@ class RearDialView(context: Context) : View(context) {
             pageSaved = pager.page
             panelPrefs.edit().putInt(KEY_PAGE, pageSaved).apply()
         }
-        // UNCHANGED IN MEANING: 0 on the readout, 1 on the media page. Measured from the
-        // readout's new resting offset rather than from zero.
-        val paging = ((paged - readoutAt) / Panel.HEIGHT).coerceIn(0f, 1f)
+        val mediaAt = mediaPage * Panel.HEIGHT.toFloat()
+        val paging = if (wantsMediaPage) {
+            (1f - kotlin.math.abs(paged - mediaAt) / Panel.HEIGHT).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val widgetsAt = targetWidgetsPage * Panel.HEIGHT.toFloat()
+        val widgetLift = widgetsAt - paged
+        val fullscreenPresence = if (wantsWidgetsPage) {
+            (1f - kotlin.math.abs(widgetLift) / Panel.HEIGHT).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
         // And the same question upwards. 1 is standing on the notification page.
         // with no readout page the clock page is page 0 and the media page is next, so
         // the notices fraction runs the other way from the same offset
@@ -5903,6 +6038,21 @@ class RearDialView(context: Context) : View(context) {
         clockPageAway = if (onlyAccount != null) 0f else if (gone) paged else Panel.HEIGHT - (readoutAt - paged)
 
         pagingNow = paging
+        widgetsNoticing = 0f
+        widgetsDx = dx
+        widgetsDy = dy
+        widgetsFullscreenPresence = fullscreenPresence
+        widgetsFullscreenDx = dx
+        widgetsFullscreenDy = dy + widgetLift
+        val activeWidgetsCarousel = if (wantsWidgetsPage && config.widgets.fullscreenCarousel) {
+            currentWidgetCarousel(frameNowMs)
+        } else 0f
+        if (!hidden && wantsWidgetsPage && fullscreenPresence > 0.01f &&
+            config.widgets.fullscreenWeatherBg && backdropFade(frameNowMs) < 0.99f &&
+            widgetsRenderer.isWeatherBackdropVisible(config, frameNowMs, activeWidgetsCarousel)
+        ) {
+            animating = true
+        }
         // The transport records where it rests against this, so it has to be the offset
         // the readout is actually displaced by — not the pager's raw position, which now
         // counts from a page above.
@@ -6283,7 +6433,7 @@ class RearDialView(context: Context) : View(context) {
             // is no strip to grow out of, and they merely appeared in place — so there
             // the media page arrives as a page, sliding up from below while the clock
             // page slides away above it. The rings stay put: they are the lenses'.
-            if (gone) canvas.translate(0f, (1f - paging) * Panel.HEIGHT)
+            if (gone) canvas.translate(0f, mediaAt - paged)
             drawMediaPage(canvas, paging, dx, dy, panelPush, geometry, volumeFraction)
 
             canvas.restore()
@@ -6310,6 +6460,9 @@ class RearDialView(context: Context) : View(context) {
             // the scroll — so it tracks the finger exactly, the way the thing you are
             // dragging should.
             noticeLift = (1f - noticing) * Panel.HEIGHT
+            widgetsNoticing = noticing
+            widgetsDx = dx
+            widgetsDy = dy - noticeLift
             canvas.translate(dx, dy - noticeLift)
             drawNoticePage(canvas)
             run {
@@ -6364,6 +6517,22 @@ class RearDialView(context: Context) : View(context) {
         }
         canvas.restore()   // the readout clip
 
+        if (!hidden && wantsWidgetsPage && fullscreenPresence > 0.004f) {
+            val fade = backdropFade(frameNowMs)
+            val carouselPos = if (config.widgets.fullscreenCarousel) currentWidgetCarousel(frameNowMs) else 0f
+            widgetsRenderer.drawFullscreenPageBackdrop(
+                canvas = canvas,
+                config = config,
+                reading = shownWeather(),
+                topOffset = widgetLift,
+                panelW = Panel.WIDTH.toFloat(),
+                panelH = Panel.HEIGHT.toFloat(),
+                fadeToBlack = fade,
+                nowMs = frameNowMs,
+                carouselFloat = carouselPos,
+            )
+        }
+
         // THE SLIDER IS PINNED, and drawn out here rather than in the slot it replaces.
         //
         // It belongs to the panel, not to a page, and two things it cannot be subject to
@@ -6385,6 +6554,7 @@ class RearDialView(context: Context) : View(context) {
         // glow and always-on's notification icons were added there and not here: on ORIGINAL
         // neither was drawn at all (the owner, 2026-11-14).
         if (overlays) {
+            drawRearWidgets(canvas)
             drawAodVeil(canvas)
             if (wakeBlackoutAlpha(frameNowMs) <= 0f) {
                 drawNoticeGlow(canvas)
@@ -6470,7 +6640,19 @@ class RearDialView(context: Context) : View(context) {
     /** The level the liquid is filling to, and the figure drawn over it. */
     private var chargeLevel = 0f
     private var chargePercent = 0
+    private var chargeWatts = 0
 
+    private fun readChargingWatts(): Int = runCatching {
+        val bm = context.getSystemService(android.os.BatteryManager::class.java) ?: return 0
+        val raw = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val intent = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        val mv = intent?.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, -1) ?: -1
+        if (mv <= 0) return 0
+        val absCur = kotlin.math.abs(raw.toLong())
+        val ma = if (absCur > 25_000L) absCur / 1000L else absCur
+        val mw = (ma * mv) / 1000L
+        (mw / 1000L).toInt().coerceIn(0, 200)
+    }.getOrDefault(0)
 
     /**
      * Show the charging cell, filling to the battery's present level.
@@ -6480,10 +6662,11 @@ class RearDialView(context: Context) : View(context) {
      * while one is up restarts it rather than queueing: there is one charger and one
      * answer, and two cells in a row would be the same fact twice.
      */
-    fun showCharging(percent: Int = batteryPercent()) {
+    fun showCharging(percent: Int = batteryPercent(), previewWatts: Int = 0) {
         if (percent < 0) return
         keepAwakeFor()
         chargePercent = percent
+        chargeWatts = if (config.showChargeSpeed) readChargingWatts().let { if (it > 0) it else previewWatts } else 0
         chargeLevel = percent / 100f
         chargeAt = SystemClock.elapsedRealtime()
         chargeCell.reset()
@@ -6514,12 +6697,16 @@ class RearDialView(context: Context) : View(context) {
         val right = Panel.WIDTH + off - ChargeOverlay.MARGIN - ChargeOverlay.RIGHT_INSET
         val top = ChargeOverlay.MARGIN
         val bottom = Panel.HEIGHT - ChargeOverlay.MARGIN
+        val fill = ChargeOverlay.fill(elapsed, chargeLevel)
+        val pctText = "${Math.round(fill * 100f)}%"
+        val figureText = if (config.showChargeSpeed && chargeWatts > 0) "$pctText · ${chargeWatts}W" else pctText
         drawLiquidCell(
             canvas, chargeCell, left, top, right, bottom,
-            fill = ChargeOverlay.fill(elapsed, chargeLevel),
+            fill = fill,
             tint = colorFor("charge", config.batteryTint),
             surgeAt = elapsed,
             grow = ChargeOverlay.figureScale(elapsed),
+            figure = figureText,
         )
     }
 
@@ -6555,6 +6742,7 @@ class RearDialView(context: Context) : View(context) {
         tint: Int,
         surgeAt: Float? = null,
         grow: Float = 0f,
+        figure: String? = null,
     ) {
         liquidPainter.lens = panelLens
         liquidPainter.glassy = config.theme.isGlass
@@ -6562,10 +6750,17 @@ class RearDialView(context: Context) : View(context) {
         liquidPainter.ground = config.background
         liquidPainter.gravityX = gravityPanelX()
         liquidPainter.gravityY = gravityPanelY()
-        liquidPainter.draw(
-            canvas, cell, if (config.theme.isGlass) chargeFigure else extras, SystemClock.elapsedRealtime(),
-            left, top, right, bottom, fill = fill, tint = tint, surgeAt = surgeAt, grow = grow,
-        )
+        if (figure != null) {
+            liquidPainter.draw(
+                canvas, cell, if (config.theme.isGlass) chargeFigure else extras, SystemClock.elapsedRealtime(),
+                left, top, right, bottom, fill = fill, tint = tint, surgeAt = surgeAt, grow = grow, figure = figure,
+            )
+        } else {
+            liquidPainter.draw(
+                canvas, cell, if (config.theme.isGlass) chargeFigure else extras, SystemClock.elapsedRealtime(),
+                left, top, right, bottom, fill = fill, tint = tint, surgeAt = surgeAt, grow = grow,
+            )
+        }
         extras.textSize = typed(18f)
     }
 
@@ -7394,8 +7589,23 @@ class RearDialView(context: Context) : View(context) {
         // followed the finger and then sprang back would be a control that lies.
         val onScrub = !ambient && !onMute && !onVolume &&
             (media?.durationMs ?: 0L) > 0L && near(scrubBar, event.x, event.y)
+        val smallTimerActive = !config.widgets.fullscreen && pager.restingAt(PAGE_NOTICES)
+        val fullWidgetsActive = config.widgets.fullscreen && pager.restingAt(fullscreenWidgetsPage())
+        val widgetsTouchable = !ambient && onlyAccount == null && (smallTimerActive || fullWidgetsActive)
+        val touchOffsetX = if (config.widgets.fullscreen) widgetsFullscreenDx else widgetsDx
+        val touchOffsetY = if (config.widgets.fullscreen) widgetsFullscreenDy else widgetsDy
+        val tappedWidgetAction = when {
+            !widgetsTouchable -> 0
+            config.widgets.timer.frame.enabled && widgetsRenderer.timerResetBounds.contains(event.x - touchOffsetX, event.y - touchOffsetY) -> 2
+            config.widgets.timer.frame.enabled && widgetsRenderer.timerToggleBounds.contains(event.x - touchOffsetX, event.y - touchOffsetY) -> 1
+            config.widgets.note.frame.enabled && config.widgets.note.showTapCounter && widgetsRenderer.noteCounterBounds.contains(event.x - touchOffsetX, event.y - touchOffsetY) -> 3
+            else -> 0
+        }
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            widgetTapAction = tappedWidgetAction
+        }
         val hit = onCamera || onMedia != null || onVolume || onScrub || onMute ||
-            ((config.showClose || config.showCloseInfo) && onClose)
+            widgetTapAction != 0 || ((config.showClose || config.showCloseInfo) && onClose)
 
         return when (event.actionMasked) {
             // Claim the gesture on the way down if it started on a target, so a slight
@@ -7434,6 +7644,14 @@ class RearDialView(context: Context) : View(context) {
                     drag = when {
                         !sideways && onVolume -> Drag.VOLUME
                         sideways && onScrub -> Drag.SCRUB
+                        sideways && config.widgets.fullscreen && config.widgets.fullscreenCarousel &&
+                            pager.restingAt(fullscreenWidgetsPage()) &&
+                            widgetCarouselCount(SystemClock.uptimeMillis()) > 1 &&
+                            !(liveOn() && downX > Panel.WIDTH - 72f) -> {
+                            widgetCarouselFrom = currentWidgetCarousel(SystemClock.uptimeMillis())
+                            widgetCarouselDragging = true
+                            Drag.WIDGET_SWIPE
+                        }
                         // A swipe in from the right brings the live activities' panel over the page.
                         sideways && event.x < downX && liveOn() -> {
                             side.grab(downX, android.os.SystemClock.uptimeMillis())
@@ -7491,12 +7709,25 @@ class RearDialView(context: Context) : View(context) {
                         invalidate()
                         true
                     }
+                    Drag.WIDGET_SWIPE -> {
+                        val maxIdx = (widgetCarouselCount(SystemClock.uptimeMillis()) - 1).coerceAtLeast(0).toFloat()
+                        val deltaPages = (downX - event.x) / 560f
+                        widgetCarouselFloat = (widgetCarouselTarget.toFloat() + deltaPages).coerceIn(-0.28f, maxIdx + 0.28f)
+                        invalidate()
+                        true
+                    }
                     Drag.UNDECIDED -> hit
                     // The control centre's: handled before this, never reached here.
                     Drag.CC, Drag.CC_SWITCH, Drag.BRIGHT -> true
                 }
             }
             android.view.MotionEvent.ACTION_CANCEL -> {
+                widgetTapAction = 0
+                if (drag == Drag.WIDGET_SWIPE) {
+                    widgetCarouselFrom = widgetCarouselFloat
+                    widgetCarouselAt = SystemClock.uptimeMillis()
+                    widgetCarouselDragging = false
+                }
                 if (drag == Drag.SIDE) side.release(event.x, android.os.SystemClock.uptimeMillis())
                 if (drag == Drag.SNAP) snap.release(event.y, android.os.SystemClock.uptimeMillis())
                 // The system taking the gesture away is not a decision to commit to it.
@@ -7506,6 +7737,23 @@ class RearDialView(context: Context) : View(context) {
                 false
             }
             android.view.MotionEvent.ACTION_UP -> {
+                if (drag == Drag.WIDGET_SWIPE) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val maxIdx = (widgetCarouselCount(now) - 1).coerceAtLeast(0)
+                    val delta = widgetCarouselFloat - widgetCarouselTarget
+                    val nextTarget = when {
+                        delta > 0.22f || gestureVx < -0.35f -> (widgetCarouselTarget + 1).coerceAtMost(maxIdx)
+                        delta < -0.22f || gestureVx > 0.35f -> (widgetCarouselTarget - 1).coerceAtLeast(0)
+                        else -> widgetCarouselTarget
+                    }
+                    widgetCarouselFrom = widgetCarouselFloat
+                    widgetCarouselTarget = nextTarget
+                    widgetCarouselAt = now
+                    widgetCarouselDragging = false
+                    drag = Drag.UNDECIDED
+                    invalidate()
+                    return true
+                }
                 if (drag == Drag.SIDE || drag == Drag.SNAP) {
                     if (drag == Drag.SIDE) side.release(event.x, android.os.SystemClock.uptimeMillis())
                     else snap.release(event.y, android.os.SystemClock.uptimeMillis())
@@ -7530,6 +7778,18 @@ class RearDialView(context: Context) : View(context) {
                 }
                 pager.onUp(android.os.SystemClock.uptimeMillis())
                 when {
+                    widgetTapAction == 3 -> {
+                        widgetsRenderer.incrementNoteCounter()
+                        invalidate()
+                    }
+                    widgetTapAction == 2 -> {
+                        widgetsRenderer.timerRuntime.reset(config.widgets.timer)
+                        invalidate()
+                    }
+                    widgetTapAction == 1 -> {
+                        widgetsRenderer.timerRuntime.toggle(frameNowMs, config.widgets.timer)
+                        invalidate()
+                    }
                     onCamera -> onCameraTap?.invoke()
                     // Before the close branch: a transport press is a press on the
                     // readout, not a request to sweep it away.
@@ -7579,6 +7839,7 @@ class RearDialView(context: Context) : View(context) {
                         invalidate()
                     }
                 }
+                widgetTapAction = 0
                 hit
             }
             else -> false
@@ -8545,7 +8806,7 @@ class RearDialView(context: Context) : View(context) {
      * Decided at the moment the slop is crossed and then not revisited, because a gesture
      * that changes its mind halfway does both things badly.
      */
-    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, CC_SWITCH, BRIGHT, SIDE, SNAP }
+    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, CC_SWITCH, BRIGHT, SIDE, SNAP, WIDGET_SWIPE }
 
     private var drag = Drag.UNDECIDED
     private var downX = 0f
@@ -10166,16 +10427,17 @@ class RearDialView(context: Context) : View(context) {
         cornerRadius = m.corner
         if (ringsClosed != m.ringsClosed) ringsClosed = m.ringsClosed
         if (tableGlow != m.tableGlow) tableGlow = m.tableGlow
+        val requestedPage = if (m.page == PAGE_WIDGETS_AUTO) fullscreenWidgetsPage() else m.page
+        val stayingWidgetsAod = m.aod && wantsFullscreenWidgetsPage() && requestedPage == fullscreenWidgetsPage()
+        if (stayingWidgetsAod) pager.jumpTo(requestedPage)
         val leavingAod = aod && !m.aod
         if (aod != m.aod) aod = m.aod
         if (m.locked && !locked) lock() else if (!m.locked && locked) unlock()
-        // OUT OF ALWAYS-ON, TO THE PAGE ASKED FOR — whatever the pager says it is on. Leaving
-        // always-on sets off for the page it was entered from (aodReturnPage), but the pager
-        // still stands on the clock page as that move starts, so "already on the page asked
-        // for" was true for the clock page and the move home was left to run: the settings'
-        // Usage tab, then Always-on, then Clock ended on the usage page (the owner, 2026-11-10).
-        if (leavingAod) pager.goTo(m.page, SystemClock.uptimeMillis(), AOD_FADE_MS.toFloat())
-        else if (!aod && pager.page != m.page) pager.goTo(m.page, SystemClock.uptimeMillis())
+        if (stayingWidgetsAod) {
+            aodReturnPage = requestedPage
+            pager.jumpTo(requestedPage)
+        } else if (leavingAod) pager.goTo(requestedPage, SystemClock.uptimeMillis(), AOD_FADE_MS.toFloat())
+        else if (!aod && pager.page != requestedPage) pager.goTo(requestedPage, SystemClock.uptimeMillis())
         invalidate()
     }
 
@@ -12061,13 +12323,21 @@ class RearDialView(context: Context) : View(context) {
         settleControlCenter(false, controlCenterProgress())
     }
 
-    /** Live bottom-edge drag closing the control centre when intercepted by Xiaomi's bottom window. */
-    fun dragControlCenter(dy: Float) {
-        if (!ccOpen && drag != Drag.CC && ccAt == 0L) return
-        if (ccAt != 0L) {
-            ccOpen = controlCenterProgress() > 0.5f
-            ccAt = 0L
-            ccTo = if (ccOpen) 1f else 0f
+    /** Live edge drag opening or closing the control centre when forwarded by the shell service. */
+    fun dragControlCenter(dy: Float, opening: Boolean = false) {
+        if (opening) {
+            if (locked || aod || onlyAccount != null) return
+            if (!ccOpen && drag != Drag.CC) {
+                onControlCenterOpening?.invoke()
+                ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSideAt = 0L
+            }
+        } else {
+            if (!ccOpen && drag != Drag.CC && ccAt == 0L) return
+            if (ccAt != 0L) {
+                ccOpen = controlCenterProgress() > 0.5f
+                ccAt = 0L
+                ccTo = if (ccOpen) 1f else 0f
+            }
         }
         val now = SystemClock.uptimeMillis()
         if (drag != Drag.CC) {
@@ -12078,11 +12348,12 @@ class RearDialView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Finish a bottom-edge drag closing the control centre at [dy] and finger [velocity]. */
-    fun releaseControlCenter(dy: Float, velocity: Float, lifted: Boolean) {
-        if (drag != Drag.CC && !ccOpen && ccAt == 0L) return
-        val at = ControlCenter.progress(ccOpen, ccChase.shown.takeIf { !it.isNaN() } ?: dy)
-        val open = if (lifted) ControlCenter.release(ccOpen, dy, velocity) else ccOpen
+    /** Finish a forwarded edge drag for the control centre at [dy] and finger [velocity]. */
+    fun releaseControlCenter(dy: Float, velocity: Float, lifted: Boolean, opening: Boolean = false) {
+        if (!opening && drag != Drag.CC && !ccOpen && ccAt == 0L) return
+        val baseOpen = if (opening) false else ccOpen
+        val at = ControlCenter.progress(baseOpen, ccChase.shown.takeIf { !it.isNaN() } ?: dy)
+        val open = if (lifted) ControlCenter.release(baseOpen, dy, velocity) else baseOpen
         drag = Drag.UNDECIDED
         ccDy = 0f
         settleControlCenter(open, at, if (lifted) velocity else 0f)
@@ -12134,7 +12405,7 @@ class RearDialView(context: Context) : View(context) {
                 if (drag == Drag.UNDECIDED && maxOf(Math.abs(dx), Math.abs(dy)) >= slop) {
                     val switchDir = if (config.swapTopPulls) -1f else 1f
                     drag = when {
-                        ccStartedOpen && !ccOnCell && Math.abs(dx) > Math.abs(dy) && dx * switchDir > 0f -> Drag.CC_SWITCH
+                        ccStartedOpen && Math.abs(dx) > Math.abs(dy) && dx * switchDir > 0f -> Drag.CC_SWITCH
                         ccOnCell && Math.abs(dy) > Math.abs(dx) -> Drag.BRIGHT
                         else -> Drag.CC
                     }
@@ -12293,6 +12564,7 @@ class RearDialView(context: Context) : View(context) {
         val painter = ccPainter()
         painter.theme = config.theme
         painter.palette = config.materialYouColors
+        painter.primaryTile = config.primaryQuickTile
         val was = paneBackdrop
         // The glass bends the blurred panel it stands on, not the sharp one under the blur.
         if (blurred) paneBackdrop = ccNode
@@ -15808,6 +16080,7 @@ class RearDialView(context: Context) : View(context) {
         /** The overlay groups, in the order they stack over the panel. See drawOverlays. */
         private const val GROUP_RINGS = 4
         private const val GROUP_OVER = 5
+        private const val GROUP_WIDGETS = 6
         private const val GROUP_BUTTONS = 0
         private const val GROUP_LOCK = 1
         /** Always-on's notification icons: the count's pill and its figures, and how long an icon takes to move up a place. */
@@ -16536,6 +16809,7 @@ class RearDialView(context: Context) : View(context) {
         const val PAGE_READOUT = 1
         const val PAGE_NOTICES = 0
         const val PAGE_MEDIA = 2
+        const val PAGE_WIDGETS_AUTO = -2
 
         /**
          * How much of the panel the record still occupies from the notification page.

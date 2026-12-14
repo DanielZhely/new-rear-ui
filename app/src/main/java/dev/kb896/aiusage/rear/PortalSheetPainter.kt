@@ -122,6 +122,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             applyFace()
         }
 
+    /** Dome icon/grid spacing scale (0.75..1.35). */
+    var domeScale: Float = 1f
+
     private fun applyFace() {
         face.set(text, PanelType.BODY)
         text.textSize = TEXT_SIZE * face.scale
@@ -654,7 +657,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
      */
     private fun drawDome(canvas: Canvas, dy: Float, g: Float, layout: PortalSheet.Layout, pose: PortalDome.Pose, icons: List<Bitmap?>) {
         val area = PortalDome.area(layout)
-        val tiles = PortalDome.tiles(area, layout.count, pose)
+        val tiles = PortalDome.tiles(area, layout.count, pose, domeScale)
         val draw: (Canvas) -> Unit = { c ->
             grown(c, area.centerX, area.centerY + dy, g) {
                 for (t in tiles) {

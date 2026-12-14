@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
+import dev.kb896.aiusage.data.PanelConfig
 import dev.kb896.aiusage.data.PanelTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -95,7 +96,12 @@ class ShellControlCenter(
     @Volatile private var overlay: ShellOverlay? = null
     private val making = Any()
     @Volatile private var face: PanelType.Face? = null
-    private class Look(val theme: PanelTheme, val style: GlassStyle?, val palette: MaterialYouPalette)
+    private class Look(
+        val theme: PanelTheme,
+        val style: GlassStyle?,
+        val palette: MaterialYouPalette,
+        val primaryTile: String = PanelConfig.QUICK_TILE_SILENT,
+    )
     @Volatile private var look = Look(PanelTheme.GLASS, null, MaterialYouPalette.DEFAULT)
     /** The panel's background (PanelConfig.background): a flat button's mark and the cell's ground under ORIGINAL. */
     @Volatile private var background = 0xFF000000.toInt()
@@ -125,8 +131,9 @@ class ShellControlCenter(
         style: GlassStyle?,
         background: Int,
         palette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
+        primaryTile: String = PanelConfig.QUICK_TILE_SILENT,
     ) {
-        look = Look(theme, style, palette)
+        look = Look(theme, style, palette, primaryTile)
         this.background = background
         overlay?.changed()
     }
@@ -368,6 +375,7 @@ class ShellControlCenter(
                 style = look
                 painter.theme = style.theme
                 painter.palette = style.palette
+                painter.primaryTile = style.primaryTile
                 glass.beginFrame(canvas.width, canvas.height)
                 glass.configure(style.style)
                 val drawProgress = if (sideSliding) 1f else progress

@@ -36,6 +36,7 @@ import dev.kb896.aiusage.data.PanelFont
 import dev.kb896.aiusage.data.PanelTheme
 import dev.kb896.aiusage.data.PortalApps
 import dev.kb896.aiusage.data.StatePayload
+import dev.kb896.aiusage.rear.WidgetId
 import dev.kb896.aiusage.rear.Parallax
 import dev.kb896.aiusage.rear.RearActivity
 import dev.kb896.aiusage.rear.RearDialView
@@ -79,6 +80,10 @@ class MainActivity : ComponentActivity() {
     internal val uiShowLabel = mutableStateOf("Show on the back")
     internal val uiHasNotificationAccess = mutableStateOf(false)
     internal val uiGeocodingPlace = mutableStateOf(false)
+    internal val uiPreviewWidgetsAod = mutableStateOf(false)
+    internal val uiPreviewWidgetIndex = mutableStateOf(0)
+    internal val uiExpandedWidgetId = mutableStateOf<WidgetId?>(null)
+    internal val uiWidgetSectionTab = mutableStateOf(0)
     internal val activeDialog = mutableStateOf<ActiveDialog?>(null)
     internal val uiUpdateState = mutableStateOf(UpdateCheck.State())
 
@@ -274,6 +279,7 @@ class MainActivity : ComponentActivity() {
 
     internal fun onTabChanged(tab: Int) {
         currentTab = tab
+        if (tab != TAB_WIDGETS && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
         previewView?.let { applyTabToPreview(it, tab) }
     }
 
@@ -283,6 +289,14 @@ class MainActivity : ComponentActivity() {
             TAB_MEDIA -> preview.show(RearDialView.PAGE_MEDIA, aod = false)
             TAB_AOD -> preview.show(RearDialView.PAGE_NOTICES, aod = preview.config.alwaysOn)
             TAB_PORTAL -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            TAB_WIDGETS -> {
+                val full = preview.config.widgets.fullscreen
+                if (!full && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
+                preview.show(
+                    if (full) RearDialView.PAGE_WIDGETS_AUTO else RearDialView.PAGE_NOTICES,
+                    aod = full && uiPreviewWidgetsAod.value,
+                )
+            }
             else -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
         }
         preview.portal(tab == TAB_PORTAL)
@@ -292,6 +306,24 @@ class MainActivity : ComponentActivity() {
         val preview = previewView ?: return
         preview.live(live)
         preview.notice(notice)
+    }
+
+    internal fun setPreviewWidgetsAod(aod: Boolean) {
+        uiPreviewWidgetsAod.value = aod
+        previewView?.let { applyTabToPreview(it, currentTab) }
+    }
+
+    internal fun setPreviewWidgetIndex(index: Int) {
+        uiPreviewWidgetIndex.value = index.coerceAtLeast(0)
+        previewView?.showWidgetCarouselIndex(uiPreviewWidgetIndex.value)
+    }
+
+    internal fun flashPreviewControlCenter() {
+        previewView?.flashControlCenter()
+    }
+
+    internal fun flashPreviewCharging() {
+        previewView?.flashCharging()
     }
 
     private val previewRelay = object : android.content.BroadcastReceiver() {
@@ -877,6 +909,7 @@ class MainActivity : ComponentActivity() {
         private const val TAB_MEDIA = 2
         private const val TAB_PORTAL = 3
         private const val TAB_AOD = 4
+        private const val TAB_WIDGETS = 5
 
         /**
          * Copy-pasted by the user out of this app, verbatim, onto their Mac's

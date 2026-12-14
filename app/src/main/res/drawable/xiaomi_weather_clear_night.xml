@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="30dp"
+    android:height="30dp"
+    android:viewportWidth="30"
+    android:viewportHeight="30">
+  <path android:pathData="M20.769,17.307C16.309,17.307 12.692,13.691 12.692,9.23C12.692,8.113 12.919,7.049 13.329,6.081C13.487,5.709 13.566,5.524 13.579,5.486C13.897,4.563 13.13,3.742 12.187,3.996C12.148,4.007 12.097,4.024 11.995,4.06C7.7,5.544 4.615,9.623 4.615,14.422C4.615,20.476 9.523,25.384 15.577,25.384C20.376,25.384 24.455,22.299 25.94,18.005C25.975,17.902 25.993,17.851 26.003,17.813C26.258,16.87 25.437,16.103 24.514,16.421C24.476,16.434 24.29,16.513 23.919,16.67C22.951,17.08 21.887,17.307 20.769,17.307Z">
+      <aapt:attr name="android:fillColor">
+        <gradient android:type="radial" android:centerX="15.098" android:centerY="9.174" android:gradientRadius="16.193">
+          <item android:color="#ffffec88" android:offset="0.108"/>
+          <item android:color="#ffffc01d" android:offset="1"/>
+        </gradient>
+      </aapt:attr>
+  </path>
+  <path android:pathData="M20.769,17.307C16.309,17.307 12.692,13.691 12.692,9.23C12.692,8.113 12.919,7.049 13.329,6.081C13.487,5.709 13.566,5.524 13.579,5.486C13.897,4.563 13.13,3.742 12.187,3.996C12.148,4.007 12.097,4.024 11.995,4.06C7.7,5.544 4.615,9.623 4.615,14.422C4.615,20.476 9.523,25.384 15.577,25.384C20.376,25.384 24.455,22.299 25.94,18.005C25.975,17.902 25.993,17.851 26.003,17.813C26.258,16.87 25.437,16.103 24.514,16.421C24.476,16.434 24.29,16.513 23.919,16.67C22.951,17.08 21.887,17.307 20.769,17.307Z" android:fillAlpha="0.2">
+      <aapt:attr name="android:fillColor">
+        <gradient android:type="linear" android:startX="15.098" android:startY="16.841" android:endX="12.145" android:endY="24.798">
+          <item android:color="#00000000" android:offset="0"/>
+          <item android:color="#ff000000" android:offset="1"/>
+        </gradient>
+      </aapt:attr>
+  </path>
+</vector>

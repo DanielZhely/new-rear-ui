@@ -10,6 +10,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.PowerManager
@@ -79,12 +81,47 @@ class UsagePollService : Service() {
     }
 
     /** Silent, Bluetooth, mobile data and Wi-Fi, to the panel and the shell's control centre. On brightnessWorker. */
+    @Volatile private var torchOn = false
+    private val torchCameraManager by lazy { getSystemService(CameraManager::class.java) }
+    private val torchCameraId: String? by lazy {
+        runCatching {
+            val cm = torchCameraManager ?: return@runCatching null
+            cm.cameraIdList.firstOrNull { id ->
+                val c = cm.getCameraCharacteristics(id)
+                c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        }.getOrNull()
+    }
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
+            if (cameraId != torchCameraId) return
+            if (torchOn != enabled) {
+                torchOn = enabled
+                if (config().primaryQuickTile == PanelConfig.QUICK_TILE_TORCH) {
+                    brightnessWorker.execute { sendQuickStates() }
+                }
+            }
+        }
+    }
+
     private fun sendQuickStates() {
-        val audio = getSystemService(android.media.AudioManager::class.java)
-        val silent = audio.ringerMode != android.media.AudioManager.RINGER_MODE_NORMAL
+        val tileMode = config().primaryQuickTile
+        val firstState = when (tileMode) {
+            PanelConfig.QUICK_TILE_TORCH -> torchOn
+            PanelConfig.QUICK_TILE_DND -> {
+                val nm = getSystemService(NotificationManager::class.java)
+                (nm?.currentInterruptionFilter ?: NotificationManager.INTERRUPTION_FILTER_ALL) !=
+                    NotificationManager.INTERRUPTION_FILTER_ALL
+            }
+            else -> getSystemService(android.media.AudioManager::class.java).ringerMode !=
+                android.media.AudioManager.RINGER_MODE_NORMAL
+        }
         val bridge = Graph.of(this).bridge
         val rest = bridge.quickStates()
-        val states = booleanArrayOf(silent, rest?.get(0) ?: false, rest?.get(1) ?: false, rest?.get(2) ?: false)
+        val states = booleanArrayOf(firstState, rest?.get(0) ?: false, rest?.get(1) ?: false, rest?.get(2) ?: false)
         sendBroadcast(
             Intent(RearActivity.ACTION_QUICK_STATES).setPackage(packageName)
                 .putExtra(RearActivity.EXTRA_QUICK_STATES, states)
@@ -233,9 +270,10 @@ class UsagePollService : Service() {
             contentResolver.registerContentObserver(
                 android.provider.Settings.Secure.getUriFor("sub_display_screen_brightness_mode"), false, brightnessWatch,
             )
-            for (key in listOf("bluetooth_on", "wifi_on", "mode_ringer", "mobile_data", "mobile_data0", "mobile_data1", "mobile_data2", "mobile_data3")) {
+            for (key in listOf("bluetooth_on", "wifi_on", "mode_ringer", "zen_mode", "mobile_data", "mobile_data0", "mobile_data1", "mobile_data2", "mobile_data3")) {
                 contentResolver.registerContentObserver(android.provider.Settings.Global.getUriFor(key), false, quickWatch)
             }
+            torchCameraManager?.registerTorchCallback(torchCallback, android.os.Handler(android.os.Looper.getMainLooper()))
         }
         ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply {
             // RearActivity shouting that it has landed on the wrong display. It cannot
@@ -274,6 +312,7 @@ class UsagePollService : Service() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
         }, ContextCompat.RECEIVER_EXPORTED)
         // This process may be new while the panel is not: the bridge starts unguarded, and the
         // panel says its guard only when it changes. Asked for again now that ACTION_GUARDED
@@ -467,6 +506,10 @@ class UsagePollService : Service() {
                     }
                     return
                 }
+                NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                    brightnessWorker.execute { sendQuickStates() }
+                    return
+                }
             }
             safeSupervise()
         }
@@ -559,19 +602,43 @@ class UsagePollService : Service() {
                 val on = intent.getBooleanExtra(RearActivity.EXTRA_QUICK_ON, false)
                 brightnessWorker.execute {
                     if (which == "silent") {
-                        // Ensure DND policy access is granted (via Shizuku) before setting RINGER_MODE_SILENT.
-                        val nm = getSystemService(android.app.NotificationManager::class.java)
-                        if (nm?.isNotificationPolicyAccessGranted != true) {
-                            Graph.of(this@UsagePollService).bridge.setQuick("silent", on)
-                        }
-                        val audio = getSystemService(android.media.AudioManager::class.java)
-                        val target = if (on) android.media.AudioManager.RINGER_MODE_SILENT
-                            else android.media.AudioManager.RINGER_MODE_NORMAL
-                        runCatching {
-                            audio.ringerMode = target
-                        }.onFailure { android.util.Log.w("AiUsagePoll", "ringer: ${it.message}") }
-                        if (on && audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) {
-                            runCatching { audio.ringerMode = android.media.AudioManager.RINGER_MODE_VIBRATE }
+                        when (config().primaryQuickTile) {
+                            PanelConfig.QUICK_TILE_TORCH -> {
+                                torchCameraId?.let { id ->
+                                    runCatching {
+                                        torchCameraManager?.setTorchMode(id, on)
+                                        torchOn = on
+                                    }.onFailure { Log.w(TAG, "torch: ${it.message}") }
+                                }
+                            }
+                            PanelConfig.QUICK_TILE_DND -> {
+                                val nm = getSystemService(NotificationManager::class.java)
+                                if (nm?.isNotificationPolicyAccessGranted != true) {
+                                    Graph.of(this@UsagePollService).bridge.setQuick("silent", on)
+                                }
+                                runCatching {
+                                    nm?.setInterruptionFilter(
+                                        if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                                        else NotificationManager.INTERRUPTION_FILTER_ALL,
+                                    )
+                                }.onFailure { Log.w(TAG, "dnd: ${it.message}") }
+                            }
+                            else -> {
+                                // Ensure DND policy access is granted (via Shizuku) before setting RINGER_MODE_SILENT.
+                                val nm = getSystemService(NotificationManager::class.java)
+                                if (nm?.isNotificationPolicyAccessGranted != true) {
+                                    Graph.of(this@UsagePollService).bridge.setQuick("silent", on)
+                                }
+                                val audio = getSystemService(android.media.AudioManager::class.java)
+                                val target = if (on) android.media.AudioManager.RINGER_MODE_SILENT
+                                else android.media.AudioManager.RINGER_MODE_NORMAL
+                                runCatching {
+                                    audio.ringerMode = target
+                                }.onFailure { Log.w(TAG, "ringer: ${it.message}") }
+                                if (on && audio.ringerMode == android.media.AudioManager.RINGER_MODE_NORMAL) {
+                                    runCatching { audio.ringerMode = android.media.AudioManager.RINGER_MODE_VIBRATE }
+                                }
+                            }
                         }
                     } else {
                         Graph.of(this@UsagePollService).bridge.setQuick(which, on)
@@ -920,6 +987,7 @@ class UsagePollService : Service() {
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         runCatching { contentResolver.unregisterContentObserver(brightnessWatch) }
         runCatching { contentResolver.unregisterContentObserver(quickWatch) }
+        runCatching { torchCameraManager?.unregisterTorchCallback(torchCallback) }
         scope.cancel()
         super.onDestroy()
     }

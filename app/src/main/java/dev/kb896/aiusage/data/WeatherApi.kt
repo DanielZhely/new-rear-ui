@@ -46,17 +46,38 @@ class WeatherApi(
             .addPathSegments("v1/forecast")
             .addQueryParameter("latitude", nearKm(latitude))
             .addQueryParameter("longitude", nearKm(longitude))
-            .addQueryParameter("current", "temperature_2m,weather_code,is_day")
+            .addQueryParameter("current", "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,surface_pressure,weather_code,is_day")
+            .addQueryParameter("daily", "temperature_2m_max,temperature_2m_min")
+            .addQueryParameter("forecast_days", "1")
             .addQueryParameter("timezone", "auto")
             .build()
         val body = get(url) ?: return null
         return try {
-            val cur = (Json.parseToJsonElement(body) as? JsonObject)?.get("current") as? JsonObject
-                ?: return null
+            val root = Json.parseToJsonElement(body) as? JsonObject ?: return null
+            val cur = root["current"] as? JsonObject ?: return null
             val t = (cur["temperature_2m"] as? JsonPrimitive)?.floatOrNull ?: return null
             val code = (cur["weather_code"] as? JsonPrimitive)?.intOrNull ?: return null
             val day = ((cur["is_day"] as? JsonPrimitive)?.intOrNull ?: 1) != 0
-            WeatherReading(t, code, day, place, nowMs)
+            val feelsLike = (cur["apparent_temperature"] as? JsonPrimitive)?.floatOrNull
+            val humidity = (cur["relative_humidity_2m"] as? JsonPrimitive)?.intOrNull
+            val wind = (cur["wind_speed_10m"] as? JsonPrimitive)?.floatOrNull
+            val pressure = (cur["surface_pressure"] as? JsonPrimitive)?.floatOrNull?.toInt()
+            val daily = root["daily"] as? JsonObject
+            val high = ((daily?.get("temperature_2m_max") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.floatOrNull
+            val low = ((daily?.get("temperature_2m_min") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.floatOrNull
+            WeatherReading(
+                temperatureC = t,
+                code = code,
+                isDay = day,
+                place = place,
+                fetchedAt = nowMs,
+                highC = high,
+                lowC = low,
+                feelsLikeC = feelsLike,
+                humidityPct = humidity,
+                windKmh = wind,
+                pressureHpa = pressure,
+            )
         } catch (e: Exception) {
             null
         }

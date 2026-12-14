@@ -33,4 +33,37 @@ class PanelConfigAlwaysOnTest {
         assertEquals(15_000L, RearTimeout.ms(15))
         assertEquals(-1L, RearTimeout.ms(RearTimeout.NEVER))
     }
+
+    @Test
+    fun `power schedule handles overnight window, low battery, and dnd`() {
+        assertEquals(true, PowerSchedule.inWindow(minuteOfDay = 23 * 60 + 30, startMin = 23 * 60, endMin = 7 * 60))
+        assertEquals(true, PowerSchedule.inWindow(minuteOfDay = 6 * 60, startMin = 23 * 60, endMin = 7 * 60))
+        assertEquals(false, PowerSchedule.inWindow(minuteOfDay = 12 * 60, startMin = 23 * 60, endMin = 7 * 60))
+        assertEquals(
+            PowerSchedule.PauseReason.LOW_BATTERY,
+            PowerSchedule.pauseReason(true, 20, 15, charging = false, pauseOnDnd = false, dndActive = false, scheduleEnabled = false, minuteOfDay = 12 * 60, startMin = 0, endMin = 0),
+        )
+        assertEquals(
+            PowerSchedule.PauseReason.NONE,
+            PowerSchedule.pauseReason(true, 20, 15, charging = true, pauseOnDnd = false, dndActive = false, scheduleEnabled = false, minuteOfDay = 12 * 60, startMin = 0, endMin = 0),
+        )
+        assertEquals(
+            10_000L,
+            PowerSchedule.effectiveTimeoutMs(60_000L, lowBatteryCutoff = 20, batteryPercent = 15, charging = false),
+        )
+    }
+
+    @Test
+    fun `config sanitization clamps out-of-range values`() {
+        val clean = PanelConfig(
+            rearTimeoutSeconds = 999,
+            domeScale = 9.0f,
+            lowBatteryAodCutoff = 99,
+            primaryQuickTile = "invalid",
+        ).sanitized()
+        assertEquals(15, clean.rearTimeoutSeconds)
+        assertEquals(PanelConfig.DOME_SCALE_MAX, clean.domeScale, 0.001f)
+        assertEquals(50, clean.lowBatteryAodCutoff)
+        assertEquals(PanelConfig.QUICK_TILE_SILENT, clean.primaryQuickTile)
+    }
 }

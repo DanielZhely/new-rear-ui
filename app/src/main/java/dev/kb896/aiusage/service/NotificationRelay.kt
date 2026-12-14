@@ -527,14 +527,15 @@ class NotificationRelay : NotificationListenerService() {
             seenBefore = seenBefore,
         )
         if (verdict == NotificationAlert.Verdict.DROP) return
+        if (sbn.packageName in config.mutedNotificationPackages) return
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
         val app = appLabel(sbn.packageName)
         if (title.isNullOrBlank() && text.isNullOrBlank()) return
 
-        // The body only when it was asked for separately. See the class note: the back of
-        // the phone is the one screen its owner cannot see and everyone else can.
-        val body = if (config.showNotificationText) text else null
+        // The body only when it was asked for separately (and not per-app masked).
+        val hideBody = !config.showNotificationText || sbn.packageName in config.privateNotificationPackages
+        val body = if (hideBody) null else text
 
         // The same notification arrives more than once, and not rarely: a single post
         // measured TWO onNotificationPosted calls two milliseconds apart. The system

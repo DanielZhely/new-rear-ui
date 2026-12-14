@@ -14,6 +14,12 @@ data class WeatherReading(
     val isDay: Boolean,
     val place: String,
     val fetchedAt: Long,
+    val highC: Float? = null,
+    val lowC: Float? = null,
+    val feelsLikeC: Float? = null,
+    val humidityPct: Int? = null,
+    val windKmh: Float? = null,
+    val pressureHpa: Int? = null,
 ) {
     val condition: Condition get() = Condition.of(code, isDay)
 

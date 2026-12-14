@@ -10,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,8 +31,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -86,6 +90,7 @@ private const val TAB_CLOCK = 1
 private const val TAB_MEDIA = 2
 private const val TAB_PORTAL = 3
 private const val TAB_AOD = 4
+private const val TAB_WIDGETS = 5
 
 /**
  * Root composable for the front-screen settings UI.
@@ -115,6 +120,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
                 R.drawable.ic_tab_media to "Media",
                 R.drawable.ic_tab_portal to "App Drawer",
                 R.drawable.ic_tab_aod to "AOD",
+                R.drawable.ic_tab_widgets to "Widgets",
             )
         }
         var selectedTab by remember { mutableIntStateOf(TAB_GENERAL) }
@@ -126,18 +132,25 @@ fun MiuixSettingsApp(activity: MainActivity) {
             listState.scrollToItem(0)
         }
 
-        // Mirror notification / live-activity peeks onto the preview while visible on General.
+        // Mirror notification / live-activity peeks onto the preview while visible on General / Widgets.
         LaunchedEffect(selectedTab, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
-            if (selectedTab != TAB_GENERAL) {
-                activity.setPreviewPeek(notice = false, live = false)
-            } else {
-                val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
-                val seeLive = "general_live" in visibleKeys
-                val seeNotice = "general_notifications" in visibleKeys
-                activity.setPreviewPeek(
-                    notice = seeNotice && !seeLive,
-                    live = seeLive,
-                )
+            val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
+            when (selectedTab) {
+                TAB_GENERAL -> {
+                    val seeLive = "general_live" in visibleKeys
+                    val seeNotice = "general_notifications" in visibleKeys
+                    activity.setPreviewPeek(
+                        notice = seeNotice && !seeLive,
+                        live = seeLive,
+                    )
+                }
+                TAB_WIDGETS -> {
+                    activity.setPreviewPeek(
+                        notice = false,
+                        live = "widgets_live" in visibleKeys,
+                    )
+                }
+                else -> activity.setPreviewPeek(notice = false, live = false)
             }
         }
 
@@ -181,6 +194,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
                         TAB_MEDIA -> mediaTabItems(activity)
                         TAB_PORTAL -> portalTabItems(activity)
                         TAB_AOD -> aodTabItems(activity)
+                        TAB_WIDGETS -> widgetsTabItems(activity)
                     }
                 }
             }
@@ -237,8 +251,28 @@ private fun HyperOsCapsuleTabBar(
                 )
                 .padding(4.dp),
         ) {
-            val slotWidth = maxWidth / tabs.size.coerceAtLeast(1)
-            val indicatorX by animateDpAsState(
+            val visibleSlots = 4
+            val maxShift = (tabs.size - visibleSlots).coerceAtLeast(0).toFloat()
+            val slotWidth = maxWidth / visibleSlots
+            val targetAutoShift = when {
+                maxShift <= 0f -> 0f
+                selectedIndex <= 1 -> 0f
+                selectedIndex == 2 -> 0.5f.coerceAtMost(maxShift)
+                selectedIndex == 3 -> 1f.coerceAtMost(maxShift)
+                else -> maxShift
+            }
+            var manualShift by remember { mutableStateOf<Float?>(null) }
+            LaunchedEffect(selectedIndex) { manualShift = null }
+            val shiftTarget = manualShift ?: targetAutoShift
+            val shiftSlots by animateFloatAsState(
+                targetValue = shiftTarget,
+                animationSpec = spring(
+                    dampingRatio = 0.85f,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+                label = "tab_capsule_shift",
+            )
+            val indicatorRelX by animateDpAsState(
                 targetValue = slotWidth * selectedIndex,
                 animationSpec = spring(
                     dampingRatio = 0.85f,
@@ -246,44 +280,78 @@ private fun HyperOsCapsuleTabBar(
                 ),
                 label = "tab_capsule",
             )
+            val slotPx = with(androidx.compose.ui.platform.LocalDensity.current) { slotWidth.toPx().coerceAtLeast(1f) }
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorX)
-                    .width(slotWidth)
-                    .fillMaxHeight()
+                    .fillMaxSize()
                     .clip(CircleShape)
-                    .background(pillBg),
-            )
-            Row(modifier = Modifier.fillMaxSize()) {
-                tabs.forEachIndexed { index, (iconRes, label) ->
-                    val selected = index == selectedIndex
-                    val tint = if (selected) MiuixTheme.colorScheme.onSurface
-                    else MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .clickable { onSelect(index) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(
-                            imageVector = ImageVector.vectorResource(iconRes),
-                            contentDescription = label,
-                            tint = tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = label,
-                            color = tint,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    .pointerInput(maxShift, slotPx) {
+                        if (maxShift <= 0f) return@pointerInput
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                val cur = manualShift ?: targetAutoShift
+                                manualShift = cur.roundToInt().toFloat().coerceIn(0f, maxShift)
+                            },
+                            onDragCancel = { manualShift = null },
+                        ) { change, dragAmount ->
+                            change.consume()
+                            val cur = manualShift ?: targetAutoShift
+                            manualShift = (cur - dragAmount / slotPx).coerceIn(0f, maxShift)
+                        }
+                    },
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .offset(x = indicatorRelX - slotWidth * shiftSlots)
+                        .width(slotWidth)
+                        .clip(CircleShape)
+                        .background(pillBg),
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .offset(x = -slotWidth * shiftSlots)
+                        .width(slotWidth * tabs.size),
+                ) {
+                    tabs.forEachIndexed { index, (iconRes, label) ->
+                        val selected = index == selectedIndex
+                        val tint = if (selected) MiuixTheme.colorScheme.onSurface
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        val pos = index - shiftSlots
+                        val visibleFraction = (minOf(pos + 1f, visibleSlots.toFloat()) - maxOf(pos, 0f)).coerceIn(0f, 1f)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .alpha(visibleFraction)
+                                .clip(CircleShape)
+                                .clickable(enabled = visibleFraction > 0.15f) {
+                                    manualShift = null
+                                    onSelect(index)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = ImageVector.vectorResource(iconRes),
+                                contentDescription = label,
+                                tint = tint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = label,
+                                color = tint,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -1565,6 +1633,36 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 checked = config.lockedNoticeText,
                 onCheckedChange = { on -> activity.writeConfig { it.copy(lockedNoticeText = on) } },
             )
+            MiuixArrowRow(
+                title = "Muted apps",
+                summary = if (config.mutedNotificationPackages.isEmpty()) {
+                    "None muted"
+                } else {
+                    "${config.mutedNotificationPackages.size} muted from the rear display"
+                },
+                onClick = {
+                    activity.activeDialog.value = ActiveDialog.AppFilterPicker(
+                        title = "Mute notifications from apps",
+                        initial = config.mutedNotificationPackages,
+                        onSave = { pkgs -> activity.writeConfig { it.copy(mutedNotificationPackages = pkgs) } },
+                    )
+                },
+            )
+            MiuixArrowRow(
+                title = "Hide text for apps",
+                summary = if (config.privateNotificationPackages.isEmpty()) {
+                    "Follows Include message text setting"
+                } else {
+                    "${config.privateNotificationPackages.size} showing title only"
+                },
+                onClick = {
+                    activity.activeDialog.value = ActiveDialog.AppFilterPicker(
+                        title = "Hide message text for apps",
+                        initial = config.privateNotificationPackages,
+                        onSave = { pkgs -> activity.writeConfig { it.copy(privateNotificationPackages = pkgs) } },
+                    )
+                },
+            )
             MiuixSwitchRow(
                 title = "Pop-up banners",
                 summary = "Show a banner on the back as notifications arrive",
@@ -1683,6 +1781,44 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 onCheckedChange = { on -> activity.writeConfig { it.copy(pocketMode = on) } },
             )
             MiuixSwitchRow(
+                title = "Flip-to-peek",
+                summary = "Turning the phone face-down briefly wakes AOD or extends timeout",
+                checked = config.flipToPeek,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(flipToPeek = on) } },
+            )
+            MiuixArrowRow(
+                title = "Primary quick tile",
+                summary = when (config.primaryQuickTile) {
+                    PanelConfig.QUICK_TILE_TORCH -> "Flashlight (torch)"
+                    PanelConfig.QUICK_TILE_DND -> "Do Not Disturb"
+                    else -> "Silent ringer"
+                },
+                onClick = {
+                    val modes = listOf(PanelConfig.QUICK_TILE_SILENT, PanelConfig.QUICK_TILE_DND, PanelConfig.QUICK_TILE_TORCH)
+                    val labels = listOf("Silent ringer", "Do Not Disturb", "Flashlight (torch)")
+                    val selected = modes.indexOf(config.primaryQuickTile).coerceAtLeast(0)
+                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
+                        title = "Primary Quick Settings tile",
+                        options = labels,
+                        selected = selected,
+                        onSelect = { idx ->
+                            val chosen = modes.getOrElse(idx) { PanelConfig.QUICK_TILE_SILENT }
+                            activity.writeConfig { it.copy(primaryQuickTile = chosen) }
+                            activity.flashPreviewControlCenter()
+                        },
+                    )
+                },
+            )
+            MiuixSwitchRow(
+                title = "Show charging wattage",
+                summary = "Show live charging power alongside battery percentage",
+                checked = config.showChargeSpeed,
+                onCheckedChange = { on ->
+                    activity.writeConfig { it.copy(showChargeSpeed = on) }
+                    activity.flashPreviewCharging()
+                },
+            )
+            MiuixSwitchRow(
                 title = "Magic Snap (beta)",
                 summary = "Swipe up with three fingers on the front screen to crop and send a snippet to the back",
                 checked = config.frontSwipe,
@@ -1698,6 +1834,9 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
         MiuixSectionCard(title = "System & About") {
             MiuixArrowRow("Setup & permissions", "Check Shizuku, battery optimization and autostart") {
                 activity.activeDialog.value = ActiveDialog.SetupChecklist
+            }
+            MiuixArrowRow("Export / Import settings", "Copy or restore your configuration as JSON") {
+                activity.activeDialog.value = ActiveDialog.ConfigTransfer
             }
             MiuixArrowRow("Troubleshooting & reset") { activity.activeDialog.value = ActiveDialog.Advanced }
         }
@@ -1925,6 +2064,12 @@ private fun LazyListScope.mediaTabItems(activity: MainActivity) {
                         selectedIndex = config.mediaArt.ordinal,
                         onSelect = { i -> activity.writeConfig { it.copy(mediaArt = MediaArt.entries[i]) } },
                     )
+                    MiuixSwitchRow(
+                        title = "Auto-switch on playback",
+                        summary = "Slide to the media page when playback starts without an active readout",
+                        checked = config.autoSwitchToMedia,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(autoSwitchToMedia = on) } },
+                    )
                     MiuixSwitchWithColorRow(
                         title = "Lyrics",
                         summary = if (config.showLyrics) {
@@ -2013,6 +2158,22 @@ private fun LazyListScope.portalTabItems(activity: MainActivity) {
                 selectedIndex = if (config.portalDome) 1 else 0,
                 onSelect = { i -> activity.writeConfig { it.copy(portalDome = i == 1) } },
             )
+            AnimatedVisibility(
+                visible = config.portalDome,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                MiuixSliderRow(
+                    label = "Dome spacing",
+                    valueText = { String.format("%.2fx", it) },
+                    value = config.domeScale.coerceIn(PanelConfig.DOME_SCALE_MIN, PanelConfig.DOME_SCALE_MAX),
+                    range = PanelConfig.DOME_SCALE_MIN..PanelConfig.DOME_SCALE_MAX,
+                    isModified = kotlin.math.abs(config.domeScale - 1.0f) > 0.01f,
+                    onReset = { activity.writeConfig { it.copy(domeScale = 1.0f) } },
+                    onChangeFinished = { v -> activity.writeConfig { it.copy(domeScale = v) } },
+                    onPreviewChange = { v -> activity.previewConfig(config.copy(domeScale = v)) },
+                )
+            }
             AnimatedVisibility(
                 visible = !config.portalDome,
                 enter = expandVertically() + fadeIn(),
@@ -2112,6 +2273,243 @@ private fun LazyListScope.aodTabItems(activity: MainActivity) {
                     onCheckedChange = { on -> activity.writeConfig { it.copy(aodNoticeGlow = on) } },
                 )
             }
+        }
+    }
+
+    item(key = "aod_automation") {
+        MiuixSectionCard(title = "Battery care & schedule") {
+            val cutoffOptions = listOf(0, 10, 15, 20, 25, 30)
+            MiuixArrowRow(
+                title = "Low-battery AOD & timeout cutoff",
+                summary = if (config.lowBatteryAodCutoff <= 0) {
+                    "Off"
+                } else {
+                    "Pause AOD and cap timeout to 10s at or below ${config.lowBatteryAodCutoff}% unplugged"
+                },
+                onClick = {
+                    val labels = cutoffOptions.map { if (it == 0) "Off" else "$it%" }
+                    val selected = cutoffOptions.indexOf(config.lowBatteryAodCutoff).coerceAtLeast(0)
+                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
+                        title = "Low-battery cutoff",
+                        options = labels,
+                        selected = selected,
+                        onSelect = { idx ->
+                            val chosen = cutoffOptions.getOrElse(idx) { 0 }
+                            activity.writeConfig { it.copy(lowBatteryAodCutoff = chosen) }
+                        },
+                    )
+                },
+            )
+            AnimatedVisibility(
+                visible = config.alwaysOn,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    MiuixSwitchRow(
+                        title = "Pause AOD during Do Not Disturb",
+                        summary = "Turn off always-on while Android DND is active",
+                        checked = config.aodPauseOnDnd,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(aodPauseOnDnd = on) } },
+                    )
+                    MiuixSwitchRow(
+                        title = "Quiet hours schedule",
+                        summary = if (config.aodScheduleEnabled) {
+                            "Paused ${PowerSchedule.formatMinutes(config.aodScheduleStartMin)} – ${PowerSchedule.formatMinutes(config.aodScheduleEndMin)}"
+                        } else {
+                            "Automatically pause AOD overnight or during quiet hours"
+                        },
+                        checked = config.aodScheduleEnabled,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(aodScheduleEnabled = on) } },
+                    )
+                    AnimatedVisibility(
+                        visible = config.aodScheduleEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        Column {
+                            val is24h = DateFormat.is24HourFormat(activity)
+                            MiuixArrowRow(
+                                title = "Quiet start",
+                                summary = PowerSchedule.formatMinutes(config.aodScheduleStartMin),
+                                onClick = {
+                                    android.app.TimePickerDialog(
+                                        activity,
+                                        { _, h, m -> activity.writeConfig { it.copy(aodScheduleStartMin = h * 60 + m) } },
+                                        config.aodScheduleStartMin / 60,
+                                        config.aodScheduleStartMin % 60,
+                                        is24h,
+                                    ).show()
+                                },
+                            )
+                            MiuixArrowRow(
+                                title = "Quiet end",
+                                summary = PowerSchedule.formatMinutes(config.aodScheduleEndMin),
+                                onClick = {
+                                    android.app.TimePickerDialog(
+                                        activity,
+                                        { _, h, m -> activity.writeConfig { it.copy(aodScheduleEndMin = h * 60 + m) } },
+                                        config.aodScheduleEndMin / 60,
+                                        config.aodScheduleEndMin % 60,
+                                        is24h,
+                                    ).show()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ─── WIDGETS TAB ──────────────────────────────────────────────────────────────
+
+private fun LazyListScope.widgetsTabItems(activity: MainActivity) {
+    val config = activity.uiConfigState.value
+
+    rearWidgetConfigItems(activity, config)
+
+    item(key = "widgets_live") {
+        MiuixSectionCard(title = "Live activities widget") {
+            Text(
+                text = "Rides, navigation, deliveries and timers on their own page: swipe in from the right edge of the back.",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+            MiuixSwitchRow(
+                title = "Show live activities",
+                checked = config.liveActivities,
+                onCheckedChange = { on ->
+                    activity.writeConfig { it.copy(liveActivities = on) }
+                    if (on) {
+                        activity.askNotificationAccessPub("Live activities on the back") {
+                            activity.writeConfig { it.copy(liveActivities = false) }
+                        }
+                    }
+                },
+            )
+            if (config.liveActivities) {
+                MiuixSwitchRow(
+                    title = "Keep the back awake on live activities",
+                    summary = "Prevent the rear screen from sleeping or entering always-on while showing live activities.",
+                    checked = config.liveKeepAwake,
+                    onCheckedChange = { on -> activity.writeConfig { it.copy(liveKeepAwake = on) } },
+                )
+            }
+        }
+    }
+
+    item(key = "widgets_weather") {
+        val geocoding = activity.uiGeocodingPlace.value
+        MiuixSectionCard(title = "Weather widget") {
+            MiuixSwitchWithColorRow(
+                title = "Show weather line",
+                checked = config.showWeatherLine,
+                color = config.weatherTint,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(showWeatherLine = on) } },
+                onPickColor = {
+                    activity.openColorPicker(config.weatherTint) { c ->
+                        activity.writeConfig { it.copy(weatherColor = c) }
+                    }
+                },
+            )
+            MiuixSwitchRow(
+                title = "Use the phone's location",
+                summary = "Fetch local weather automatically",
+                checked = config.weatherUseDevice,
+                onCheckedChange = { on -> activity.onLocationToggle(on) },
+            )
+            var placeText by remember { mutableStateOf(config.weatherPlace) }
+            LaunchedEffect(config.weatherPlace) {
+                if (config.weatherPlace != placeText && !geocoding) {
+                    placeText = config.weatherPlace
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                TextField(
+                    value = placeText,
+                    onValueChange = { typed ->
+                        val capped = typed.take(40)
+                        placeText = capped
+                        activity.onPlaceTyped(capped.trim())
+                    },
+                    label = "Place",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val statusPrefix = when {
+                    geocoding -> "Finding place… · "
+                    config.weatherPlaceLabel.isNotEmpty() -> "Weather for ${config.weatherPlaceLabel} · "
+                    config.weatherPlace.isNotBlank() -> "Not found · "
+                    else -> ""
+                }
+                Text(
+                    text = statusPrefix + "Open-Meteo lookup (place name is sent there to search)",
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            val units = listOf(TemperatureUnit.CELSIUS, TemperatureUnit.FAHRENHEIT)
+            MiuixPillsRow(
+                label = "Temperature",
+                options = listOf("°C", "°F"),
+                selectedIndex = if (config.temperatureUnit == TemperatureUnit.FAHRENHEIT) 1 else 0,
+                onSelect = { i -> activity.writeConfig { it.copy(temperatureUnit = units[i]) } },
+            )
+        }
+    }
+
+    item(key = "widgets_status") {
+        MiuixSectionCard(title = "Status & overlay widgets") {
+            MiuixArrowRow(
+                title = "Primary quick tile",
+                summary = when (config.primaryQuickTile) {
+                    PanelConfig.QUICK_TILE_TORCH -> "Flashlight (torch)"
+                    PanelConfig.QUICK_TILE_DND -> "Do Not Disturb"
+                    else -> "Silent ringer"
+                },
+                onClick = {
+                    val modes = listOf(PanelConfig.QUICK_TILE_SILENT, PanelConfig.QUICK_TILE_DND, PanelConfig.QUICK_TILE_TORCH)
+                    val labels = listOf("Silent ringer", "Do Not Disturb", "Flashlight (torch)")
+                    val selected = modes.indexOf(config.primaryQuickTile).coerceAtLeast(0)
+                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
+                        title = "Primary Quick Settings tile",
+                        options = labels,
+                        selected = selected,
+                        onSelect = { idx ->
+                            val chosen = modes.getOrElse(idx) { PanelConfig.QUICK_TILE_SILENT }
+                            activity.writeConfig { it.copy(primaryQuickTile = chosen) }
+                            activity.flashPreviewControlCenter()
+                        },
+                    )
+                },
+            )
+            MiuixSwitchRow(
+                title = "Show charging wattage",
+                summary = "Show live charging power alongside battery percentage",
+                checked = config.showChargeSpeed,
+                onCheckedChange = { on ->
+                    activity.writeConfig { it.copy(showChargeSpeed = on) }
+                    activity.flashPreviewCharging()
+                },
+            )
+            MiuixSwitchWithColorRow(
+                title = "Camera launch shortcut",
+                checked = config.showCameraInfo,
+                color = config.cameraInfoTint,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(showCameraInfo = on) } },
+                onPickColor = {
+                    activity.openColorPicker(config.cameraInfoTint) { c ->
+                        activity.writeConfig { it.copy(cameraInfoColor = c) }
+                    }
+                },
+            )
         }
     }
 }

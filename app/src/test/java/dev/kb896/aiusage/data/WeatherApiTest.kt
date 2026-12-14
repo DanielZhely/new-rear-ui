@@ -22,7 +22,8 @@ class WeatherApiTest {
 
     private val current = """{"latitude":44.4,"longitude":26.1,"timezone":"Europe/Bucharest",
         "current_units":{"temperature_2m":"°C"},
-        "current":{"time":"2026-09-11T10:00","interval":900,"temperature_2m":14.4,"weather_code":61,"is_day":1}}"""
+        "current":{"time":"2026-09-11T10:00","interval":900,"temperature_2m":14.4,"apparent_temperature":13.2,"relative_humidity_2m":64,"wind_speed_10m":14.5,"surface_pressure":1016.2,"weather_code":61,"is_day":1},
+        "daily":{"temperature_2m_max":[19.0],"temperature_2m_min":[9.5]}}"""
 
     @Test fun `parses a current reading and asks only for what it needs`() {
         server.enqueue(MockResponse().setBody(current))
@@ -30,11 +31,21 @@ class WeatherApiTest {
         assertEquals(14.4f, r.temperatureC, 0.001f)
         assertEquals(61, r.code); assertTrue(r.isDay)
         assertEquals("Bucharest, Romania", r.place); assertEquals(5_000L, r.fetchedAt)
+        assertEquals(19.0f, r.highC!!, 0.001f)
+        assertEquals(9.5f, r.lowC!!, 0.001f)
+        assertEquals(13.2f, r.feelsLikeC!!, 0.001f)
+        assertEquals(64, r.humidityPct)
+        assertEquals(14.5f, r.windKmh!!, 0.001f)
+        assertEquals(1016, r.pressureHpa)
         val req = server.takeRequest()
         assertEquals("/v1/forecast", req.requestUrl!!.encodedPath)
         assertEquals("44.4", req.requestUrl!!.queryParameter("latitude"))
         assertEquals("26.1", req.requestUrl!!.queryParameter("longitude"))
-        assertEquals("temperature_2m,weather_code,is_day", req.requestUrl!!.queryParameter("current"))
+        assertEquals(
+            "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,surface_pressure,weather_code,is_day",
+            req.requestUrl!!.queryParameter("current"),
+        )
+        assertEquals("temperature_2m_max,temperature_2m_min", req.requestUrl!!.queryParameter("daily"))
         assertEquals("auto", req.requestUrl!!.queryParameter("timezone"))
         assertTrue(req.getHeader("User-Agent").orEmpty().isNotBlank())
     }

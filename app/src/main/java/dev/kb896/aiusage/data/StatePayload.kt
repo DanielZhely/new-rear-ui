@@ -85,6 +85,12 @@ object StatePayload {
                 put("isDay", weather.isDay)
                 put("place", weather.place)
                 put("fetchedAt", weather.fetchedAt)
+                weather.highC?.let { put("highC", it) }
+                weather.lowC?.let { put("lowC", it) }
+                weather.feelsLikeC?.let { put("feelsLikeC", it) }
+                weather.humidityPct?.let { put("humidityPct", it) }
+                weather.windKmh?.let { put("windKmh", it) }
+                weather.pressureHpa?.let { put("pressureHpa", it) }
             }
         }
     }.toString()
@@ -128,6 +134,12 @@ object StatePayload {
                 (w["isDay"] as? JsonPrimitive)?.booleanOrNull ?: true,
                 w.str("place").orEmpty(),
                 (w["fetchedAt"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                highC = (w["highC"] as? JsonPrimitive)?.floatOrNull,
+                lowC = (w["lowC"] as? JsonPrimitive)?.floatOrNull,
+                feelsLikeC = (w["feelsLikeC"] as? JsonPrimitive)?.floatOrNull,
+                humidityPct = (w["humidityPct"] as? JsonPrimitive)?.intOrNull,
+                windKmh = (w["windKmh"] as? JsonPrimitive)?.floatOrNull,
+                pressureHpa = (w["pressureHpa"] as? JsonPrimitive)?.intOrNull,
             )
         }
         PanelPayload(

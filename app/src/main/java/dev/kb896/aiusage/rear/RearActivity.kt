@@ -5,11 +5,13 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -24,8 +26,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.PowerSchedule
 import dev.kb896.aiusage.data.RearTimeout
 import dev.kb896.aiusage.data.StatePayload
+import java.util.Calendar
 
 class RearActivity : Activity() {
 
@@ -266,6 +270,7 @@ class RearActivity : Activity() {
         const val EXTRA_CC_DY = "cc_dy"
         const val EXTRA_CC_VELOCITY = "cc_velocity"
         const val EXTRA_CC_LIFTED = "cc_lifted"
+        const val EXTRA_CC_OPENING = "cc_opening"
         const val ACTION_OPEN_CONTROL_CENTER = "dev.kb896.aiusage.OPEN_CONTROL_CENTER"
         const val ACTION_OPEN_CONTROL_CENTER_SLIDE = "dev.kb896.aiusage.OPEN_CONTROL_CENTER_SLIDE"
         const val ACTION_OPEN_NOTICES_SLIDE = "dev.kb896.aiusage.OPEN_NOTICES_SLIDE"
@@ -371,6 +376,7 @@ class RearActivity : Activity() {
         const val TABLE_Z = 8.6f
         const val TABLE_XY = 2.2f
         const val TABLE_SETTLE_MS = 1_000L
+        private const val FLIP_SETTLE_MS = 400L
         /** how long a notification keeps an always-on panel out of its dim, from the last card */
         const val NOTICE_GRACE_MS = 6_000L
         /** how often an always-on peek past its grace looks again for the strip to be done */
@@ -475,11 +481,15 @@ class RearActivity : Activity() {
                 // Somebody is using the portal sheet over the panel: not a panel to doze.
                 ACTION_PORTAL_POKE -> if (!inAod) armSleep()
                 ACTION_CLOSE_CONTROL_CENTER -> dial.closeControlCenter()
-                ACTION_CONTROL_CENTER_DRAG -> dial.dragControlCenter(intent.getFloatExtra(EXTRA_CC_DY, 0f))
+                ACTION_CONTROL_CENTER_DRAG -> dial.dragControlCenter(
+                    intent.getFloatExtra(EXTRA_CC_DY, 0f),
+                    intent.getBooleanExtra(EXTRA_CC_OPENING, false),
+                )
                 ACTION_CONTROL_CENTER_RELEASE -> dial.releaseControlCenter(
                     intent.getFloatExtra(EXTRA_CC_DY, 0f),
                     intent.getFloatExtra(EXTRA_CC_VELOCITY, 0f),
                     intent.getBooleanExtra(EXTRA_CC_LIFTED, true),
+                    intent.getBooleanExtra(EXTRA_CC_OPENING, false),
                 )
                 ACTION_OPEN_CONTROL_CENTER -> dial.openControlCenter()
                 ACTION_OPEN_CONTROL_CENTER_SLIDE -> dial.openControlCenterBySlide(intent.getFloatExtra(EXTRA_SLIDE_DIR, 1f))
@@ -829,6 +839,16 @@ class RearActivity : Activity() {
             // (ShizukuBridge: update, hide, IRearEvents.onPanelPoke/onPanelStepBack).
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        ContextCompat.registerReceiver(
+            this, systemReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_BATTERY_CHANGED)
+                addAction(Intent.ACTION_TIME_TICK)
+                addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            },
+            ContextCompat.RECEIVER_EXPORTED,
+        )
+        refreshBatteryState(registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
         render(intent?.getStringExtra(EXTRA_STATE).orEmpty())
         // This process may be new, and the front may have changed while it was gone: ask
         // the relay what is there now (it answers only when matching is on).
@@ -843,12 +863,11 @@ class RearActivity : Activity() {
         }
         if (!calibrating) {
             val decoded = StatePayload.decode(payload)
-            val timeoutChanged = dial.config.rearTimeoutSeconds != decoded.config.rearTimeoutSeconds
+            val timeoutChanged = dial.config.rearTimeoutSeconds != decoded.config.rearTimeoutSeconds ||
+                dial.config.lowBatteryAodCutoff != decoded.config.lowBatteryAodCutoff
             dial.config = decoded.config
             dial.state = decoded.state
             dial.weather = decoded.weather
-            // Table perimeter lights are removed; ensure no sensor listener stays active.
-            tableWatch(false)
             liveKeepAwake = decoded.config.liveKeepAwake
             if (decoded.config.skipWakeSlider && (dial.isLocked || guardedAfterWake || dial.wakeBlackout)) {
                 guardedAfterWake = false
@@ -864,16 +883,8 @@ class RearActivity : Activity() {
                     try { dial.unlock() } finally { unlockingBySpent = false }
                 }
             }
-            if (aodOn != decoded.config.alwaysOn) {
-                aodOn = decoded.config.alwaysOn
-                // Switched off under a panel in always-on: the slider is always-on's, and goes
-                // with it. Left up, it ran out a second and a half later as a spent lock, let
-                // go of the display and the back went dark — keep awake or not.
-                if (!aodOn && inAod) { exitAod(); dial.unlock() }
-                armSleep()
-            } else if (timeoutChanged) {
-                armSleep()
-            }
+            syncPowerPolicy(forceArm = timeoutChanged)
+            tableWatch(dial.config.flipToPeek && !covered && takesUpdates(display?.state))
             calibrationView.geometry = PanelGeometry.of(decoded.config.effectiveRingLayout)
         }
     }
@@ -1304,6 +1315,7 @@ class RearActivity : Activity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         dial.displayAwake = takesUpdates(display?.state) && !on
+        tableWatch(dial.config.flipToPeek && !on && takesUpdates(display?.state))
         armSleep()
     }
 
@@ -1639,6 +1651,8 @@ class RearActivity : Activity() {
     }
     private var tableWatching = false
     private var flatSince = -1L
+    private var flipWasUpright = false
+    private var flipTriggeredThisFaceDown = false
     private val tableListener = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(e: android.hardware.SensorEvent) {
             val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
@@ -1647,22 +1661,105 @@ class RearActivity : Activity() {
             val now = SystemClock.uptimeMillis()
             if (flat) {
                 if (flatSince < 0) flatSince = now
-                if (!dial.tableGlow && now - flatSince >= TABLE_SETTLE_MS) { dial.tableGlow = true; Log.i(TAG, "table mode: flat on its face — the margins glow") }
+                if (dial.config.flipToPeek && flipWasUpright && !flipTriggeredThisFaceDown &&
+                    now - flatSince >= FLIP_SETTLE_MS
+                ) {
+                    flipTriggeredThisFaceDown = true
+                    if (inAod) {
+                        dial.aodPeek = true
+                        updateAodRefreshRate()
+                        window.decorView.removeCallbacks(endPeek)
+                        window.decorView.postDelayed(endPeek, NOTICE_GRACE_MS)
+                        Log.i(TAG, "flip-to-peek: flipped face-down — briefly lifting AOD")
+                    } else {
+                        armSleep()
+                    }
+                }
             } else {
                 flatSince = -1L
+                flipTriggeredThisFaceDown = false
+                flipWasUpright = z > -TABLE_Z * 0.5f
                 if (dial.tableGlow) dial.tableGlow = false
             }
         }
         override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) = Unit
     }
     private fun tableWatch(asked: Boolean) {
-        // Table perimeter lights are disabled, so never register the gravity listener.
-        if (tableWatching) {
-            tableWatching = false
+        dial.tableGlow = false
+        val want = asked && dial.config.flipToPeek && !covered
+        if (want == tableWatching) return
+        val s = gravitySensor ?: return
+        tableWatching = want
+        flatSince = -1L
+        flipWasUpright = false
+        flipTriggeredThisFaceDown = false
+        if (want) {
+            sensors.registerListener(tableListener, s, android.hardware.SensorManager.SENSOR_DELAY_NORMAL)
+        } else {
             sensors.unregisterListener(tableListener)
         }
-        flatSince = -1L
-        dial.tableGlow = false
+    }
+
+    @Volatile private var batteryPercent = 100
+    @Volatile private var batteryCharging = false
+
+    private val systemReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    refreshBatteryState(intent)
+                    syncPowerPolicy(forceArm = false)
+                }
+                Intent.ACTION_TIME_TICK, NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                    syncPowerPolicy(forceArm = false)
+                }
+            }
+        }
+    }
+
+    private fun refreshBatteryState(intent: Intent?) {
+        intent ?: return
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        if (level >= 0) batteryPercent = (level * 100) / scale
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        batteryCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    private fun isDndActive(): Boolean {
+        val nm = getSystemService(NotificationManager::class.java) ?: return false
+        return nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+    }
+
+    private fun effectiveAodOn(): Boolean {
+        val cfg = dial.config
+        if (!cfg.alwaysOn) return false
+        val cal = Calendar.getInstance()
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return PowerSchedule.pauseReason(
+            alwaysOn = cfg.alwaysOn,
+            lowBatteryCutoff = cfg.lowBatteryAodCutoff,
+            batteryPercent = batteryPercent,
+            charging = batteryCharging,
+            pauseOnDnd = cfg.aodPauseOnDnd,
+            dndActive = isDndActive(),
+            scheduleEnabled = cfg.aodScheduleEnabled,
+            minuteOfDay = minuteOfDay,
+            startMin = cfg.aodScheduleStartMin,
+            endMin = cfg.aodScheduleEndMin,
+        ) == PowerSchedule.PauseReason.NONE
+    }
+
+    private fun syncPowerPolicy(forceArm: Boolean) {
+        val nextAod = effectiveAodOn()
+        if (aodOn != nextAod) {
+            aodOn = nextAod
+            if (!aodOn && inAod) { exitAod(); dial.unlock() }
+            armSleep()
+        } else if (forceArm) {
+            armSleep()
+        }
     }
 
     /**
@@ -1740,9 +1837,13 @@ class RearActivity : Activity() {
         if (!restore) return
         Log.i(TAG, "pocket: out of it — back as it was, the slider up${if (guest) " (a guest on top: no slider over it)" else ""}")
         if (!guest && !inAod) {
-            guardedAfterWake = !dial.config.skipWakeSlider
-            // lockPanel: a spent lock's hand-back called off, the hold back, the slider up if enabled
-            lockPanel(guardPage = !dial.config.skipWakeSlider)
+            if (aodOn && frontLocked()) {
+                enterAod()
+            } else {
+                guardedAfterWake = !dial.config.skipWakeSlider
+                // lockPanel: a spent lock's hand-back called off, the hold back, the slider up if enabled
+                lockPanel(guardPage = !dial.config.skipWakeSlider)
+            }
         }
         // Lit already (somebody lit it in the pocket, and the holds were refused) the
         // display-state edge has been and gone: the hold is taken here. Dark, the edge to
@@ -1781,7 +1882,12 @@ class RearActivity : Activity() {
         if (aodOn) enterAod() else holdScreen(false)
     }
 
-    private fun timeoutMs(): Long = RearTimeout.ms(dial.config.rearTimeoutSeconds)
+    private fun timeoutMs(): Long = PowerSchedule.effectiveTimeoutMs(
+        configuredTimeoutMs = RearTimeout.ms(dial.config.rearTimeoutSeconds),
+        lowBatteryCutoff = dial.config.lowBatteryAodCutoff,
+        batteryPercent = batteryPercent,
+        charging = batteryCharging,
+    )
 
     /**
      * Start the countdown again, or cancel it outright if the panel is meant to stay up.
@@ -1823,6 +1929,10 @@ class RearActivity : Activity() {
             unlockingBySpent = true
             try { dial.unlock() } finally { unlockingBySpent = false }
             aodSliderRevealed = false
+            return
+        }
+        if (aodOn && !sleepStage.dimming && !pocketed && !sleptByDoubleTap) {
+            enterAod()
             return
         }
         holdScreen(false)
@@ -2200,6 +2310,8 @@ class RearActivity : Activity() {
     override fun onDestroy() {
         if (inAod) announceGuard(false, false, false)
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
+        try { unregisterReceiver(systemReceiver) } catch (_: Exception) {}
+        window.decorView.removeCallbacks(directAodWake)
         window.decorView.removeCallbacks(restorePanel)
         window.decorView.removeCallbacks(restoreBrightness)
         window.decorView.removeCallbacks(sleepPanel)

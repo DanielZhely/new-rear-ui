@@ -93,16 +93,16 @@ object PortalDome {
     /** Whether the sheet laid out as [l] has anything to pull up from its bottom: an app's sliders. */
     fun pullsUp(l: PortalSheet.Layout): Boolean = l.slider != null
 
-    fun step(area: PortalSheet.Box): Float = area.width * STEP
+    fun step(area: PortalSheet.Box, scale: Float = 1f): Float = area.width * STEP * scale.coerceIn(0.75f, 1.35f)
 
     /**
      * The tiles that show for [count] apps with the sheet moved to [pose], in [area], the
      * furthest round the ball first (so the nearer are drawn over them). None for no apps.
      */
-    fun tiles(area: PortalSheet.Box, count: Int, pose: Pose): List<Tile> {
+    fun tiles(area: PortalSheet.Box, count: Int, pose: Pose, scale: Float = 1f): List<Tile> {
         if (count <= 0) return emptyList()
         val r = max(area.width, area.height) * RADIUS
-        val step = step(area)
+        val step = step(area, scale)
         val half = step * TILE / 2f
         val reach = r * ROUND_MAX
         val out = ArrayList<Tile>(40)

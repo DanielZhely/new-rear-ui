@@ -7,6 +7,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import dev.kb896.aiusage.Panel
 import dev.kb896.aiusage.data.MaterialYouPalette
+import dev.kb896.aiusage.data.PanelConfig
 import dev.kb896.aiusage.data.PanelTheme
 
 /**
@@ -36,6 +37,8 @@ class ControlCenterPainter(
     var theme: PanelTheme = PanelTheme.GLASS
     /** Active Material You palette when [theme] is [PanelTheme.MATERIAL_YOU]. */
     var palette: MaterialYouPalette = MaterialYouPalette.DEFAULT
+    /** Mode for the top-left primary quick tile: silent, dnd, or torch. */
+    var primaryTile: String = PanelConfig.QUICK_TILE_SILENT
 
     /**
      * The panel's face: the automatic button's A beside the sun, and the figure at the
@@ -242,8 +245,11 @@ class ControlCenterPainter(
             drawCcButton(canvas, rect, minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme), shape, on, lens, buttonGround, tileIndex = i) { c, color ->
                 val ink = if (usable) color else (color and 0x00FFFFFF) or (0x40 shl 24)
                 val h = minOf(rect.width(), rect.height()) * 0.42f
-                // Always draw Control Center tile icons with crisp vector outlines instead of pixel-row bitmaps.
-                Glyphs.draw(c, QUICK_ICONS[i], PanelTheme.GLASS, rect.centerX() - h / 2f, rect.centerY() - h / 2f, h, ink, iconPaint, smooth = true)
+                when {
+                    i == 0 && primaryTile == PanelConfig.QUICK_TILE_TORCH -> drawTorchIcon(c, rect.centerX(), rect.centerY(), h, ink)
+                    i == 0 && primaryTile == PanelConfig.QUICK_TILE_DND -> drawDndIcon(c, rect.centerX(), rect.centerY(), h, ink)
+                    else -> Glyphs.draw(c, QUICK_ICONS[i], PanelTheme.GLASS, rect.centerX() - h / 2f, rect.centerY() - h / 2f, h, ink, iconPaint, smooth = true)
+                }
             }
         }
     }
@@ -383,6 +389,39 @@ class ControlCenterPainter(
         val g = Math.round(((color ushr 8) and 0xFF) * factor).coerceIn(0, 255)
         val b = Math.round((color and 0xFF) * factor).coerceIn(0, 255)
         return (a shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun drawDndIcon(canvas: Canvas, cx: Float, cy: Float, h: Float, color: Int) {
+        val r = h * 0.42f
+        sunPaint.color = color
+        sunPaint.style = Paint.Style.STROKE
+        sunPaint.strokeWidth = h * 0.09f
+        sunPaint.strokeCap = Paint.Cap.ROUND
+        canvas.drawCircle(cx, cy, r, sunPaint)
+        canvas.drawLine(cx - r * 0.48f, cy, cx + r * 0.48f, cy, sunPaint)
+        sunPaint.style = Paint.Style.FILL
+    }
+
+    private fun drawTorchIcon(canvas: Canvas, cx: Float, cy: Float, h: Float, color: Int) {
+        sunPaint.color = color
+        sunPaint.style = Paint.Style.STROKE
+        sunPaint.strokeWidth = h * 0.085f
+        sunPaint.strokeCap = Paint.Cap.ROUND
+        sunPaint.strokeJoin = Paint.Join.ROUND
+        val top = cy - h * 0.36f
+        val neckY = cy - h * 0.14f
+        val bottom = cy + h * 0.40f
+        autoPath.rewind()
+        autoPath.moveTo(cx - h * 0.24f, top)
+        autoPath.lineTo(cx + h * 0.24f, top)
+        autoPath.lineTo(cx + h * 0.13f, neckY)
+        autoPath.lineTo(cx + h * 0.13f, bottom)
+        autoPath.lineTo(cx - h * 0.13f, bottom)
+        autoPath.lineTo(cx - h * 0.13f, neckY)
+        autoPath.close()
+        canvas.drawPath(autoPath, sunPaint)
+        canvas.drawLine(cx, top - h * 0.14f, cx, top - h * 0.04f, sunPaint)
+        sunPaint.style = Paint.Style.FILL
     }
 
     private fun drawLockIcon(canvas: Canvas, cx: Float, cy: Float, size: Float, color: Int) {

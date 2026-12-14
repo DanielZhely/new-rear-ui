@@ -169,8 +169,17 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         overlay.changed()
     }
 
+    /** Scale multiplier for dome tiles (0.75..1.35). */
+    fun domeScale(scale: Float) {
+        val next = scale.coerceIn(0.75f, 1.35f)
+        if (domeScale == next) return
+        domeScale = next
+        overlay.changed()
+    }
+
     @Volatile private var domeOn = false
     @Volatile private var domePose = PortalDome.Pose(0f, 0f)
+    @Volatile private var domeScale = 1f
 
     /** The slider's thumb dragged to [dpi]; null when let go (the value then is the app's own). */
     fun sliderDrag(dpi: Int?) {
@@ -400,6 +409,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             sheetPainter.backdrop = overlay.backdropNode
             sheetPainter.face = face
             sheetPainter.dome = domePose.takeIf { domeOn }
+            sheetPainter.domeScale = domeScale
             // The lock fading out over what it gated, fading in (unlockFade).
             val fading = fadingLock
             val fadeT = if (fading == null) 1f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / UNLOCK_FADE_MS.toFloat()).coerceIn(0f, 1f)

@@ -1,5 +1,8 @@
 package dev.kb896.aiusage.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
@@ -34,10 +37,15 @@ import dev.kb896.aiusage.data.ArtImport
 import dev.kb896.aiusage.data.BackdropKind
 import dev.kb896.aiusage.data.GlassReactivity
 import dev.kb896.aiusage.data.GlassStyle
+import dev.kb896.aiusage.data.PanelConfig
 import dev.kb896.aiusage.data.RearTimeout
 import dev.kb896.aiusage.rear.Parallax
 import dev.kb896.aiusage.ui.video.RearSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.miuixShape
@@ -73,6 +81,12 @@ sealed class ActiveDialog {
     data object MediaHelp : ActiveDialog()
     data object ConfirmRemoveXiaomiApp : ActiveDialog()
     data object ConfirmNeverTimeout : ActiveDialog()
+    data object ConfigTransfer : ActiveDialog()
+    data class AppFilterPicker(
+        val title: String,
+        val initial: Set<String>,
+        val onSave: (Set<String>) -> Unit,
+    ) : ActiveDialog()
     data class RearReport(val text: String) : ActiveDialog()
     data class ChoicePicker(
         val title: String,
@@ -174,6 +188,20 @@ fun MiuixDialogHost(activity: MainActivity) {
             onConfirm = {
                 dismiss()
                 activity.writeConfig { it.copy(rearTimeoutSeconds = RearTimeout.NEVER) }
+            },
+        )
+        ActiveDialog.ConfigTransfer -> MiuixConfigTransferDialog(
+            activity = activity,
+            onDismiss = dismiss,
+        )
+        is ActiveDialog.AppFilterPicker -> MiuixAppFilterDialog(
+            activity = activity,
+            title = dialog.title,
+            initial = dialog.initial,
+            onDismiss = dismiss,
+            onSave = { picked ->
+                dismiss()
+                dialog.onSave(picked)
             },
         )
         is ActiveDialog.RearReport -> MiuixDialogShell(
@@ -985,3 +1013,153 @@ private fun parseHex(raw: String?): Int? {
 }
 
 private fun formatHex(colour: Int): String = String.format("#%06X", colour and 0xFFFFFF)
+
+@Composable
+private fun MiuixConfigTransferDialog(
+    activity: MainActivity,
+    onDismiss: () -> Unit,
+) {
+    var jsonInput by remember { mutableStateOf("") }
+    MiuixDialogShell(
+        title = "Export / Import settings",
+        onDismiss = onDismiss,
+        buttons = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MiuixButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                MiuixButton(
+                    text = "Import",
+                    onClick = {
+                        val trimmed = jsonInput.trim()
+                        val valid = runCatching { Json.parseToJsonElement(trimmed) is JsonObject }.getOrDefault(false)
+                        if (!valid) {
+                            Toast.makeText(activity, "Paste a valid JSON settings export first", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val imported = PanelConfig.decode(trimmed)
+                            activity.writeConfig { imported }
+                            Toast.makeText(activity, "Settings imported", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        Text(
+            text = "Copy your current setup to share or back up, or paste an exported JSON below.",
+            fontSize = 13.sp,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        MiuixButton(
+            text = "Copy current settings JSON",
+            onClick = {
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val raw = PanelConfig.encode(activity.uiConfigState.value)
+                cm.setPrimaryClip(ClipData.newPlainText("New Rear UI settings", raw))
+                Toast.makeText(activity, "Copied settings JSON to clipboard", Toast.LENGTH_SHORT).show()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextField(
+            value = jsonInput,
+            onValueChange = { jsonInput = it },
+            label = "Paste exported JSON",
+            singleLine = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 96.dp, max = 180.dp),
+        )
+    }
+}
+
+@Composable
+private fun MiuixAppFilterDialog(
+    activity: MainActivity,
+    title: String,
+    initial: Set<String>,
+    onDismiss: () -> Unit,
+    onSave: (Set<String>) -> Unit,
+) {
+    var selected by remember(initial) { mutableStateOf(initial) }
+    var query by remember { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = activity.packageManager
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            pm.queryIntentActivities(intent, 0)
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    val label = info.loadLabel(pm).toString().ifBlank { pkg }
+                    pkg to label
+                }
+                .distinctBy { it.first }
+                .sortedBy { it.second.lowercase() }
+        }
+    }
+
+    val filtered = remember(apps, query) {
+        val list = apps.orEmpty()
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) list else list.filter { it.second.lowercase().contains(q) || it.first.lowercase().contains(q) }
+    }
+
+    MiuixDialogShell(
+        title = title,
+        onDismiss = onDismiss,
+        buttons = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MiuixButton(
+                    text = "Clear (${selected.size})",
+                    onClick = { selected = emptySet() },
+                    modifier = Modifier.weight(1f),
+                )
+                MiuixButton(
+                    text = "Done",
+                    onClick = { onSave(selected) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        },
+    ) {
+        TextField(
+            value = query,
+            onValueChange = { query = it },
+            label = "Search apps",
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (apps == null) {
+            Text(
+                text = "Loading apps…",
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        } else if (filtered.isEmpty()) {
+            Text(
+                text = "No matching apps",
+                fontSize = 13.sp,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        } else {
+            filtered.forEach { (pkg, label) ->
+                val isChecked = pkg in selected
+                MiuixSwitchRow(
+                    title = label,
+                    summary = pkg,
+                    checked = isChecked,
+                    onCheckedChange = { on ->
+                        selected = if (on) selected + pkg else selected - pkg
+                    },
+                )
+            }
+        }
+    }
+}

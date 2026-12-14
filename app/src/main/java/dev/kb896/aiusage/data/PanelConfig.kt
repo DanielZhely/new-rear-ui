@@ -379,6 +379,313 @@ data class ArtConfig(
     val opacity: Float = 1f,
 )
 
+/** Card fill / glass look for a configurable rear-screen widget. */
+@Serializable
+enum class WidgetStyle { GLASS, SOLID, OUTLINE, MINIMAL }
+
+/** Where a rear-screen widget sits around the clock (`AUTO` packs without overlap). */
+@Serializable
+enum class WidgetSlot {
+    AUTO,
+    TOP_LEFT,
+    TOP_CENTER,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_CENTER,
+    BOTTOM_RIGHT,
+    LEFT_RAIL,
+    RIGHT_RAIL,
+}
+
+/** Shared container & layout styling for every configurable rear widget. */
+@Serializable
+data class WidgetFrame(
+    val enabled: Boolean = false,
+    val slot: WidgetSlot = WidgetSlot.AUTO,
+    val style: WidgetStyle = WidgetStyle.MINIMAL,
+    val scale: Float = 1f,
+    val cornerRadius: Float = 22f,
+    val cardColor: Int = 0xFF141824.toInt(),
+    val cardAlpha: Float = 0.55f,
+    val borderOn: Boolean = false,
+    val borderColor: Int = 0x55FFFFFF,
+    val showOnAod: Boolean = false,
+    val padding: Float = 14f,
+) {
+    fun sanitized(): WidgetFrame = copy(
+        scale = scale.coerceIn(0.75f, 1.35f),
+        cornerRadius = cornerRadius.coerceIn(4f, 36f),
+        cardAlpha = cardAlpha.coerceIn(0f, 1f),
+        padding = padding.coerceIn(6f, 24f),
+    )
+}
+
+/** 1. Charging & battery telemetry widget — every sub-element configurable. */
+@Serializable
+data class ChargingWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(slot = WidgetSlot.TOP_LEFT),
+    val onlyWhileCharging: Boolean = false,
+    val layout: String = LAYOUT_GRID,
+    val showTitle: Boolean = true,
+    val titleText: String = "Power",
+    val titleColor: Int = 0xCCFFFFFF.toInt(),
+    val showPercent: Boolean = true,
+    val percentColor: Int = 0xFFFFFFFF.toInt(),
+    val showWattage: Boolean = true,
+    val wattageColor: Int = 0xFF7CF5A4.toInt(),
+    val showCurrent: Boolean = true,
+    val currentUnit: String = "mA",
+    val currentColor: Int = 0xFFB8E9FF.toInt(),
+    val showVoltage: Boolean = true,
+    val voltageUnit: String = "V",
+    val voltageColor: Int = 0xFFFFDF8E.toInt(),
+    val showTemp: Boolean = true,
+    val tempUnit: String = "AUTO",
+    val tempColor: Int = 0xFFFFAE7A.toInt(),
+    val showStatus: Boolean = true,
+    val statusColor: Int = 0xFF9FE8FF.toInt(),
+    val showBar: Boolean = true,
+    val barFillColor: Int = 0xFF5EE88E.toInt(),
+    val barTrackColor: Int = 0x33FFFFFF,
+    val showCapacity: Boolean = true,
+    val capacityColor: Int = 0xFF9DE8FF.toInt(),
+    val showEta: Boolean = true,
+    val etaColor: Int = 0xFFA6FFCB.toInt(),
+    val showTier: Boolean = true,
+    val tierColor: Int = 0xFF7CF5A4.toInt(),
+    val showCycles: Boolean = false,
+    val cyclesColor: Int = 0xFFFFD599.toInt(),
+) {
+    fun sanitized(): ChargingWidgetConfig = copy(
+        frame = frame.sanitized(),
+        layout = if (layout in LAYOUTS) layout else LAYOUT_GRID,
+        titleText = titleText.take(20),
+        currentUnit = if (currentUnit == "A") "A" else "mA",
+        voltageUnit = if (voltageUnit == "mV") "mV" else "V",
+        tempUnit = if (tempUnit in setOf("AUTO", "C", "F")) tempUnit else "AUTO",
+    )
+
+    companion object {
+        const val LAYOUT_GRID = "GRID"
+        const val LAYOUT_STACK = "STACK"
+        const val LAYOUT_COMPACT = "COMPACT"
+        val LAYOUTS = setOf(LAYOUT_GRID, LAYOUT_STACK, LAYOUT_COMPACT)
+    }
+}
+
+/** 2. Weather card widget — independent rich weather tile with per-element controls. */
+@Serializable
+data class WeatherWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(slot = WidgetSlot.TOP_RIGHT),
+    val layout: String = LAYOUT_XIAOMI,
+    val iconStyle: String = ICON_XIAOMI,
+    val unitOverride: String = "AUTO",
+    val tempDecimals: Boolean = false,
+    val showIcon: Boolean = true,
+    val iconColor: Int = 0xFFFFD86B.toInt(),
+    val showTemp: Boolean = true,
+    val tempColor: Int = 0xFFFFFFFF.toInt(),
+    val showCondition: Boolean = true,
+    val conditionColor: Int = 0xDDF0F4FF.toInt(),
+    val showPlace: Boolean = true,
+    val placeColor: Int = 0xAAFFFFFF.toInt(),
+    val showFreshness: Boolean = false,
+    val freshnessColor: Int = 0x99FFFFFF.toInt(),
+    val showHighLow: Boolean = true,
+    val highLowColor: Int = 0xE6FFFFFF.toInt(),
+    val showFeelsLike: Boolean = true,
+    val feelsLikeColor: Int = 0xFFBAE6FF.toInt(),
+    val showHumidity: Boolean = true,
+    val humidityColor: Int = 0xFF8BE8FF.toInt(),
+    val showWind: Boolean = true,
+    val windUnit: String = "KMH",
+    val windColor: Int = 0xFFB8FFD8.toInt(),
+    val showPressure: Boolean = false,
+    val pressureColor: Int = 0xFFD0C4FF.toInt(),
+) {
+    fun sanitized(): WeatherWidgetConfig = copy(
+        frame = frame.sanitized(),
+        layout = if (layout in LAYOUTS) layout else LAYOUT_XIAOMI,
+        iconStyle = if (iconStyle == ICON_MONOCHROME) ICON_MONOCHROME else ICON_XIAOMI,
+        unitOverride = if (unitOverride in setOf("AUTO", "C", "F")) unitOverride else "AUTO",
+        windUnit = if (windUnit in setOf("KMH", "MPH", "MS")) windUnit else "KMH",
+    )
+
+    companion object {
+        const val LAYOUT_XIAOMI = "XIAOMI"
+        const val LAYOUT_STANDARD = "STANDARD"
+        const val LAYOUT_COMPACT = "COMPACT"
+        const val LAYOUT_LARGE_TEMP = "LARGE_TEMP"
+        val LAYOUTS = setOf(LAYOUT_XIAOMI, LAYOUT_STANDARD, LAYOUT_COMPACT, LAYOUT_LARGE_TEMP)
+        const val ICON_XIAOMI = "XIAOMI"
+        const val ICON_MONOCHROME = "MONO"
+    }
+}
+
+/** 3. System monitor widget — live RAM, Storage, Uptime and Battery Health. */
+@Serializable
+data class SystemWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(slot = WidgetSlot.BOTTOM_LEFT),
+    val layout: String = LAYOUT_BARS,
+    val showTitle: Boolean = true,
+    val titleText: String = "System",
+    val titleColor: Int = 0xCCFFFFFF.toInt(),
+    val showRam: Boolean = true,
+    val ramFormat: String = "PCT",
+    val ramColor: Int = 0xFF8CD3FF.toInt(),
+    val showStorage: Boolean = true,
+    val storageFormat: String = "FREE",
+    val storageColor: Int = 0xFFC5A3FF.toInt(),
+    val showBars: Boolean = true,
+    val ramBarColor: Int = 0xFF63C2FF.toInt(),
+    val storageBarColor: Int = 0xFFB084FF.toInt(),
+    val barTrackColor: Int = 0x33FFFFFF,
+    val showUptime: Boolean = true,
+    val uptimeColor: Int = 0xBBFFFFFF.toInt(),
+    val showHealth: Boolean = false,
+    val healthColor: Int = 0xFF7CF5A4.toInt(),
+    val showRamFree: Boolean = true,
+    val ramFreeColor: Int = 0xFFBAE6FF.toInt(),
+    val showCpu: Boolean = true,
+    val cpuColor: Int = 0xFFFFD699.toInt(),
+    val showDisplayInfo: Boolean = true,
+    val displayColor: Int = 0xFF9DE8FF.toInt(),
+    val showOsInfo: Boolean = false,
+    val osColor: Int = 0xFFA8B8D8.toInt(),
+) {
+    fun sanitized(): SystemWidgetConfig = copy(
+        frame = frame.sanitized(),
+        layout = if (layout in LAYOUTS) layout else LAYOUT_BARS,
+        titleText = titleText.take(20),
+        ramFormat = if (ramFormat == "GB") "GB" else "PCT",
+        storageFormat = if (storageFormat == "PCT") "PCT" else "FREE",
+    )
+
+    companion object {
+        const val LAYOUT_BARS = "BARS"
+        const val LAYOUT_COMPACT = "COMPACT"
+        val LAYOUTS = setOf(LAYOUT_BARS, LAYOUT_COMPACT)
+    }
+}
+
+/** 4. Interactive Focus / Countdown Timer widget on the rear display. */
+@Serializable
+data class TimerWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(slot = WidgetSlot.BOTTOM_RIGHT),
+    val durationMinutes: Int = 25,
+    val tapToToggle: Boolean = true,
+    val showTitle: Boolean = true,
+    val titleText: String = "Focus",
+    val titleColor: Int = 0xCCFFFFFF.toInt(),
+    val showTime: Boolean = true,
+    val timeColor: Int = 0xFFFFFFFF.toInt(),
+    val showProgress: Boolean = true,
+    val progressStyle: String = PROGRESS_BAR,
+    val progressColor: Int = 0xFFFF9F68.toInt(),
+    val trackColor: Int = 0x33FFFFFF,
+    val showControls: Boolean = true,
+    val controlsColor: Int = 0xFFFFFFFF.toInt(),
+    val showStatus: Boolean = true,
+    val statusColor: Int = 0xAAFFE0C8.toInt(),
+    val showEndTime: Boolean = true,
+    val endTimeColor: Int = 0xFFFFD8A8.toInt(),
+    val showPercent: Boolean = true,
+    val percentColor: Int = 0xFFFFB480.toInt(),
+    val showSessions: Boolean = true,
+    val sessionsColor: Int = 0xFF9DE8FF.toInt(),
+    val showGoalBadge: Boolean = true,
+    val goalColor: Int = 0xCCFFE0C8.toInt(),
+) {
+    fun sanitized(): TimerWidgetConfig = copy(
+        frame = frame.sanitized(),
+        durationMinutes = durationMinutes.coerceIn(1, 180),
+        titleText = titleText.take(20),
+        progressStyle = if (progressStyle == PROGRESS_RING) PROGRESS_RING else PROGRESS_BAR,
+    )
+
+    companion object {
+        const val PROGRESS_BAR = "BAR"
+        const val PROGRESS_RING = "RING"
+    }
+}
+
+/** 5. Personal Note & Target-Date Countdown widget on the rear display. */
+@Serializable
+data class NoteWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(slot = WidgetSlot.TOP_CENTER),
+    val headline: String = "Stay hydrated",
+    val subtext: String = "Configure in Widgets tab",
+    val glyph: String = GLYPH_STAR,
+    val targetDateIso: String = "",
+    val alignment: String = "LEFT",
+    val showGlyph: Boolean = true,
+    val glyphColor: Int = 0xFFFF82B2.toInt(),
+    val showHeadline: Boolean = true,
+    val headlineColor: Int = 0xFFFFFFFF.toInt(),
+    val showSubtext: Boolean = true,
+    val subtextColor: Int = 0xCCFFFFFF.toInt(),
+    val showCountdown: Boolean = true,
+    val countdownColor: Int = 0xFF9DE8FF.toInt(),
+    val showAccentStrip: Boolean = true,
+    val accentColor: Int = 0xFFFF82B2.toInt(),
+    val showDateBadge: Boolean = true,
+    val dateBadgeColor: Int = 0xFFBAE6FF.toInt(),
+    val showExtraLine: Boolean = true,
+    val extraText: String = "Tap to increment counter",
+    val extraColor: Int = 0xFFDFCCFF.toInt(),
+    val showTapCounter: Boolean = true,
+    val counterLabel: String = "Count",
+    val counterColor: Int = 0xFFFF9EC4.toInt(),
+) {
+    fun sanitized(): NoteWidgetConfig = copy(
+        frame = frame.sanitized(),
+        headline = headline.take(36),
+        subtext = subtext.take(56),
+        extraText = extraText.take(48),
+        counterLabel = counterLabel.take(16),
+        glyph = if (glyph in GLYPHS) glyph else GLYPH_STAR,
+        targetDateIso = targetDateIso.take(10),
+        alignment = if (alignment == "CENTER") "CENTER" else "LEFT",
+    )
+
+    companion object {
+        const val GLYPH_NONE = "NONE"
+        const val GLYPH_STAR = "STAR"
+        const val GLYPH_BOLT = "BOLT"
+        const val GLYPH_HEART = "HEART"
+        const val GLYPH_PIN = "PIN"
+        const val GLYPH_CHECK = "CHECK"
+        const val GLYPH_CALENDAR = "CALENDAR"
+        val GLYPHS = listOf(GLYPH_NONE, GLYPH_STAR, GLYPH_BOLT, GLYPH_HEART, GLYPH_PIN, GLYPH_CHECK, GLYPH_CALENDAR)
+    }
+}
+
+/** Bundle of all 5 rear-screen widgets. */
+@Serializable
+data class WidgetsConfig(
+    val fullscreen: Boolean = false,
+    val fullscreenCarousel: Boolean = true,
+    val showBoxes: Boolean = false,
+    val fullscreenWeatherBg: Boolean = true,
+    val fullscreenBgColor: Int = 0xFF0E121B.toInt(),
+    val charging: ChargingWidgetConfig = ChargingWidgetConfig(),
+    val weather: WeatherWidgetConfig = WeatherWidgetConfig(),
+    val system: SystemWidgetConfig = SystemWidgetConfig(),
+    val timer: TimerWidgetConfig = TimerWidgetConfig(),
+    val note: NoteWidgetConfig = NoteWidgetConfig(),
+) {
+    fun sanitized(): WidgetsConfig = copy(
+        charging = charging.sanitized(),
+        weather = weather.sanitized(),
+        system = system.sanitized(),
+        timer = timer.sanitized(),
+        note = note.sanitized(),
+    )
+
+    fun anyEnabled(): Boolean =
+        charging.frame.enabled || weather.frame.enabled || system.frame.enabled || timer.frame.enabled || note.frame.enabled
+}
+
 /**
  * Everything about the panel a user may change.
  *
@@ -534,6 +841,18 @@ data class PanelConfig(
     val skipWakeSlider: Boolean = false,
     /** Rear screen sleep timeout in seconds ([RearTimeout.OPTIONS]; [RearTimeout.NEVER] stays on). */
     val rearTimeoutSeconds: Int = RearTimeout.DEFAULT_SECONDS,
+    /** Pause AOD and shorten rear timeout when battery drops to or below this percent unplugged (0 = off). */
+    val lowBatteryAodCutoff: Int = 0,
+    /** Automatically pause AOD during a scheduled quiet window. */
+    val aodScheduleEnabled: Boolean = false,
+    /** Schedule start in minutes from midnight (default 23:00 = 1380). */
+    val aodScheduleStartMin: Int = PowerSchedule.DEFAULT_START_MIN,
+    /** Schedule end in minutes from midnight (default 07:00 = 420). */
+    val aodScheduleEndMin: Int = PowerSchedule.DEFAULT_END_MIN,
+    /** Pause AOD automatically while Android Do Not Disturb is active. */
+    val aodPauseOnDnd: Boolean = false,
+    /** Briefly wake/peek AOD when turning the phone face-down. */
+    val flipToPeek: Boolean = false,
     /** In always-on, the battery level above the clock. */
     val aodBattery: Boolean = false,
     /**
@@ -800,6 +1119,18 @@ data class PanelConfig(
     val portalAppNames: Boolean = true,
     /** The portal's apps as a dome turned any way by a finger (PortalDome), not the grid. */
     val portalDome: Boolean = false,
+    /** Icon dome scale multiplier ([DOME_SCALE_MIN]..[DOME_SCALE_MAX]). */
+    val domeScale: Float = 1.0f,
+    /** What the primary (top-left) quick settings tile toggles: silent, dnd, or torch. */
+    val primaryQuickTile: String = QUICK_TILE_SILENT,
+    /** Show charging speed / wattage next to percentage on the charging overlay. */
+    val showChargeSpeed: Boolean = true,
+    /** Auto-switch to the media page when playback starts without an active readout page. */
+    val autoSwitchToMedia: Boolean = true,
+    /** Package names muted completely on the rear display. */
+    val mutedNotificationPackages: Set<String> = emptySet(),
+    /** Package names whose notification body is always hidden on the rear display. */
+    val privateNotificationPackages: Set<String> = emptySet(),
     /** A notification pops up as a banner on the back as it arrives. The pull-down list is there either way. */
     val noticesOverApps: Boolean = true,
     /**
@@ -825,6 +1156,8 @@ data class PanelConfig(
     val portalSheetSeen: Boolean = false,
     /** App Portal: the Portal tab's guide card is down for good — finished, or dismissed early. */
     val portalGuideDone: Boolean = false,
+    /** Five configurable rear-screen widgets (charging, weather, system, timer, note). */
+    val widgets: WidgetsConfig = WidgetsConfig(),
 ) {
     /** Always-on says a notification its own way (icons, the margins' glow, or both): the back is not woken for a banner. */
     val aodNoticesQuiet: Boolean get() = alwaysOn && (aodNotices || aodNoticeGlow)
@@ -958,6 +1291,27 @@ data class PanelConfig(
         return grown
     }
 
+    /** Return a bounds-clamped copy safe against stale or manually edited JSON configs. */
+    fun sanitized(): PanelConfig = copy(
+        rearTimeoutSeconds = RearTimeout.sanitize(rearTimeoutSeconds),
+        lowBatteryAodCutoff = lowBatteryAodCutoff.coerceIn(0, 50),
+        aodScheduleStartMin = aodScheduleStartMin.coerceIn(0, 24 * 60 - 1),
+        aodScheduleEndMin = aodScheduleEndMin.coerceIn(0, 24 * 60 - 1),
+        domeScale = domeScale.coerceIn(DOME_SCALE_MIN, DOME_SCALE_MAX),
+        primaryQuickTile = if (primaryQuickTile in QUICK_TILE_MODES) primaryQuickTile else QUICK_TILE_SILENT,
+        noticeBannerSeconds = noticeBannerSeconds.coerceIn(2, 30),
+        widgets = widgets.sanitized(),
+        glassStyle = glassStyle?.let { g ->
+            g.copy(
+                blur = g.blur.coerceIn(0f, 64f),
+                refraction = g.refraction.coerceIn(0f, 4f),
+                dispersion = g.dispersion.coerceIn(0f, 3f),
+                opaqueness = g.opaqueness.coerceIn(0f, 1f),
+                outline = g.outline.coerceIn(0f, 2f),
+            )
+        },
+    )
+
     companion object {
         val DEFAULT = PanelConfig()
 
@@ -966,6 +1320,12 @@ data class PanelConfig(
 
         const val FACE_DIGITAL = "digital"
         const val FACE_ANALOG = "analog"
+        const val QUICK_TILE_SILENT = "silent"
+        const val QUICK_TILE_DND = "dnd"
+        const val QUICK_TILE_TORCH = "torch"
+        val QUICK_TILE_MODES = setOf(QUICK_TILE_SILENT, QUICK_TILE_DND, QUICK_TILE_TORCH)
+        const val DOME_SCALE_MIN = 0.75f
+        const val DOME_SCALE_MAX = 1.35f
 
         /**
          * Lenient so a newer payload cannot crash an older :rear process mid-install — nor
@@ -994,7 +1354,7 @@ data class PanelConfig(
                         BackdropKind.COLOR
                     } else decoded.backdropKind,
                     portalBorder = if ("portalBorder" !in fields) true else decoded.portalBorder,
-                )
+                ).sanitized()
             } catch (e: Exception) {
                 DEFAULT
             }
@@ -1052,5 +1412,60 @@ object RearTimeout {
         300 -> "5 minutes"
         600 -> "10 minutes"
         else -> "$clean seconds"
+    }
+}
+
+/** Pure power-policy helpers for AOD scheduling, DND pause, and low-battery protection. */
+object PowerSchedule {
+    const val DEFAULT_START_MIN = 23 * 60
+    const val DEFAULT_END_MIN = 7 * 60
+
+    enum class PauseReason { NONE, LOW_BATTERY, DND, SCHEDULE }
+
+    /** True when [minuteOfDay] (0..1439) falls inside [[startMin], [endMin]), handling overnight wrap. */
+    fun inWindow(minuteOfDay: Int, startMin: Int, endMin: Int): Boolean {
+        val m = minuteOfDay.coerceIn(0, 24 * 60 - 1)
+        val s = startMin.coerceIn(0, 24 * 60 - 1)
+        val e = endMin.coerceIn(0, 24 * 60 - 1)
+        if (s == e) return false
+        return if (s < e) m in s until e else m >= s || m < e
+    }
+
+    fun pauseReason(
+        alwaysOn: Boolean,
+        lowBatteryCutoff: Int,
+        batteryPercent: Int,
+        charging: Boolean,
+        pauseOnDnd: Boolean,
+        dndActive: Boolean,
+        scheduleEnabled: Boolean,
+        minuteOfDay: Int,
+        startMin: Int,
+        endMin: Int,
+    ): PauseReason {
+        if (!alwaysOn) return PauseReason.NONE
+        if (!charging && lowBatteryCutoff > 0 && batteryPercent in 0..lowBatteryCutoff) {
+            return PauseReason.LOW_BATTERY
+        }
+        if (pauseOnDnd && dndActive) return PauseReason.DND
+        if (scheduleEnabled && inWindow(minuteOfDay, startMin, endMin)) return PauseReason.SCHEDULE
+        return PauseReason.NONE
+    }
+
+    fun effectiveTimeoutMs(
+        configuredTimeoutMs: Long,
+        lowBatteryCutoff: Int,
+        batteryPercent: Int,
+        charging: Boolean,
+    ): Long {
+        if (!charging && lowBatteryCutoff > 0 && batteryPercent in 0..lowBatteryCutoff) {
+            return if (configuredTimeoutMs <= 0L) 10_000L else minOf(configuredTimeoutMs, 10_000L)
+        }
+        return configuredTimeoutMs
+    }
+
+    fun formatMinutes(totalMinutes: Int): String {
+        val m = ((totalMinutes % (24 * 60)) + 24 * 60) % (24 * 60)
+        return String.format("%02d:%02d", m / 60, m % 60)
     }
 }

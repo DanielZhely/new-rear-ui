@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A bottom-bar tab glyph (Material Symbols Rounded "widgets"); tinted in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <group
+        android:scaleX="0.025"
+        android:scaleY="0.025"
+        android:translateY="24">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M520,-640v-200q0,-17 11.5,-28.5T560,-880h240q17,0 28.5,11.5T840,-840v200q0,17 -11.5,28.5T800,-600H560q-17,0 -28.5,-11.5T520,-640ZM120,-520v-320q0,-17 11.5,-28.5T160,-880h240q17,0 28.5,11.5T440,-840v320q0,17 -11.5,28.5T400,-480H160q-17,0 -28.5,-11.5T120,-520Zm400,400v-320q0,-17 11.5,-28.5T560,-480h240q17,0 28.5,11.5T840,-440v320q0,17 -11.5,28.5T800,-80H560q-17,0 -28.5,-11.5T520,-120ZM120,-120v-200q0,-17 11.5,-28.5T160,-360h240q17,0 28.5,11.5T440,-320v200q0,17 -11.5,28.5T400,-80H160q-17,0 -28.5,-11.5T120,-120Z" />
+    </group>
+</vector>

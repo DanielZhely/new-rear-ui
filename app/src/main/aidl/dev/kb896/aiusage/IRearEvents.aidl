@@ -39,8 +39,8 @@ oneway interface IRearEvents {
     // A pull up from the very bottom with the panel's control centre down: close it, as a swipe up
     // on it would (IRearService.setPanelControlCenter).
     void onPanelCloseControlCenter() = 11;
-    void onPanelControlCenterDrag(float dy) = 20;
-    void onPanelControlCenterRelease(float dy, float velocity, boolean lifted) = 21;
+    void onPanelControlCenterDrag(float dy, boolean opening) = 20;
+    void onPanelControlCenterRelease(float dy, float velocity, boolean lifted, boolean opening) = 21;
     void onPanelOpenControlCenter() = 18;
     void onPanelOpenControlCenterSlide(float dir) = 19;
     // The back's lock (BackLock) came on or went: the panel hides its notifications' words and

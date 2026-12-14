@@ -213,6 +213,22 @@ class PanelPreviewView @JvmOverloads constructor(
         dial.demoLive(on && config.liveActivities)
     }
 
+    private val closeControlCenterFlash = Runnable { dial.closeControlCenter() }
+
+    /** Briefly open Quick Settings in the live preview (e.g. when changing the primary tile). */
+    fun flashControlCenter() {
+        removeCallbacks(closeControlCenterFlash)
+        if (aodShown || sheet.isVisible) return
+        dial.openControlCenter()
+        postDelayed(closeControlCenterFlash, 2_600L)
+    }
+
+    /** Show the live charging liquid pill in the preview (e.g. when toggling wattage display). */
+    fun flashCharging() {
+        if (sheet.isVisible) return
+        dial.showCharging(82, previewWatts = 45)
+    }
+
     private val peek = NoticePeek(context)
 
     private inner class NoticePeek(context: Context) : android.view.View(context) {
@@ -366,6 +382,10 @@ class PanelPreviewView @JvmOverloads constructor(
         pageShown = page
         aodShown = aod
         dial.mirror(currentMirror())
+    }
+
+    fun showWidgetCarouselIndex(index: Int) {
+        dial.setWidgetCarouselIndex(index)
     }
 
     private fun currentMirror(): RearDialView.Mirror {

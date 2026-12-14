@@ -1033,6 +1033,7 @@ class RearUserService : IRearService.Stub {
     @Volatile private var portalGrid = dev.kb896.aiusage.data.PortalGrid.R3C3
     /** The apps as a dome, not the grid (PanelConfig.portalDome), from the last payload. */
     @Volatile private var portalDome = false
+    @Volatile private var portalDomeScale = 1f
     /** Where the dome is turned to, and going. Under [sheetLock]. */
     private val dome = DomeMotion()
     /** This finger is turning the dome. Under [sheetLock]. */
@@ -1101,7 +1102,7 @@ class RearUserService : IRearService.Stub {
                 restartGuest(shownPkg, "its size changed on the front")
             }
             sheetLook = Triple(config.theme, config.glassStyle, config.materialYouColors)
-            controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors)
+            controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile)
             notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors)
             noticesOn = true
             noticesPop = config.noticesOverApps
@@ -1117,7 +1118,9 @@ class RearUserService : IRearService.Stub {
             portalNames = config.portalAppNames
             shellSheet?.names(config.portalAppNames)
             portalDome = config.portalDome
+            portalDomeScale = config.domeScale
             shellSheet?.dome(config.portalDome)
+            shellSheet?.domeScale(config.domeScale)
             // An app kept right of the cameras, or let back, while it is the guest: relaunched
             // in its new place — on the mode worker, not this binder thread (update() is the app's).
             val confined = synchronized(dpiLock) { confinedEdits.overlay(config.portalConfined, android.os.SystemClock.uptimeMillis()) }
@@ -2005,6 +2008,13 @@ class RearUserService : IRearService.Stub {
      * seconds and only over a lit back: never on a touch.
      */
     @Volatile private var privateAppHolds = false
+    @Volatile private var rearGuestHolds = false
+
+    private fun readRearGuestHold(displayId: Int) {
+        val holds = WakeLockDump.keepsScreenOn(exec("dumpsys power | sed -n '/^Wake Locks:/,/^\$/p'"), displayId)
+        rearGuestHolds = holds
+        if (holds) syncGuestHold()
+    }
 
     private fun readPrivateAppHold(g: Guest) {
         val holds = WakeLockDump.keepsScreenOn(exec("dumpsys power | sed -n '/^Wake Locks:/,/^\$/p'"), g.privateDisplay)
@@ -2786,6 +2796,7 @@ class RearUserService : IRearService.Stub {
             s.grid(portalGrid)
             s.names(portalNames)
             s.dome(portalDome)
+            s.domeScale(portalDomeScale)
             shellSheet = s
             // Again, now that it is published: a setPortalDpi between the first and here told
             // no sheet. The lock makes this one see that write.
@@ -2794,6 +2805,7 @@ class RearUserService : IRearService.Stub {
             s.grid(portalGrid)
             s.names(portalNames)
             s.dome(portalDome)
+            s.domeScale(portalDomeScale)
             s.domeAt(dome.pose(android.os.SystemClock.uptimeMillis()))
             s.dpiDefault(sliderDefault())
             syncSheetGuest()
@@ -2913,9 +2925,43 @@ class RearUserService : IRearService.Stub {
             if (from !== gestures) return
             if (notices.touchBanner(e)) return
             val gestureActions = from.feed(e)
-            if (notices.isUp && guest?.sheetOnTop != true && gestureActions.any { it is EdgeGestures.Action.TopPullStart }) {
-                notices.closeNow("switched to control centre", bannerLeaves = true)
-                runCatching { events?.onPanelOpenControlCenter() }
+            if (e is RearTouches.Down && panelCcTopOpening) {
+                panelCcTopOpening = false
+                runCatching { events?.onPanelControlCenterRelease(0f, 0f, false, true) }
+            }
+            if (notices.isUp && guest?.sheetOnTop != true) {
+                val topStart = gestureActions.filterIsInstance<EdgeGestures.Action.TopPullStart>().firstOrNull()
+                if (topStart != null) {
+                    notices.closeNow("switched to control centre", bannerLeaves = true)
+                    panelCcTopOpening = true
+                    panelCcLastY = topStart.y
+                    panelCcLastAt = e.atMs
+                    panelCcVelocity = 0f
+                    runCatching { events?.onPanelControlCenterDrag(topStart.y - touchDownY, true) }
+                    return
+                }
+            }
+            if (panelCcTopOpening) {
+                for (ga in gestureActions) when (ga) {
+                    is EdgeGestures.Action.TopPullMove -> {
+                        val ms = (e.atMs - panelCcLastAt).coerceAtLeast(1L)
+                        panelCcVelocity = 0.6f * ((ga.y - panelCcLastY) / ms) + 0.4f * panelCcVelocity
+                        panelCcLastY = ga.y
+                        panelCcLastAt = e.atMs
+                        runCatching { events?.onPanelControlCenterDrag(ga.y - touchDownY, true) }
+                    }
+                    is EdgeGestures.Action.TopPullEnd -> {
+                        panelCcTopOpening = false
+                        val v = if (e.atMs - panelCcLastAt > 80L) 0f else panelCcVelocity
+                        runCatching { events?.onPanelControlCenterRelease(ga.y - touchDownY, v, true, true) }
+                    }
+                    EdgeGestures.Action.Cancel -> {
+                        panelCcTopOpening = false
+                        runCatching { events?.onPanelControlCenterRelease(0f, 0f, false, true) }
+                    }
+                    else -> Unit
+                }
+                if (e is RearTouches.Up) panelCcTopOpening = false
                 return
             }
             // The screenshot's bin, and the recording's pill: nothing under them sees their finger.
@@ -3055,7 +3101,7 @@ class RearUserService : IRearService.Stub {
                     // On a private display likewise: the panel under it has the focus, and its flag.
                     doubleTapAt = if (backGuard.on || onPrivate) 0L else lastDoubleTapAt,
                     now = now,
-                    appHolding = onPrivate && privateAppHolds,
+                    appHolding = (onPrivate && privateAppHolds) || (!onPrivate && rearGuestHolds),
                     holdMs = rearTimeoutMs,
                 )
                 when (s.act) {
@@ -3363,7 +3409,7 @@ class RearUserService : IRearService.Stub {
                     panelCcVelocity = 0.6f * ((a.y - panelCcLastY) / ms) + 0.4f * panelCcVelocity
                     panelCcLastY = a.y
                     panelCcLastAt = atMs
-                    runCatching { events?.onPanelControlCenterDrag(a.y - touchDownY) }
+                    runCatching { events?.onPanelControlCenterDrag(a.y - touchDownY, false) }
                 }
                 driving && sheetAlive() -> shellSheet?.position(motion.drag(a.y, atMs))
             }
@@ -3371,7 +3417,7 @@ class RearUserService : IRearService.Stub {
                 if (panelCcDragging) {
                     panelCcDragging = false
                     val v = if (atMs - panelCcLastAt > 80L) 0f else panelCcVelocity
-                    runCatching { events?.onPanelControlCenterRelease(a.y - touchDownY, v, true) }
+                    runCatching { events?.onPanelControlCenterRelease(a.y - touchDownY, v, true, false) }
                 }
                 if (driving) {
                     driving = false
@@ -3406,7 +3452,7 @@ class RearUserService : IRearService.Stub {
             EdgeGestures.Action.Cancel -> {
                 if (panelCcDragging) {
                     panelCcDragging = false
-                    runCatching { events?.onPanelControlCenterRelease(0f, 0f, false) }
+                    runCatching { events?.onPanelControlCenterRelease(0f, 0f, false, false) }
                 }
                 stoppedGlideOnDown = false
                 setPressed(-1)
@@ -3441,7 +3487,7 @@ class RearUserService : IRearService.Stub {
             panelCcLastY = y
             panelCcLastAt = atMs
             panelCcVelocity = 0f
-            runCatching { events?.onPanelControlCenterDrag(y - touchDownY) }
+            runCatching { events?.onPanelControlCenterDrag(y - touchDownY, false) }
             return
         }
         if (!pullOpens()) { Log.i(TAG, "portal sheet: the panel is guarded (lock slider / always-on / control centre) — no sheet over it"); return }
@@ -3505,6 +3551,7 @@ class RearUserService : IRearService.Stub {
     /** The panel's control centre is down (IRearService.setPanelControlCenter). */
     @Volatile private var panelControlCenter = false
     private var panelCcDragging = false
+    private var panelCcTopOpening = false
     private var panelCcLastY = 0f
     private var panelCcLastAt = 0L
     private var panelCcVelocity = 0f
@@ -3923,7 +3970,7 @@ class RearUserService : IRearService.Stub {
         if (onDome && (dome.settling || stoppedGlide)) { shellSheet?.domeAt(dome.stop(atMs)); steady(atMs); return }
         // The sheet's own buttons stand over the dome, and are themselves.
         val hit = if (!onDome || flat is PortalSheet.Hit.Button) flat else
-            PortalDome.hit(PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs)), x, y)?.let { PortalSheet.Hit.App(it) } ?: PortalSheet.Hit.Blank
+            PortalDome.hit(PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs), portalDomeScale), x, y)?.let { PortalSheet.Hit.App(it) } ?: PortalSheet.Hit.Blank
         when (hit) {
             is PortalSheet.Hit.App -> {
                 // Still gliding: this finger stopped the apps where they are, and opens nothing —
@@ -4043,7 +4090,7 @@ class RearUserService : IRearService.Stub {
         atMs: Long,
     ): android.graphics.RectF? {
         if (onDome) {
-            val t = PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs))
+            val t = PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs), portalDomeScale)
                 .asReversed()
                 .firstOrNull { it.alpha > 0.35f && PortalDome.covers(it, x, y) }
                 ?: return null
@@ -5577,10 +5624,14 @@ class RearUserService : IRearService.Stub {
                                             "left as they are until its task or density changes")
                                     }
                                 } else if (entry?.bounds != null) driftTries.placed(key)
-                                if (guest?.let { it.task == g.task && it.onTop } == true) chromeShow()
+                                if (guest?.let { it.task == g.task && it.onTop } == true) {
+                                    chromeShow()
+                                    readRearGuestHold(displayId)
+                                }
                                 continue
                             }
                             GuestGate.Tick.GUEST_BEHIND -> {
+                                rearGuestHolds = false
                                 // Behind the panel, it is no longer on top. On a dark rear
                                 // (top null) only the frame goes: nothing has covered it, and
                                 // it is on top again the moment the display lights.
@@ -5613,6 +5664,7 @@ class RearUserService : IRearService.Stub {
                             // that has since placed (or replaced) the guest, and ending that
                             // one would undo it.
                             GuestGate.Tick.GUEST_GONE -> {
+                                rearGuestHolds = false
                                 synchronized(placing) {
                                     val now = guest
                                     val at = now?.let { GuestTask.byId(exec("am stack list"), it.task)?.display }

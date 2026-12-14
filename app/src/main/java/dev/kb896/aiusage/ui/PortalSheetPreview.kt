@@ -37,13 +37,21 @@ internal class PortalSheetPreview(context: Context) : View(context) {
     /** The panel's config: the grid, the names, the theme, the font, the glass, the border and its colour. */
     var config: PanelConfig = PanelConfig.DEFAULT
         set(value) {
+            val domeTurnOff = field.portalDome && !value.portalDome
             field = value
             painter.theme = value.theme
             painter.palette = value.materialYouColors
             painter.glassStyle = value.glassStyle
             painter.face = PanelType.face(resources, value.theme, value.font)
+            painter.domeScale = value.domeScale
+            if (domeTurnOff) domePose = dev.kb896.aiusage.rear.PortalDome.Pose(0f, 0f)
             invalidate()
         }
+
+    private var domePose = dev.kb896.aiusage.rear.PortalDome.Pose(0f, 0f)
+    private var draggingDome = false
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
 
     /** How far open, 0 shut to 1 open, as the back's sheet is under the finger or settling (PanelPreviewView.portal). */
     var progress = 1f
@@ -91,11 +99,43 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             ?: PortalSheet.layout(
                 key.first, key.second, guestOnTop = null, lensRight = rear.cutoutPx.toFloat(), pinnedCount = key.third,
             ).also { laid = it; laidFor = key }
-        painter.dome = if (config.portalDome) dev.kb896.aiusage.rear.PortalDome.Pose(0f, 0f) else null
+        painter.dome = if (config.portalDome) domePose else null
+        painter.domeScale = config.domeScale
         painter.draw(
             canvas, progress = progress, scroll = 0f, layout = layout, page = 0f, icons = icons, labels = labels,
             guestOnTop = false, names = config.portalAppNames,
         )
         if (painter.isNamesAnimating) postInvalidateOnAnimation()
+    }
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (!config.portalDome || progress < 0.5f || width <= 0 || height <= 0) return false
+        val px = event.x * Panel.WIDTH / width.toFloat()
+        val py = event.y * Panel.HEIGHT / height.toFloat()
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                draggingDome = true
+                lastTouchX = px
+                lastTouchY = py
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            android.view.MotionEvent.ACTION_MOVE -> if (draggingDome) {
+                domePose = dev.kb896.aiusage.rear.PortalDome.Pose(
+                    domePose.x - (px - lastTouchX),
+                    domePose.y - (py - lastTouchY),
+                )
+                lastTouchX = px
+                lastTouchY = py
+                invalidate()
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                draggingDome = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+        }
+        return false
     }
 }

@@ -415,6 +415,13 @@ class PanelPreviewView @JvmOverloads constructor(
         dial.mirror(currentMirror())
     }
 
+    fun forceClock(on: Boolean) {
+        if (dial.previewForceClock != on) {
+            dial.previewForceClock = on
+            dial.invalidate()
+        }
+    }
+
     fun showWidgetCarouselIndex(index: Int) {
         dial.setWidgetCarouselIndex(index)
     }

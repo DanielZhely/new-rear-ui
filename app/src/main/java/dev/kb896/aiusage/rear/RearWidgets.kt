@@ -191,10 +191,10 @@ object WidgetLayout {
 
     /** Fullscreen single-widget hero box used when horizontal carousel swipe is active. */
     fun carouselHeroBox(id: WidgetId, frame: WidgetFrame, hasMultiple: Boolean): WidgetBox {
-        val minX = 304f
-        val maxX = 892f
-        val minY = 14f
-        val maxY = if (hasMultiple) 526f else 558f
+        val minX = SAFE_LEFT
+        val maxX = SAFE_RIGHT
+        val minY = SAFE_TOP
+        val maxY = if (hasMultiple) 526f else SAFE_BOTTOM
         val scale = frame.scale.coerceIn(0.75f, 1.35f)
         val factor = (0.94f + (scale - 0.75f) * 0.10f).coerceIn(0.94f, 1.0f)
         val w = (maxX - minX) * factor
@@ -212,10 +212,10 @@ object WidgetLayout {
         val visible = WidgetId.entries.filter { isWidgetVisible(it, widgets, chargingPlugged) }
         if (visible.isEmpty()) return emptyList()
 
-        val minX = 304f
-        val maxX = 892f
-        val minY = 14f
-        val maxY = 558f
+        val minX = SAFE_LEFT
+        val maxX = SAFE_RIGHT
+        val minY = SAFE_TOP
+        val maxY = SAFE_BOTTOM
         val gap = 10f
         val fullW = maxX - minX
         val fullH = maxY - minY
@@ -240,12 +240,20 @@ object WidgetLayout {
                 floatArrayOf(minX, minY + halfH + gap, minX + halfW, maxY),
                 floatArrayOf(minX + halfW + gap, minY + halfH + gap, maxX, maxY),
             )
-            else -> listOf(
+            5 -> listOf(
                 floatArrayOf(minX, minY, minX + thirdW, minY + halfH),
                 floatArrayOf(minX + thirdW + gap, minY, minX + thirdW * 2f + gap, minY + halfH),
                 floatArrayOf(minX + thirdW * 2f + gap * 2f, minY, maxX, minY + halfH),
                 floatArrayOf(minX, minY + halfH + gap, minX + halfW, maxY),
                 floatArrayOf(minX + halfW + gap, minY + halfH + gap, maxX, maxY),
+            )
+            else -> listOf(
+                floatArrayOf(minX, minY, minX + thirdW, minY + halfH),
+                floatArrayOf(minX + thirdW + gap, minY, minX + thirdW * 2f + gap, minY + halfH),
+                floatArrayOf(minX + thirdW * 2f + gap * 2f, minY, maxX, minY + halfH),
+                floatArrayOf(minX, minY + halfH + gap, minX + thirdW, maxY),
+                floatArrayOf(minX + thirdW + gap, minY + halfH + gap, minX + thirdW * 2f + gap, maxY),
+                floatArrayOf(minX + thirdW * 2f + gap * 2f, minY + halfH + gap, maxX, maxY),
             )
         }
 
@@ -267,7 +275,7 @@ object WidgetLayout {
             WidgetSlot.BOTTOM_CENTER -> floatArrayOf(406f, 420f, 794f, 554f)
             WidgetSlot.BOTTOM_RIGHT -> floatArrayOf(606f, 412f, 890f, 554f)
             WidgetSlot.LEFT_RAIL -> floatArrayOf(306f, maxOf(178f, topY + 128f), 456f, 396f)
-            WidgetSlot.RIGHT_RAIL -> floatArrayOf(744f, maxOf(178f, topY + 128f), 892f, 396f)
+            WidgetSlot.RIGHT_RAIL -> floatArrayOf(744f, maxOf(178f, topY + 128f), 894f, 396f)
             WidgetSlot.AUTO -> floatArrayOf(310f, topY, 594f, maxOf(164f, topY + 118f))
         }
         val baseW = baseR - baseL
@@ -1358,7 +1366,7 @@ class RearWidgetsRenderer(private val context: Context) {
             )
             WidgetId.FITNESS -> {
                 if (!fullscreen || !config.widgets.fullscreenCarousel) {
-                    val srcL = Panel.CUTOUT_RIGHT.toFloat() - 6f
+                    val srcL = Panel.CUTOUT_RIGHT.toFloat()
                     val srcW = Panel.WIDTH.toFloat() - srcL
                     val srcH = Panel.HEIGHT.toFloat()
                     val sxFit = (box.width / srcW).coerceAtLeast(0.1f)

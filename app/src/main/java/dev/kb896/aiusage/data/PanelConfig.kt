@@ -755,7 +755,7 @@ data class FitnessWidgetConfig(
 /** Bundle of all rear-screen widgets. */
 @Serializable
 data class WidgetsConfig(
-    val fullscreen: Boolean = false,
+    val fullscreen: Boolean = true,
     val fullscreenCarousel: Boolean = true,
     val showBoxes: Boolean = false,
     val fullscreenWeatherBg: Boolean = true,
@@ -1197,13 +1197,11 @@ data class PanelConfig(
     val activeMainScreen: String = MAIN_SCREEN_CLOCK,
     /** Ordered list of main screens reachable by holding the clock and swiping left/right. */
     val enabledMainScreens: List<String> = DEFAULT_MAIN_SCREENS,
-    val fitnessCalories: Int = 265,
-    val fitnessCaloriesGoal: Int = 400,
-    val fitnessSteps: Int = 6250,
+    val fitnessSteps: Int = 0,
     val fitnessStepsGoal: Int = 9000,
-    val fitnessStand: Int = 12,
-    val fitnessStandGoal: Int = 30,
-    /** HyperOS Step Count creative clock color preset: 0=Amber, 1=Green, 2=Purple, 3=Blue. */
+    /** 12 two-hour step buckets for today (00:00..24:00) populated from the phone's step counter. */
+    val fitnessStepBuckets: List<Int> = List(12) { 0 },
+    /** Step Count color preset: 0=Amber, 1=Green, 2=Purple, 3=Blue. */
     val fitnessColorPreset: Int = 0,
     /** The Shader background's choice: "silk" (the purple wavy default), "bends" (Color Bends), "metal" or "stock". */
     val shader: String = "silk",
@@ -1471,6 +1469,10 @@ data class PanelConfig(
             .ifEmpty { DEFAULT_MAIN_SCREENS }
             .distinct(),
         activeMainScreen = if (activeMainScreen in DEFAULT_MAIN_SCREENS) activeMainScreen else MAIN_SCREEN_CLOCK,
+        fitnessSteps = fitnessSteps.coerceAtLeast(0),
+        fitnessStepsGoal = fitnessStepsGoal.coerceIn(1000, 50000),
+        fitnessStepBuckets = List(12) { idx -> fitnessStepBuckets.getOrElse(idx) { 0 }.coerceAtLeast(0) },
+        fitnessColorPreset = fitnessColorPreset.coerceIn(0, 3),
     )
 
     companion object {

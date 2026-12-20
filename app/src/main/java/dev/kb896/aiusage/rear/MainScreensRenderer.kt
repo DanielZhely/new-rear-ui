@@ -31,8 +31,8 @@ object MainScreenLabels {
  * `subscreencenter.apk` (Pandora) hold-to-switch main screen chooser:
  * - `edit_widget_scale = 0.595f`
  * - `edit_widget_gap = 14dp` (~34px)
- * - `edit_widget_outline_to_widget_gap = 3.8dp` (~9px)
- * - `edit_widget_outline_width = 4dp` (~7px)
+ * - `edit_widget_outline_to_widget_gap` (`EDIT_OUTLINE_GAP = 7.5f`)
+ * - `edit_widget_outline_width` (`EDIT_OUTLINE_WIDTH = 5.5f`)
  * - `edit_widget_non_selected_alpha = 0.2f` (cards dim cleanly when unfocused)
  *
  * Uses cached offscreen bitmaps per card while the chooser is open so swiping runs at
@@ -142,12 +142,8 @@ internal class MainScreensRenderer {
         ),
     )
 
-    // 12-column (2-hour bucket) step distribution matching Xiaomi's Step Count rear clock (0..4 dots high).
-    private val stepBuckets = intArrayOf(1, 1, 1, 3, 2, 3, 4, 2, 3, 0, 0, 0)
-
     /**
-     * Draw the Xiaomi HyperOS "Step count" / Mi Fitness rear creative clock 1:1 to
-     * `com.android.thememanager` & `com.xiaomi.subscreencenter`.
+     * Draw the Step Count (Mi Fitness) rear screen.
      */
     fun drawMiFitnessScreen(
         canvas: Canvas,
@@ -185,8 +181,8 @@ internal class MainScreensRenderer {
             bgPaint.shader = null
         }
 
-        val safeL = 286f
-        val safeR = w - 44f
+        val safeL = 320f
+        val safeR = w - 24f
         val contentW = safeR - safeL
         val now = java.util.Date()
         val dayStr = java.text.SimpleDateFormat("EEE", Locale.getDefault()).format(now)
@@ -232,7 +228,7 @@ internal class MainScreensRenderer {
 
         drawWalkingIcon(canvas, safeR - 24f, stepsBaseline - 30f, 30f)
 
-        // 5. Bottom 12×4 dot-matrix grid with plump vertical capsule pill bars (1:1 proportions).
+        // 5. Bottom 12×4 dot-matrix grid driven by real 2-hour phone step buckets.
         val cols = 12
         val rows = 4
         val dotR = 17.5f
@@ -242,10 +238,7 @@ internal class MainScreensRenderer {
         val colStep = (contentW - dotD) / (cols - 1).toFloat()
         val rowStep = (gridBottom - gridTop - dotD) / (rows - 1).toFloat()
 
-        // Scale sample bars proportionally if user adjusts steps slider (0 = all inactive dots).
-        val stepScale = (config.fitnessSteps.toFloat() / 6250f).coerceIn(0f, 1.35f)
-
-        // Background dots dim slightly in AOD so the active bars pop cleanly on pure black.
+        // Background dots dim slightly in AOD so active bars pop cleanly on pure black.
         val dotAlpha = (0.45f + 0.55f * bgAlpha)
         bgPaint.color = Color.argb((255 * dotAlpha).toInt().coerceIn(0, 255), Color.red(pal.dotOff), Color.green(pal.dotOff), Color.blue(pal.dotOff))
         for (c in 0 until cols) {
@@ -256,18 +249,25 @@ internal class MainScreensRenderer {
             }
         }
 
-        // Active vertical capsule bars merging bottom `dotsHigh` cells.
-        if (stepScale > 0.01f) {
+        // Active vertical capsule bars merging bottom `dotsHigh` cells from real phone step buckets.
+        val buckets = config.fitnessStepBuckets
+        val maxBucket = buckets.maxOrNull() ?: 0
+        val scaleRef = maxOf(maxBucket, (config.fitnessStepsGoal / 12).coerceAtLeast(200)).toFloat()
+        if (config.fitnessSteps > 0) {
             bgPaint.shader = LinearGradient(
                 0f, gridTop, 0f, gridBottom,
                 pal.barTop, pal.barBottom,
                 Shader.TileMode.CLAMP,
             )
+            val fallbackCol = (java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) / 2).coerceIn(0, 11)
             for (c in 0 until cols) {
-                val rawH = stepBuckets[c]
-                if (rawH <= 0) continue
-                val scaledH = (rawH * stepScale).coerceIn(0.6f, rows.toFloat())
-                val dotsHigh = kotlin.math.round(scaledH).toInt().coerceIn(1, rows)
+                val count = buckets.getOrElse(c) { 0 }
+                val dotsHigh = when {
+                    count > 0 -> kotlin.math.ceil((count / scaleRef) * rows.toDouble()).toInt().coerceIn(1, rows)
+                    maxBucket == 0 && c == fallbackCol -> 1
+                    else -> 0
+                }
+                if (dotsHigh <= 0) continue
                 val cx = safeL + dotR + c * colStep
                 val bottomCy = gridTop + dotR + (rows - 1) * rowStep
                 val topCy = gridTop + dotR + (rows - dotsHigh) * rowStep
@@ -319,9 +319,8 @@ internal class MainScreensRenderer {
     /**
      * HyperOS `subscreencenter.apk` (Pandora) Hold-to-Switch Main Screen Chooser:
      * - Smoothly zooms the active full-screen view (0, 0, 1.0x) into the exact `0.595x` card
-     *   positioned cleanly right of the two cameras (`EDIT_CARD_LEFT = 304f`) with ZERO jump!
-     * - Floating white outer selection ring (`gap = 9px`, `stroke = 6.5px`, matching
-     *   `edit_widget_outline_to_widget_gap` + `edit_widget_outline_width` + `edit_widget_outline_radius_pandora`).
+     *   positioned symmetrically right of the two cameras (`EDIT_CARD_LEFT`) with ZERO jump!
+     * - Floating grey outer selection ring (`EDIT_OUTLINE_GAP = 7.5f`, `EDIT_OUTLINE_WIDTH = 5.5f`).
      * - Cached offscreen bitmaps per card for locked 120fps butter-smooth swiping.
      */
     fun drawSelectorOverlay(

@@ -71,11 +71,14 @@ class WeatherPoll(
 
     suspend fun tick() {
         val config = configNow()
-        val devicePos = if (config.weatherUseDevice || (config.weatherLat == null && (config.widgets.weather.frame.enabled || config.showWeatherLine))) {
+        val weatherUiVisible = config.widgets.weather.frame.enabled ||
+            config.showWeatherLine ||
+            config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER
+        val devicePos = if (config.weatherUseDevice || (config.weatherLat == null && weatherUiVisible)) {
             fix()
         } else null
         var target = target(config, devicePos)
-        if (target == null && (config.widgets.weather.frame.enabled || config.showWeatherLine)) {
+        if (target == null && weatherUiVisible) {
             target = if (devicePos != null) {
                 Target(devicePos.first, devicePos.second, "")
             } else {
@@ -86,6 +89,7 @@ class WeatherPoll(
         // A failed fetch keeps the last reading: a stale fact beats a blank line, and the
         // panel drops it on its own after two hours.
         val reading = fetch(resolved) ?: return
+        Log.i(TAG, "weather updated: place='${reading.place}' temp=${reading.temperatureC}C (deviceFix=${devicePos != null})")
         latest = reading
         onReading(reading)
     }

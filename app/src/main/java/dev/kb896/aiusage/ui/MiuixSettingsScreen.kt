@@ -1409,44 +1409,54 @@ private fun LazyListScope.generalTabItems(
         MiuixSectionCard(title = "Weather") {
             MiuixSwitchRow(
                 title = "Use the phone's location",
-                summary = "Fetch local weather automatically",
+                summary = if (config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty()) {
+                    "Auto-detected: ${config.weatherPlaceLabel}"
+                } else {
+                    "Fetch local weather automatically"
+                },
                 checked = config.weatherUseDevice,
                 onCheckedChange = { on -> activity.onLocationToggle(on) },
             )
 
-            var placeText by remember { mutableStateOf(config.weatherPlace) }
-            LaunchedEffect(config.weatherPlace) {
-                if (config.weatherPlace != placeText && !geocoding) {
-                    placeText = config.weatherPlace
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            AnimatedVisibility(
+                visible = !config.weatherUseDevice,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
             ) {
-                TextField(
-                    value = placeText,
-                    onValueChange = { typed ->
-                        val capped = typed.take(40)
-                        placeText = capped
-                        activity.onPlaceTyped(capped.trim())
-                    },
-                    label = "Place",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val statusPrefix = when {
-                    geocoding -> "Finding place… · "
-                    config.weatherPlaceLabel.isNotEmpty() -> "Weather for ${config.weatherPlaceLabel} · "
-                    config.weatherPlace.isNotBlank() -> "Not found · "
-                    else -> ""
+                var placeText by remember { mutableStateOf(config.weatherPlace) }
+                LaunchedEffect(config.weatherPlace) {
+                    if (config.weatherPlace != placeText && !geocoding) {
+                        placeText = config.weatherPlace
+                    }
                 }
-                Text(
-                    text = statusPrefix + "Open-Meteo lookup (place name is sent there to search)",
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextField(
+                        value = placeText,
+                        onValueChange = { typed ->
+                            val capped = typed.take(40)
+                            placeText = capped
+                            activity.onPlaceTyped(capped.trim())
+                        },
+                        label = "Place",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val statusPrefix = when {
+                        geocoding -> "Finding place… · "
+                        config.weatherPlaceLabel.isNotEmpty() -> "Weather for ${config.weatherPlaceLabel} · "
+                        config.weatherPlace.isNotBlank() -> "Not found · "
+                        else -> ""
+                    }
+                    Text(
+                        text = statusPrefix + "Open-Meteo lookup (place name is sent there to search)",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
 
             val units = listOf(TemperatureUnit.CELSIUS, TemperatureUnit.FAHRENHEIT)
@@ -1754,7 +1764,7 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             MiuixSectionCard(title = "Active Main Screen") {
                 Text(
-                    text = "Hold on the rear clock screen for 0.4s, then swipe left or right to switch main screens.",
+                    text = "Hold on the clock screen for 0.4s, then swipe left or right to switch screens.",
                     fontSize = 13.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1770,6 +1780,9 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
                                 else cur.enabledMainScreens + id
                                 cur.copy(activeMainScreen = id, enabledMainScreens = enabled)
                             }
+                            if (id == PanelConfig.MAIN_SCREEN_MI_FITNESS && !activity.uiHasActivityPermission.value) {
+                                activity.requestActivityRecognition()
+                            }
                         },
                         endActions = {
                             Text(
@@ -1784,10 +1797,10 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
                 }
             }
 
-            MiuixSectionCard(title = "Hold-to-Switch Selector") {
+            MiuixSectionCard(title = "Switcher Behaviour") {
                 MiuixSwitchRow(
-                    title = "Preview selector carousel",
-                    summary = "Show the hold-on-clock screen switcher live above",
+                    title = "Preview screen switcher",
+                    summary = "Show the hold-on-clock switcher live above",
                     checked = activity.uiPreviewSelector.value,
                     onCheckedChange = { on -> activity.setPreviewSelector(on) },
                 )
@@ -1796,7 +1809,7 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
                     val isClock = id == PanelConfig.MAIN_SCREEN_CLOCK
                     MiuixSwitchRow(
                         title = "Include $title",
-                        summary = if (isClock) "Default rear clock screen" else "Available in hold-on-clock swipe carousel",
+                        summary = if (isClock) "Default clock screen" else "Available in hold-on-clock carousel",
                         checked = included,
                         onCheckedChange = { on ->
                             activity.writeConfig { cur ->
@@ -1814,61 +1827,53 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
                 }
             }
 
-            MiuixSectionCard(title = "Step Count (Mi Fitness)") {
-                Text(
-                    text = "Color",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp),
+            MiuixSectionCard(title = "Screen Behaviour") {
+                MiuixPillsRow(
+                    label = "Clock style",
+                    options = listOf("Digital", "Analog"),
+                    selectedIndex = if (config.analogClock) 1 else 0,
+                    onSelect = { i ->
+                        activity.writeConfig {
+                            it.copy(clockFace = if (i == 1) PanelConfig.FACE_ANALOG else PanelConfig.FACE_DIGITAL)
+                        }
+                    },
                 )
-                val swatches = remember {
-                    listOf(
-                        Color(0xFF6B280A), // Amber
-                        Color(0xFF2E6B27), // Green
-                        Color(0xFF7D40D9), // Purple
-                        Color(0xFF1F57C4), // Blue
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    swatches.forEachIndexed { idx, col ->
-                        val selected = config.fitnessColorPreset == idx
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .border(
-                                    width = if (selected) 3.dp else 0.dp,
-                                    color = if (selected) Color(0xFF4C8DFF) else Color.Transparent,
-                                    shape = CircleShape,
-                                )
-                                .padding(if (selected) 4.dp else 0.dp)
-                                .clip(CircleShape)
-                                .background(col)
-                                .clickable {
-                                    activity.writeConfig {
-                                        it.copy(
-                                            fitnessColorPreset = idx,
-                                            activeMainScreen = PanelConfig.MAIN_SCREEN_MI_FITNESS,
-                                        )
-                                    }
-                                },
+                val hasStepPerm = activity.uiHasActivityPermission.value
+                BasicComponent(
+                    title = "Mi Fitness step source",
+                    summary = if (hasStepPerm) {
+                        "${config.fitnessSteps} steps recorded today by phone sensor"
+                    } else {
+                        "Grant physical activity permission to count live phone steps"
+                    },
+                    onClick = { activity.requestActivityRecognition() },
+                    endActions = {
+                        Text(
+                            text = if (hasStepPerm) "Sync" else "Grant",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.primary,
                         )
-                    }
-                }
-                MiuixSliderRow(
-                    label = "Steps (preview)",
-                    valueText = { "${it.roundToInt()} steps" },
-                    value = config.fitnessSteps.toFloat(),
-                    range = 0f..12000f,
-                    onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessSteps = v.roundToInt()) } },
-                    onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessSteps = v.roundToInt())) },
+                    },
+                )
+                BasicComponent(
+                    title = "Weather forecast",
+                    summary = when {
+                        config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty() ->
+                            "Auto-detected: ${config.weatherPlaceLabel}"
+                        config.weatherUseDevice -> "Auto-detecting phone location"
+                        config.weatherPlaceLabel.isNotEmpty() -> "City: ${config.weatherPlaceLabel}"
+                        else -> "Using location estimate (configure in General → Weather)"
+                    },
+                    onClick = { dev.kb896.aiusage.service.WeatherPoll.nudge() },
+                    endActions = {
+                        Text(
+                            text = "Refresh",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.primary,
+                        )
+                    },
                 )
             }
         }

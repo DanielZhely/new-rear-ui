@@ -220,8 +220,14 @@ class MainActivity : ComponentActivity() {
         livePreviewHandler.removeCallbacks(flushLivePreview)
         pendingLiveConfig = null
         val store = ConfigStore(this)
-        val config = withResolvedTheme(edit(store.load()))
+        val prev = store.load()
+        val config = withResolvedTheme(edit(prev))
         store.save(config)
+        if ((config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER && prev.activeMainScreen != PanelConfig.MAIN_SCREEN_WEATHER) ||
+            (config.widgets.weather.frame.enabled && !prev.widgets.weather.frame.enabled)
+        ) {
+            WeatherPoll.nudge()
+        }
         uiPreviewConfigState.value = null
         uiConfigState.value = config
         lastLivePushMs = android.os.SystemClock.uptimeMillis()
@@ -304,11 +310,38 @@ class MainActivity : ComponentActivity() {
 
     internal val uiPreviewSurface = mutableStateOf(PREVIEW_AUTO)
     internal val uiPreviewSelector = mutableStateOf(false)
+    internal val uiHasActivityPermission = mutableStateOf(false)
     private var glassPreviewKey: String? = null
+
+    internal fun refreshActivityPermission() {
+        uiHasActivityPermission.value = checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    internal fun requestActivityRecognition() {
+        if (checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            uiHasActivityPermission.value = true
+            sendBroadcast(Intent(UsagePollService.ACTION_REFRESH_STEPS).setPackage(packageName))
+        } else {
+            askActivityRecognition.launch(android.Manifest.permission.ACTIVITY_RECOGNITION)
+        }
+    }
+
+    private val askActivityRecognition = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        uiHasActivityPermission.value = granted
+        if (granted) {
+            sendBroadcast(Intent(UsagePollService.ACTION_REFRESH_STEPS).setPackage(packageName))
+        }
+    }
 
     internal fun onTabChanged(tab: Int) {
         currentTab = tab
         uiPreviewSurface.value = PREVIEW_AUTO
+        if (tab == TAB_SCREENS || tab == TAB_WIDGETS) refreshActivityPermission()
         if (tab != TAB_GLASS) glassPreviewKey = null
         if (tab != TAB_WIDGETS && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
         if (tab != TAB_SCREENS && uiPreviewSelector.value) uiPreviewSelector.value = false
@@ -357,6 +390,7 @@ class MainActivity : ComponentActivity() {
         }
         when (tab) {
             TAB_SCREENS -> {
+                preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -370,6 +404,7 @@ class MainActivity : ComponentActivity() {
             }
             TAB_INFO -> {
                 preview.selector(false)
+                preview.forceClock(true)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -378,6 +413,7 @@ class MainActivity : ComponentActivity() {
             }
             TAB_MEDIA -> {
                 preview.selector(false)
+                preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -386,6 +422,7 @@ class MainActivity : ComponentActivity() {
             }
             TAB_AOD -> {
                 preview.selector(false)
+                preview.forceClock(true)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -394,6 +431,7 @@ class MainActivity : ComponentActivity() {
             }
             TAB_PORTAL -> {
                 preview.selector(false)
+                preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -402,6 +440,7 @@ class MainActivity : ComponentActivity() {
             }
             TAB_WIDGETS -> {
                 preview.selector(false)
+                preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
                 preview.live(false)
@@ -415,6 +454,7 @@ class MainActivity : ComponentActivity() {
             }
             else -> {
                 preview.selector(false)
+                preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
@@ -424,6 +464,7 @@ class MainActivity : ComponentActivity() {
 
     private fun applyExplicitSurface(preview: PanelPreviewView, surface: Int) {
         preview.selector(false)
+        preview.forceClock(surface == PREVIEW_CLOCK || surface == PREVIEW_AOD)
         when (surface) {
             PREVIEW_CLOCK -> {
                 preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
@@ -462,6 +503,7 @@ class MainActivity : ComponentActivity() {
     private fun applyGlassKeyToPreview(preview: PanelPreviewView, key: String?) {
         when {
             key == null -> {
+                preview.forceClock(true)
                 preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
             }

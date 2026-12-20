@@ -211,6 +211,7 @@ class UsagePollService : Service() {
     /** Pocket mode's sensor and calls — see PocketWatch for why they live in this process. */
     private var pocket: PocketWatch? = null
     private var stopConfigWatch: (() -> Unit)? = null
+    private var stepTracker: PhoneStepTracker? = null
 
     /** Installs, updates, removals and a language change all alter the pinned apps' icons or names. */
     private val portalAppsReceiver = object : BroadcastReceiver() {
@@ -286,6 +287,7 @@ class UsagePollService : Service() {
             // does not.
             addAction(RearActivity.ACTION_OPEN_CAMERA)
             addAction(RearActivity.ACTION_MAIN_SCREEN_SELECTED)
+            addAction(ACTION_REFRESH_STEPS)
             addAction(RearActivity.ACTION_AOD_SLEEP)
             // And its transport buttons, for the same reason again.
             addAction(RearActivity.ACTION_MEDIA_COMMAND)
@@ -349,15 +351,23 @@ class UsagePollService : Service() {
         app.bridge.onConnected = { scope.launch { safeSupervise() } }
         scope.launch { safeSupervise() }
 
+        stepTracker = PhoneStepTracker(this) { _, _ ->
+            if (!app.bridge.calibrating) {
+                app.bridge.update(StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest))
+            }
+        }.also { it.start() }
+
         val weather = WeatherPoll(
             fetch = { t -> app.weatherApi.current(t.latitude, t.longitude, t.label, System.currentTimeMillis()) },
             fix = deviceFix(this),
             configNow = ::config,
             onReading = {
                 // Push at once so the line lands within a second of the fetch rather than
-                // waiting for the watchdog tick. Calibrate mode is never touched from here.
+                // waiting for the watchdog tick, and persist so restarts don't restore an old city.
+                val encoded = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+                recordFetch(encoded)
                 if (!app.bridge.calibrating) {
-                    app.bridge.update(StatePayload.encode(DashboardState.EMPTY, config(), WeatherPoll.latest))
+                    app.bridge.update(encoded)
                 }
             },
             ipFallback = {
@@ -567,6 +577,10 @@ class UsagePollService : Service() {
                 store.save(updated)
                 val graph = Graph.of(this@UsagePollService)
                 graph.bridge.update(StatePayload.encode(graph.repository.state.value, updated, WeatherPoll.latest))
+                return
+            }
+            if (intent?.action == ACTION_REFRESH_STEPS) {
+                stepTracker?.refreshIfPermitted()
                 return
             }
             // THE CHARGER GOING IN LIGHTS THE PANEL.
@@ -994,6 +1008,8 @@ class UsagePollService : Service() {
         displays.unregisterDisplayListener(displayListener)
         pocket?.stop()
         pocket = null
+        stepTracker?.stop()
+        stepTracker = null
         media?.stop()
         media = null
         try { unregisterReceiver(deviceStateReceiver) } catch (_: Exception) {}
@@ -1030,6 +1046,7 @@ class UsagePollService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        const val ACTION_REFRESH_STEPS = "dev.kb896.aiusage.REFRESH_STEPS"
         /** Keep the rear AOD visible briefly after the front is unlocked, then sleep it. */
         private const val AOD_SLEEP_AFTER_UNLOCK_MS = 5_000L
         /** Let HyperOS finish sleeping the back, then relight it into always-on one second after lock. */

@@ -6,12 +6,16 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,9 +24,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import dev.kb896.aiusage.data.ChargingWidgetConfig
@@ -37,6 +43,7 @@ import dev.kb896.aiusage.data.WidgetStyle
 import dev.kb896.aiusage.data.WidgetsConfig
 import dev.kb896.aiusage.rear.WidgetId
 import dev.kb896.aiusage.rear.WidgetLayout
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.TextField
 import java.time.LocalDate
 import java.util.Locale
@@ -126,6 +133,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
         widgets.system.frame.enabled,
         widgets.timer.frame.enabled,
         widgets.note.frame.enabled,
+        widgets.fitness.frame.enabled,
     ).count { it }
     val visibleCount = activeWidgets.size
 
@@ -138,7 +146,12 @@ internal fun LazyListScope.rearWidgetConfigItems(
             widgets.fullscreenCarousel -> 1
             else -> 2
         }
-        MiuixSectionCard(title = "Widget display · $enabledCount of 5 active") {
+        val statusBadge = if (enabledCount == visibleCount) {
+            "$enabledCount of 6 active"
+        } else {
+            "$enabledCount enabled · $visibleCount showing"
+        }
+        MiuixSectionCard(title = "Widget display · $statusBadge") {
             MiuixPillsRow(
                 label = "Layout mode",
                 options = listOf("Around clock", "Swipe pages", "All together"),
@@ -176,6 +189,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                             system = if (on && w.system.frame.style == WidgetStyle.MINIMAL) w.system.copy(frame = w.system.frame.copy(style = WidgetStyle.GLASS)) else w.system,
                             timer = if (on && w.timer.frame.style == WidgetStyle.MINIMAL) w.timer.copy(frame = w.timer.frame.copy(style = WidgetStyle.GLASS)) else w.timer,
                             note = if (on && w.note.frame.style == WidgetStyle.MINIMAL) w.note.copy(frame = w.note.frame.copy(style = WidgetStyle.GLASS)) else w.note,
+                            fitness = if (on && w.fitness.frame.style == WidgetStyle.MINIMAL) w.fitness.copy(frame = w.fitness.frame.copy(style = WidgetStyle.GLASS)) else w.fitness,
                         )
                     }
                 },
@@ -249,7 +263,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             ) {
                 MiuixButton(
                     text = "Enable all",
-                    primary = enabledCount < 5,
+                    primary = enabledCount < 6,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         activity.writeConfig { c ->
@@ -260,6 +274,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                                     system = c.widgets.system.copy(frame = c.widgets.system.frame.copy(enabled = true)),
                                     timer = c.widgets.timer.copy(frame = c.widgets.timer.frame.copy(enabled = true)),
                                     note = c.widgets.note.copy(frame = c.widgets.note.frame.copy(enabled = true)),
+                                    fitness = c.widgets.fitness.copy(frame = c.widgets.fitness.frame.copy(enabled = true)),
                                 ),
                             )
                         }
@@ -279,6 +294,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                                     system = c.widgets.system.copy(frame = c.widgets.system.frame.copy(enabled = false)),
                                     timer = c.widgets.timer.copy(frame = c.widgets.timer.frame.copy(enabled = false)),
                                     note = c.widgets.note.copy(frame = c.widgets.note.frame.copy(enabled = false)),
+                                    fitness = c.widgets.fitness.copy(frame = c.widgets.fitness.frame.copy(enabled = false)),
                                 ),
                             )
                         }
@@ -1101,11 +1117,72 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
-            MiuixPillsRow(
-                label = "Theme color",
-                options = listOf("Amber", "Green", "Purple", "Blue"),
-                selectedIndex = ft.colorPreset.coerceIn(0, 3),
-                onSelect = { idx -> update { it.copy(colorPreset = idx) } },
+            val activePreset = activity.uiConfigState.value.fitnessColorPreset
+            WidgetGroupLabel("Appearance")
+            val swatches = remember {
+                listOf(
+                    androidx.compose.ui.graphics.Color(0xFF6B280A), // Amber
+                    androidx.compose.ui.graphics.Color(0xFF2E6B27), // Green
+                    androidx.compose.ui.graphics.Color(0xFF7D40D9), // Purple
+                    androidx.compose.ui.graphics.Color(0xFF1F57C4), // Blue
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                swatches.forEachIndexed { idx, col ->
+                    val selected = activePreset == idx
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .border(
+                                width = if (selected) 3.dp else 0.dp,
+                                color = if (selected) androidx.compose.ui.graphics.Color(0xFF4C8DFF) else androidx.compose.ui.graphics.Color.Transparent,
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                            )
+                            .padding(if (selected) 4.dp else 0.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(col)
+                            .clickable {
+                                activity.writeConfig { cur ->
+                                    cur.copy(
+                                        fitnessColorPreset = idx,
+                                        widgets = cur.widgets.copy(fitness = cur.widgets.fitness.copy(colorPreset = idx)),
+                                    )
+                                }
+                            },
+                    )
+                }
+            }
+            val hasPerm = activity.uiHasActivityPermission.value
+            BasicComponent(
+                title = "Today's phone steps",
+                summary = if (hasPerm) {
+                    "${activity.uiConfigState.value.fitnessSteps} steps recorded today"
+                } else {
+                    "Grant physical activity permission to count live steps"
+                },
+                onClick = { activity.requestActivityRecognition() },
+                endActions = {
+                    Text(
+                        text = if (hasPerm) "Sync" else "Grant",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.primary,
+                    )
+                },
+            )
+            MiuixSliderRow(
+                label = "Daily step goal",
+                valueText = { "${it.roundToInt()} steps" },
+                value = activity.uiConfigState.value.fitnessStepsGoal.toFloat(),
+                range = 2000f..20000f,
+                onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessStepsGoal = v.roundToInt()) } },
+                onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessStepsGoal = v.roundToInt())) },
             )
         }
     }
@@ -1178,13 +1255,16 @@ private fun WidgetConfigurableCard(
                     exit = shrinkVertically() + fadeOut(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        MiuixPillsRow(
-                            label = "Section",
-                            options = listOf("Elements & colors", secondTabLabel),
-                            selectedIndex = activity.uiWidgetSectionTab.value.coerceIn(0, 1),
-                            onSelect = { idx -> activity.uiWidgetSectionTab.value = idx },
-                        )
-                        if (activity.uiWidgetSectionTab.value == 0) {
+                        val hasFrameEditor = !(id == WidgetId.FITNESS && widgets.fullscreen && widgets.fullscreenCarousel)
+                        if (hasFrameEditor) {
+                            MiuixPillsRow(
+                                label = "Section",
+                                options = listOf("Elements & colors", secondTabLabel),
+                                selectedIndex = activity.uiWidgetSectionTab.value.coerceIn(0, 1),
+                                onSelect = { idx -> activity.uiWidgetSectionTab.value = idx },
+                            )
+                        }
+                        if (!hasFrameEditor || activity.uiWidgetSectionTab.value == 0) {
                             elementsContent()
                         } else {
                             WidgetFrameEditor(

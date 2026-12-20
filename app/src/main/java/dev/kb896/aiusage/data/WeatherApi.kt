@@ -44,20 +44,66 @@ class WeatherApi(
     private var cachedReverseKey: String = ""
     private var cachedReverseCity: String = ""
     private var cachedIpPlace: Place? = null
+    private var cachedIpAtMs: Long = 0L
 
-    /** Zero-permission coarse city lookup by IP so weather works out-of-the-box before GPS/city is configured. */
+    /** Zero-permission coarse city lookup by IP so fresh installs get the right city before GPS is granted. */
     fun ipLocation(): Place? {
-        cachedIpPlace?.let { return it }
+        val now = System.currentTimeMillis()
+        cachedIpPlace?.let { if (now - cachedIpAtMs < 10 * 60_000L && it.label.isNotBlank()) return it }
         if (forecastUrl.host != "api.open-meteo.com") return null
-        val url = "https://get.geojs.io/v1/ip/geo.json".toHttpUrl()
-        val body = get(url) ?: return null
+
+        // 1. Primary: ipwho.is (HTTPS, city-accurate for regional ISPs instead of capital HQ nodes).
+        val whoBody = get("https://ipwho.is/".toHttpUrl())
+        val whoPlace = whoBody?.let { body ->
+            runCatching {
+                val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+                val ok = (obj["success"] as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() ?: true
+                if (!ok) return@runCatching null
+                val lat = (obj["latitude"] as? JsonPrimitive)?.doubleOrNull ?: return@runCatching null
+                val lon = (obj["longitude"] as? JsonPrimitive)?.doubleOrNull ?: return@runCatching null
+                val city = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    .ifBlank { (obj["region"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
+                if (city.isBlank()) return@runCatching null
+                Place(city, lat, lon)
+            }.getOrNull()
+        }
+        if (whoPlace != null) {
+            cachedIpPlace = whoPlace
+            cachedIpAtMs = now
+            return whoPlace
+        }
+
+        // 2. Secondary: ipapi.co (HTTPS, accurate regional city).
+        val apiCoBody = get("https://ipapi.co/json/".toHttpUrl())
+        val apiCoPlace = apiCoBody?.let { body ->
+            runCatching {
+                val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+                val lat = (obj["latitude"] as? JsonPrimitive)?.doubleOrNull ?: return@runCatching null
+                val lon = (obj["longitude"] as? JsonPrimitive)?.doubleOrNull ?: return@runCatching null
+                val city = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                    .ifBlank { (obj["region"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
+                if (city.isBlank()) return@runCatching null
+                Place(city, lat, lon)
+            }.getOrNull()
+        }
+        if (apiCoPlace != null) {
+            cachedIpPlace = apiCoPlace
+            cachedIpAtMs = now
+            return apiCoPlace
+        }
+
+        // 3. Fallback: GeoJS.
+        val body = get("https://get.geojs.io/v1/ip/geo.json".toHttpUrl()) ?: return null
         return runCatching {
             val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
             val lat = (obj["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return@runCatching null
             val lon = (obj["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return@runCatching null
             val city = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
                 .ifBlank { (obj["region"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
-            Place(city, lat, lon).also { cachedIpPlace = it }
+            Place(city, lat, lon).also {
+                cachedIpPlace = it
+                cachedIpAtMs = now
+            }
         }.getOrNull()
     }
 
@@ -73,10 +119,10 @@ class WeatherApi(
         val body = get(url) ?: return ""
         val city = runCatching {
             val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching ""
+            val loc = (obj["locality"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
             val c = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-            if (c.isNotBlank()) c
-            else (obj["locality"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
-                .ifBlank { (obj["principalSubdivision"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
+            val sub = (obj["principalSubdivision"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+            c.ifBlank { loc }.ifBlank { sub }
         }.getOrDefault("")
         if (city.isNotBlank()) {
             cachedReverseKey = key

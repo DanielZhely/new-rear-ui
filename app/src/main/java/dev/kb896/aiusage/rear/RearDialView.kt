@@ -4895,6 +4895,9 @@ class RearDialView(context: Context) : View(context) {
      * and touches live in real pixels. Per axis, so the whole display is used; the two
      * ratios differ by under four per cent on the Pro Max, which no ring shows.
      */
+    @Volatile
+    var previewForceClock: Boolean = false
+
     val fitX: Float get() = if (width > 0) width / Panel.WIDTH.toFloat() else 1f
     val fitY: Float get() = if (height > 0) height / Panel.HEIGHT.toFloat() else 1f
 
@@ -5255,9 +5258,9 @@ class RearDialView(context: Context) : View(context) {
                 drawLivePanel(canvas)
                 return
             }
-            // THE PAGE AS ONE PICTURE, moved as one. Its overlays are drawn at places of their own
-            // (drawPendingOver sets the canvas's matrix outright), so moving the canvas under them
-            // moved the page and left its glass — the clock, the weather's line — where it was.
+            // THE PAGE AS ONE PICTURE, moved as one. Its overlays are drawn at panel coordinates
+            // via o.matrix inside pageNode, so moving the canvas under them in an outer pass would
+            // leave them behind unless they are recorded into pageNode together.
             pageNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
             if (apart) {
                 apartNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
@@ -6335,11 +6338,12 @@ class RearDialView(context: Context) : View(context) {
     private fun drawPendingOver(canvas: Canvas) {
         for (o in pendingOver) {
             canvas.save()
-            // SET, not concat: the matrix was recorded in full at deferral time, page
-            // offset included. Concatenating it onto a canvas that already carries the
-            // page offset applied that offset twice, and the glass clock and weather line
-            // scrolled faster than everything around them.
-            canvas.setMatrix(o.matrix)
+            // CONCAT, not setMatrix: inside layered()/pageNode the canvas starts at identity so
+            // concat(o.matrix) reproduces o.matrix verbatim, and when GROUP_OVER is the last
+            // overlay drawn directly onto onDraw's canvas, concat preserves the panel->display
+            // (fitX, fitY) scale instead of resetting it to 1x and shifting the glass clock off
+            // center on higher-res panels like the 17 Pro Max.
+            canvas.concat(o.matrix)
             o.draw(canvas)
             canvas.restore()
         }
@@ -6581,7 +6585,7 @@ class RearDialView(context: Context) : View(context) {
         // buys nothing except while the sweep is carving a hole this one has to fill.
         // ORIGINAL has no groundNode at all, so this IS its ground — and therefore the
         // only place its weather can go.
-        val opaqueMainScreen = onlyAccount == null && !renderingStaticClockPreview &&
+        val opaqueMainScreen = onlyAccount == null && !renderingStaticClockPreview && !previewForceClock &&
             config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK && pager.restingAt(clockPage)
         if (!config.theme.isGlass && groundApart && front == null) {
             // ORIGINAL's page recorded without its ground, as GLASS's is: the ground stays
@@ -12776,7 +12780,7 @@ class RearDialView(context: Context) : View(context) {
         val snapAt = snap.position(frameNowMs)
         val liveIntent = onlyAccount == null && ((liveSwitched && side.position(frameNowMs) > 0.001f) || snapAt > 0.001f)
         val inAod = aod && !aodPeek
-        if (!renderingStaticClockPreview && !liveIntent && onlyAccount == null && config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK) {
+        if (!renderingStaticClockPreview && !previewForceClock && !liveIntent && onlyAccount == null && config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK) {
             // Cancel burn-in drift (dx, dy) so Mi Fitness & Weather always cover 100% edge-to-edge
             // with zero random offset or wallpaper peeking around the edges.
             canvas.save()

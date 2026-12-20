@@ -203,6 +203,7 @@ class RearWidgetsTest {
         val hero = WidgetLayout.carouselHeroBox(WidgetId.WEATHER, decoded.widgets.weather.frame, hasMultiple = true)
         assertTrue(hero.width >= 480f)
         assertTrue(hero.height >= 400f)
+        assertEquals(600f, hero.centerX, 0.01f)
 
         val boxes = WidgetLayout.resolveFullscreenSlots(decoded.widgets, chargingPlugged = true)
         assertEquals(5, boxes.size)
@@ -218,6 +219,28 @@ class RearWidgetsTest {
                 assertFalse("Fullscreen boxes ${a.id} and ${b.id} overlapped", overlaps)
             }
         }
+
+        // All 6 widgets enabled in All-Together fullscreen grid must place cleanly in 3x2 without overflow/overlap.
+        val allSix = decoded.widgets.copy(
+            fitness = dev.kb896.aiusage.data.FitnessWidgetConfig(frame = WidgetFrame(enabled = true)),
+        )
+        val sixBoxes = WidgetLayout.resolveFullscreenSlots(allSix, chargingPlugged = true)
+        assertEquals(6, sixBoxes.size)
+        assertEquals(600f, (sixBoxes.minOf { it.left } + sixBoxes.maxOf { it.right }) * 0.5f, 0.01f)
+        for (i in sixBoxes.indices) {
+            for (j in i + 1 until sixBoxes.size) {
+                val a = sixBoxes[i]
+                val b = sixBoxes[j]
+                val overlaps = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+                assertFalse("All-6 fullscreen boxes ${a.id} and ${b.id} overlapped", overlaps)
+            }
+        }
+
+        // Left & right rail slots sit symmetrically around the usable area center (600f).
+        val leftRail = WidgetLayout.slotBounds(WidgetId.SYSTEM, WidgetSlot.LEFT_RAIL, 1f)
+        val rightRail = WidgetLayout.slotBounds(WidgetId.TIMER, WidgetSlot.RIGHT_RAIL, 1f)
+        assertEquals(leftRail.width, rightRail.width, 0.01f)
+        assertEquals(600f, (leftRail.left + rightRail.right) * 0.5f, 0.01f)
     }
 
     @Test fun `widget font, top clearance, dynamic glass tint, and flagship parallel springs work cleanly`() {

@@ -487,17 +487,17 @@ class NoticeShade(private val left: Float) {
         val RIGHT: Float get() = Panel.WIDTH - MARGIN
         const val DISMISS_DX = 150f
         const val SETTLE_MS = ControlCenter.SETTLE_MAX_MS
-        const val SIDE_MS = 280L
+        const val SIDE_MS = ControlCenterModel.SIDE_MS
         const val SIDE_TRAVEL = 240f
-        const val SPRING_MS = 180L
-        const val FLY_MS = 240L
+        const val SPRING_MS = 150L
+        const val FLY_MS = 190L
         /** The clear button: its size, and how far round it a finger still lands on it. */
         const val CLEAR_D = 56f
         const val CLEAR_SLOP = 8f
-        const val CLEAR_FADE_MS = 150L
+        const val CLEAR_FADE_MS = 120L
         /** Cleared, each row slides off to the right over this, the next one up this long after. */
-        const val RISE_MS = 320L
-        const val CHAIN_MS = 100L
+        const val RISE_MS = 220L
+        const val CHAIN_MS = 60L
         /**
          * Where a drag up shuts the list rather than scroll it: as the control centre's top edge
          * was before it was widened for cases — widened here too, that much more of the list

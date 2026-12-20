@@ -5,8 +5,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.text.TextPaint
 import android.text.TextUtils
+import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
 
@@ -37,7 +40,42 @@ private val icon: (String) -> Bitmap?,
         val ground: Int,
         val glassTint: Int,
         val palette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
-    )
+        val style: GlassStyle? = null,
+        val glassEnabled: Boolean = true,
+    ) {
+        val surfaceTheme: PanelTheme
+            get() = if (theme.isGlass && !glassEnabled) PanelTheme.MIUIX else theme
+    }
+
+    private val glass = GlassPainter()
+    private var backdrop: RenderNode? = null
+    private var backdropLuminance: FloatArray? = null
+    private var backdropMean = 0.5f
+    private var backdropLocal = false
+    private val sampleRect = RectF()
+    private val panelMatrix = android.graphics.Matrix()
+    private var scaleX = 1f
+    private var scaleY = 1f
+
+    /** Call once per frame on the render thread before drawing cards/clear pills with real dynamic glass. */
+    fun beginFrame(
+        backdrop: RenderNode?,
+        luminance: FloatArray? = null,
+        meanLuminance: Float = 0.5f,
+        scaleX: Float = 1f,
+        scaleY: Float = 1f,
+        style: GlassStyle? = null,
+        local: Boolean = false,
+    ) {
+        this.backdrop = backdrop
+        this.backdropLuminance = luminance
+        this.backdropMean = meanLuminance
+        this.backdropLocal = local
+        this.scaleX = if (scaleX > 0.0001f) scaleX else 1f
+        this.scaleY = if (scaleY > 0.0001f) scaleY else 1f
+        glass.beginFrame(Panel.WIDTH, Panel.HEIGHT, this.scaleX, this.scaleY)
+        glass.configure(style)
+    }
 
     private val label = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val heading = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -92,7 +130,8 @@ private val icon: (String) -> Bitmap?,
             faced = f
         }
         val a = (alpha * 255).toInt().coerceIn(0, 255)
-        val r = if (l.theme.isModernFlat) RearThemeLook.noticeRadius(l.theme) else RADIUS
+        val st = l.surfaceTheme
+        val r = if (st.isModernFlat) RearThemeLook.noticeRadius(st) else RADIUS
         shape.rewind()
         // Up against the top, the top-right corner follows the display's own, at the card's inset
         // (GlassCard.innerRadius, as the panel's strip's did), and turns back into the card's own
@@ -100,15 +139,16 @@ private val icon: (String) -> Bitmap?,
         val fitted = GlassCard.innerRadius(corner(), MARGIN, r)
         val away = ((screenTop - MARGIN) / CORNER_EASE).coerceIn(0f, 1f)
         val tr = if (square) 0f else fitted + (r - fitted) * away
+        val radii = if (square) floatArrayOf(0f, 0f, 0f, r) else floatArrayOf(r, tr, r, r)
         if (square) shape.addRoundRect(rect, floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, r, r), android.graphics.Path.Direction.CW)
         else shape.addRoundRect(rect, floatArrayOf(r, r, tr, tr, r, r, r, r), android.graphics.Path.Direction.CW)
         when {
-            l.theme.isGlass -> pane(canvas, shape, rect, alpha, l)
-            l.theme.isModernFlat -> RearThemeLook.drawModernCard(
+            st.isGlass -> pane(canvas, shape, rect, r, radii, alpha, l)
+            st.isModernFlat -> RearThemeLook.drawModernCard(
                 canvas,
                 shape,
-                fill = RearThemeLook.noticeCardFill(l.theme, l.palette),
-                border = RearThemeLook.noticeCardBorder(l.theme, l.palette),
+                fill = RearThemeLook.noticeCardFill(st, l.palette),
+                border = RearThemeLook.noticeCardBorder(st, l.palette),
                 paint = ground,
                 alpha = alpha,
             )
@@ -138,9 +178,9 @@ private val icon: (String) -> Bitmap?,
         }
         val left = rect.left + 26f
         val room = iconLeft - 26f - left
-        val appInk = RearThemeLook.noticeAppTint(l.theme, l.palette, l.text)
-        val titleInk = RearThemeLook.noticeText(l.theme, l.palette, l.text)
-        val bodyInk = RearThemeLook.noticeBodyInk(l.theme, l.palette, l.text)
+        val appInk = RearThemeLook.noticeAppTint(st, l.palette, l.text)
+        val titleInk = RearThemeLook.noticeText(st, l.palette, l.text)
+        val bodyInk = RearThemeLook.noticeBodyInk(st, l.palette, l.text)
         // One line: still if it says what it said, turned if it does not.
         fun row(now: String, before: String?, paint: TextPaint, baseline: Float) {
             if (before == null || before == now) {
@@ -155,7 +195,7 @@ private val icon: (String) -> Bitmap?,
             canvas.restore()
         }
         label.color = appInk
-        label.alpha = if (l.theme.isModernFlat) (a * 0.92f).toInt() else (a * 0.6f).toInt()
+        label.alpha = if (st.isModernFlat) (a * 0.92f).toInt() else (a * 0.6f).toInt()
         row(line(item.app.uppercase(), label, room, 'a'), was?.let { line(it.app.uppercase(), label, room, 'a') }, label, rect.top + h * 0.30f)
         heading.color = titleInk
         heading.alpha = a
@@ -165,7 +205,7 @@ private val icon: (String) -> Bitmap?,
         )
         if (body > 0f) {
             label.color = bodyInk
-            label.alpha = if (l.theme.isModernFlat) (a * body * 0.92f).toInt() else (a * body).toInt()
+            label.alpha = if (st.isModernFlat) (a * body * 0.92f).toInt() else (a * body).toInt()
             row(
                 if (item.text.isNotBlank()) line(item.text, label, room, 'b') else "",
                 was?.let { if (it.text.isNotBlank()) line(it.text, label, room, 'b') else "" }, label, rect.top + h * 0.80f,
@@ -174,19 +214,55 @@ private val icon: (String) -> Bitmap?,
     }
 
     /**
-     * GLASS WITHOUT SHADERS: the panel's lens on every card, every frame, held the list well
-     * under the display's rate. A body in Glass settings' tint, one tint whatever is behind; a
-     * sheen falling from the top left; an edge lit along the top, as the panel's rim is.
-     * [shape] within [rect].
+     * Real dynamic glass via [GlassPainter] (AGSL refraction, dispersion, directional specular rim,
+     * and backdrop-luminance reactive tint), falling back to a clean sheen+rim only on software canvases.
      */
-    private fun pane(canvas: Canvas, shape: android.graphics.Path, rect: RectF, alpha: Float, l: Look) {
-        val tint = l.glassTint
+    private fun pane(
+        canvas: Canvas,
+        shape: android.graphics.Path,
+        rect: RectF,
+        radius: Float,
+        radii: FloatArray,
+        alpha: Float,
+        l: Look,
+    ) {
+        val cells = backdropLuminance
+        val localLum = if (cells != null) {
+            canvas.getMatrix(panelMatrix)
+            if (scaleX != 1f || scaleY != 1f) panelMatrix.postScale(1f / scaleX, 1f / scaleY)
+            panelMatrix.mapRect(sampleRect, rect)
+            GlassLuminance.average(cells, sampleRect.left, sampleRect.top, sampleRect.right, sampleRect.bottom, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
+        } else {
+            backdropMean
+        }
+        val tint = SheetTint.surfaceOf(true, l.style, localLum, backdropMean)
+        glass.configure(l.style)
+        val fading = alpha < 0.996f
+        val layer = if (fading) {
+            canvas.saveLayerAlpha(rect.left - 8f, rect.top - 8f, rect.right + 8f, rect.bottom + 8f, (255 * alpha).toInt().coerceIn(0, 255))
+        } else -1
+        val drawn = try {
+            glass.drawPane(
+                canvas,
+                rect,
+                radius,
+                tint,
+                shape = shape,
+                rim = true,
+                source = backdrop,
+                local = backdropLocal,
+                radii = radii,
+            )
+        } finally {
+            if (layer >= 0) canvas.restoreToCount(layer)
+        }
+        if (drawn) return
+        // Software-canvas fallback
         ground.shader = null
         ground.style = Paint.Style.FILL
         ground.color = tint
         ground.alpha = (Color.alpha(tint) * alpha).toInt()
         canvas.drawPath(shape, ground)
-        // Made once for the shape's size, at its origin, and moved to each.
         val size = (rect.width().toLong() shl 32) or rect.height().toLong()
         if (size != gradientFor || sheen == null) {
             gradientFor = size
@@ -226,16 +302,17 @@ private val icon: (String) -> Bitmap?,
      */
     fun drawClear(canvas: Canvas, c: NoticeShade.Clear, look: Look, bin: Boolean = false) {
         val r = c.size / 2f
+        val st = look.surfaceTheme
         dest.set(c.cx - r, c.cy - r, c.cx + r, c.cy + r)
         shape.rewind()
         shape.addOval(dest, android.graphics.Path.Direction.CW)
         when {
-            look.theme.isGlass -> pane(canvas, shape, dest, c.alpha, look)
-            look.theme.isModernFlat -> RearThemeLook.drawModernCard(
+            st.isGlass -> pane(canvas, shape, dest, r, floatArrayOf(r, r, r, r), c.alpha, look)
+            st.isModernFlat -> RearThemeLook.drawModernCard(
                 canvas,
                 shape,
-                fill = RearThemeLook.tileOnFill(look.theme, look.palette),
-                border = RearThemeLook.noticeCardBorder(look.theme, look.palette),
+                fill = RearThemeLook.tileOnFill(st, look.palette),
+                border = RearThemeLook.noticeCardBorder(st, look.palette),
                 paint = ground,
                 alpha = c.alpha,
             )
@@ -248,10 +325,10 @@ private val icon: (String) -> Bitmap?,
             }
         }
         val arm = r * 0.32f
-        crossPaint.color = if (look.theme.isModernFlat) {
-            RearThemeLook.tileOnInk(look.theme, look.palette)
+        crossPaint.color = if (st.isModernFlat) {
+            RearThemeLook.tileOnInk(st, look.palette)
         } else {
-            RearThemeLook.noticeText(look.theme, look.palette, look.text)
+            RearThemeLook.noticeText(st, look.palette, look.text)
         }
         crossPaint.alpha = (255 * c.alpha).toInt()
         if (bin) {

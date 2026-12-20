@@ -83,11 +83,11 @@ object ControlCenter {
      * drew a panel in four or five frames, as if it had appeared rather than come (the owner,
      * 2026-11-08; 1.6 and 200 ms were still too quick). Panel units a millisecond.
      */
-    const val SETTLE_MIN_MS = 260L
-    const val SETTLE_MAX_MS = 400L
+    const val SETTLE_MIN_MS = 190L
+    const val SETTLE_MAX_MS = 300L
     const val CLOSE_SETTLE_MIN_MS = SETTLE_MIN_MS
     const val CLOSE_SETTLE_MAX_MS = SETTLE_MAX_MS
-    const val SPEED_MAX = 1.6f
+    const val SPEED_MAX = 2.0f
 
     /**
      * How long the rest of the way takes, [distance] to go at [speed] toward it (panel units
@@ -106,7 +106,7 @@ object ControlCenter {
      * finger; past it, it trails and catches up ([Chase]): a fast swipe brought the control centre
      * down in two frames, as if it had appeared (the owner, 2026-11-08).
      */
-    const val DRAG_SPEED_MAX = 4.0f
+    const val DRAG_SPEED_MAX = 6.5f
 
     /**
      * A value that follows its target at no more than [maxSpeed] units a millisecond: a panel under

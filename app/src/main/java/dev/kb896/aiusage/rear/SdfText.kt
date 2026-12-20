@@ -120,18 +120,21 @@ object SdfText {
 
     /**
      * The signed distance of every cell from the edge of what [coverage] covers, in spreads:
-     * negative within the form, positive outside it.
+     * negative within the form, positive outside it. Uses sub-pixel boundary refinement from
+     * anti-aliased [coverage] so curved letterforms stay smooth rather than stair-stepped.
      */
     fun signed(coverage: FloatArray, w: Int, h: Int, spread: Float = SPREAD): FloatArray {
         val inside = BooleanArray(w * h) { coverage[it] >= 0.5f }
         val outer = distances(inside, w, h)
         val inner = distances(BooleanArray(w * h) { !inside[it] }, w, h)
-        // Distances come back squared, because the transform never needs the root and taking
-        // it per cell is the one part of this that would be worth avoiding.
-        return FloatArray(w * h) {
-            val o = Math.sqrt(outer[it].toDouble()).toFloat()
-            val i = Math.sqrt(inner[it].toDouble()).toFloat()
-            (o - i) / spread
+        return FloatArray(w * h) { idx ->
+            val cov = coverage[idx]
+            val distPx = when {
+                cov > 0.004f && cov < 0.996f -> 0.5f - cov
+                inside[idx] -> -(Math.sqrt(inner[idx].toDouble()).toFloat() - 0.5f).coerceAtLeast(0.5f)
+                else -> (Math.sqrt(outer[idx].toDouble()).toFloat() - 0.5f).coerceAtLeast(0.5f)
+            }
+            distPx / spread
         }
     }
 
@@ -143,15 +146,28 @@ object SdfText {
         packed(sd, w, h) { (0.5f - sd[it] * spread).coerceIn(0f, 1f) }
 
     private inline fun packed(sd: FloatArray, w: Int, h: Int, coverage: (Int) -> Float): IntArray {
+        // Light 3x3 Gaussian smoothing of the distance field before gradient computation
+        // eliminates discrete pixel-grid normal faceting on curves.
+        val smooth = FloatArray(w * h)
+        for (y in 0 until h) {
+            val y0 = if (y > 0) y - 1 else 0
+            val y2 = if (y + 1 < h) y + 1 else h - 1
+            for (x in 0 until w) {
+                val x0 = if (x > 0) x - 1 else 0
+                val x2 = if (x + 1 < w) x + 1 else w - 1
+                val s =
+                    sd[y0 * w + x0] + 2f * sd[y0 * w + x] + sd[y0 * w + x2] +
+                    2f * sd[y * w + x0] + 4f * sd[y * w + x] + 2f * sd[y * w + x2] +
+                    sd[y2 * w + x0] + 2f * sd[y2 * w + x] + sd[y2 * w + x2]
+                smooth[y * w + x] = s * (1f / 16f)
+            }
+        }
         val out = IntArray(w * h)
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val idx = y * w + x
-                // Central differences, clamped at the border. The gradient of a distance
-                // field IS the surface normal — it points away from the nearest edge —
-                // which is why this is measured rather than traced from the outline.
-                val gx = sd[idx + if (x + 1 < w) 1 else 0] - sd[idx - if (x > 0) 1 else 0]
-                val gy = sd[idx + if (y + 1 < h) w else 0] - sd[idx - if (y > 0) w else 0]
+                val gx = smooth[y * w + if (x + 1 < w) x + 1 else x] - smooth[y * w + if (x > 0) x - 1 else x]
+                val gy = smooth[(if (y + 1 < h) y + 1 else y) * w + x] - smooth[(if (y > 0) y - 1 else y) * w + x]
                 val len = Math.sqrt((gx * gx + gy * gy).toDouble()).toFloat()
                 val nx = if (len > 1e-6f) gx / len else 0f
                 val ny = if (len > 1e-6f) gy / len else 0f

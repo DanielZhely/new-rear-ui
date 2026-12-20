@@ -165,9 +165,13 @@ class PanelPreviewView @JvmOverloads constructor(
      * Off, the panel as it is. A RenderEffect is a hardware renderer's: drawn in software,
      * the panel goes unblurred and the sheet's dim alone is over it.
      */
-    fun portal(on: Boolean) {
+    fun portal(on: Boolean, guestControls: Boolean = false) {
+        sheet.showGuestControls = guestControls
         val to = if (on) 1f else 0f
-        if (portalTo == to) return
+        if (portalTo == to) {
+            if (on) sheet.invalidate()
+            return
+        }
         portalTo = to
         portalAnim?.cancel()
         val from = if (sheet.isVisible) sheet.progress else 0f
@@ -214,19 +218,40 @@ class PanelPreviewView @JvmOverloads constructor(
     }
 
     private val closeControlCenterFlash = Runnable { dial.closeControlCenter() }
+    private var controlCenterHeld = false
+
+    /** Open or close Quick Settings persistently in the live preview. */
+    fun controlCenter(on: Boolean) {
+        removeCallbacks(closeControlCenterFlash)
+        controlCenterHeld = on
+        if (on) {
+            if (aodShown || sheet.isVisible) return
+            dial.openControlCenter()
+        } else {
+            dial.closeControlCenter()
+        }
+    }
 
     /** Briefly open Quick Settings in the live preview (e.g. when changing the primary tile). */
     fun flashControlCenter() {
         removeCallbacks(closeControlCenterFlash)
         if (aodShown || sheet.isVisible) return
         dial.openControlCenter()
-        postDelayed(closeControlCenterFlash, 2_600L)
+        if (!controlCenterHeld) {
+            postDelayed(closeControlCenterFlash, 2_600L)
+        }
     }
 
     /** Show the live charging liquid pill in the preview (e.g. when toggling wattage display). */
     fun flashCharging() {
         if (sheet.isVisible) return
         dial.showCharging(82, previewWatts = 45)
+    }
+
+    /** Show or hide the HyperOS hold-to-switch main screen selector carousel in the live preview. */
+    fun selector(on: Boolean) {
+        if (on && (aodShown || sheet.isVisible)) return
+        dial.setSelectorPreview(on)
     }
 
     private val peek = NoticePeek(context)
@@ -286,11 +311,17 @@ class PanelPreviewView @JvmOverloads constructor(
             val t = ((now - bodyAt).toFloat() / dev.kb896.aiusage.rear.Tween.DURATION_MS).coerceIn(0f, 1f)
             body = bodyFrom + (bodyTo - bodyFrom) * dev.kb896.aiusage.rear.Tween.easeInOut(t)
             val fading = text != c.notificationTint || ground != c.notificationGround || t < 1f
+            val bannerGlass = c.theme.isGlass && c.isGlassEnabledFor(
+                dev.kb896.aiusage.data.GlassElementKey.NOTIF_BANNER,
+                c.glassOnNotifications,
+            )
+            val bannerStyle = c.glassStyleFor(dev.kb896.aiusage.data.GlassElementKey.NOTIF_BANNER)
+            val effectiveTheme = if (c.theme.isGlass && !bannerGlass) dev.kb896.aiusage.data.PanelTheme.MIUIX else c.theme
             val look = dev.kb896.aiusage.rear.NoticeCard.Look(
-                c.theme,
+                effectiveTheme,
                 text,
                 ground,
-                dev.kb896.aiusage.rear.SheetTint.of(c.theme.isGlass, c.glassStyle),
+                dev.kb896.aiusage.rear.SheetTint.of(bannerGlass, bannerStyle),
                 c.materialYouColors,
             )
             val rounded = c.theme.isGlass || c.theme.isModernFlat

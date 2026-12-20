@@ -8,6 +8,15 @@ package dev.kb896.aiusage.data
  * without the payload changing. The icon is carried by NAME because this package must
  * not know the panel's icon objects; the panel maps the name.
  */
+data class HourlyForecast(
+    val hourLabel: String,
+    val temperatureC: Float,
+    val code: Int,
+    val isDay: Boolean,
+) {
+    val condition: Condition get() = Condition.of(code, isDay)
+}
+
 data class WeatherReading(
     val temperatureC: Float,
     val code: Int,
@@ -20,6 +29,7 @@ data class WeatherReading(
     val humidityPct: Int? = null,
     val windKmh: Float? = null,
     val pressureHpa: Int? = null,
+    val hourly: List<HourlyForecast> = emptyList(),
 ) {
     val condition: Condition get() = Condition.of(code, isDay)
 

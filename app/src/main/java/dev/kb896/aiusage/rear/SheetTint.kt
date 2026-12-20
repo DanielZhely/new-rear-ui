@@ -21,6 +21,25 @@ object SheetTint {
         return GlassLuminance.clearTint(MIDDLING)
     }
 
+    /**
+     * Visible dynamic surface glass tint for cards, tiles, notification bubbles, and
+     * sheet buttons: adapts to [local]/[mean] backdrop luminance and never drops to 0 alpha.
+     */
+    fun surfaceOf(
+        glass: Boolean,
+        style: GlassStyle?,
+        local: Float = 0.28f,
+        mean: Float = 0.28f,
+        baseTint: Int = Glass.TINT,
+    ): Int {
+        if (style != null) return GlassTint.of(style, local, mean)
+        if (!glass) return GlassLuminance.reactive(baseTint, local)
+        val reactive = GlassLuminance.reactive(baseTint, local)
+        val a = (reactive ushr 24) and 0xFF
+        val minA = if (local > 0.55f) 0x24 else 0x1E
+        return if (a >= minA) reactive else (reactive and 0x00FFFFFF) or (minA shl 24)
+    }
+
     /** The brightness assumed behind the sheet: neither end, so nothing reacts. */
     const val MIDDLING = 0.5f
 }

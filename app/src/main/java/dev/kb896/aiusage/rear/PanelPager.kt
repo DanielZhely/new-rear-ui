@@ -132,10 +132,10 @@ internal class PanelPager(
         }
         val dest = target.coerceIn(0, pages - 1).toFloat() * span
         moveTo(dest, nowMs)
-        // CARRYING ON, not starting over: heading where the finger was already going, the
-        // settle leaves at the finger's speed and slows into place (see advance).
+        // CARRYING ON, not starting over: heading where the finger was already going, capped
+        // at ControlCenter.SPEED_MAX so an aggressive swipe keeps the smooth default momentum.
         val toward = if (dest > offset) velocity else -velocity
-        carry = if (toward > 0f) toward else 0f
+        carry = if (toward > 0f) minOf(toward, ControlCenter.SPEED_MAX) else 0f
     }
 
     /** Be on [page] now, with no travel: the pages before it have changed in number, not what is shown. */
@@ -195,14 +195,11 @@ internal class PanelPager(
     fun advance(nowMs: Long): Float {
         if (dragging || !settling) return offset
         val distance = Math.abs(to - from) / span
-        // Carried on from a finger: eased OUT, which starts at twice its average speed, so
-        // a duration of twice the distance over the finger's speed starts it at that speed.
         val carried = carry > 0f && overMs <= 0f
         val duration = when {
             overMs > 0f -> overMs
-            carried -> (FLUNG * Math.abs(to - from) / carry)
-                .coerceIn(maxOf(MIN_SETTLE_MS, FLUNG_MIN_MS * distance), maxOf(MIN_SETTLE_MS, settleMs * distance))
-            else -> (settleMs * distance).coerceAtLeast(MIN_SETTLE_MS)
+            !carried && distance < 0.25f -> (settleMs * distance).coerceAtLeast(MIN_SETTLE_MS)
+            else -> ControlCenter.settleMs(Math.abs(to - from), if (carried) carry else 0f).toFloat()
         }
         val t = (nowMs - startMs) / duration
         if (t >= 1f) {

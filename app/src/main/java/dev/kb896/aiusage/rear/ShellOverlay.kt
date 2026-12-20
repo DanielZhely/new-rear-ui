@@ -90,9 +90,20 @@ class ShellOverlay(
     private val blurMax: Int = BLUR_MAX,
     /** Capture the rear display once on open into [backdropNode] so glass panes can blur and refract it. */
     private val captureBackdrop: Boolean = false,
+    /** When true, capture the rear backdrop asynchronously so frame 0 draws immediately with zero stall. */
+    private val asyncBackdrop: Boolean = false,
 ) {
     /** Captured rear display as a RenderNode in panel units, for backed glass panes. */
     @Volatile var backdropNode: RenderNode? = null
+        private set
+    /** Blurred + dimmed copy of [backdropNode] for glass panes sitting on a blurred sheet. */
+    @Volatile var blurredBackdropNode: RenderNode? = null
+        private set
+    /** 16x16 Rec.709 luminance grid sampled from the captured backdrop, for dynamic glass tinting. */
+    @Volatile var backdropLuminance: FloatArray? = null
+        private set
+    /** Mean luminance of [backdropLuminance] (0..1), or 0.5 when unavailable. */
+    @Volatile var backdropMeanLuminance: Float = 0.5f
         private set
 
     /** What one sheet draws. Its methods run on the render thread, under [DRAW]. */
@@ -290,8 +301,32 @@ class ShellOverlay(
         var frames = 0
         var slow = 0
         var worst = 0L
-        val backdrop = if (captureBackdrop) captureRearBackdrop(r) else null
-        backdropNode = backdrop
+        val capturedRef = java.util.concurrent.atomic.AtomicReference<CapturedBackdrop?>(null)
+        if (captureBackdrop) {
+            if (asyncBackdrop) {
+                val runGen = r.gen
+                Thread({
+                    val cap = runCatching { captureRearBackdrop(r) }.getOrNull() ?: return@Thread
+                    if (gen == runGen && r.live) {
+                        capturedRef.set(cap)
+                        backdropNode = cap.sharp
+                        blurredBackdropNode = cap.blurred
+                        backdropLuminance = cap.luminance
+                        backdropMeanLuminance = cap.meanLuminance
+                        changed()
+                    } else {
+                        cap.dispose()
+                    }
+                }, "$layer-backdrop").apply { isDaemon = true; start() }
+            } else {
+                val cap = captureRearBackdrop(r)
+                capturedRef.set(cap)
+                backdropNode = cap?.sharp
+                blurredBackdropNode = cap?.blurred
+                backdropLuminance = cap?.luminance
+                backdropMeanLuminance = cap?.meanLuminance ?: 0.5f
+            }
+        }
         try {
         while (!Thread.currentThread().isInterrupted && gen == r.gen) {
             val began = System.nanoTime()
@@ -346,29 +381,18 @@ class ShellOverlay(
         }
         } finally {
             backdropNode = null
-            backdrop?.discardDisplayList()
+            blurredBackdropNode = null
+            backdropLuminance = null
+            backdropMeanLuminance = 0.5f
+            capturedRef.getAndSet(null)?.dispose()
             val ms = (System.nanoTime() - opened) / 1_000_000
             if (frames > 0) Log.i(TAG, "$what: $frames frames in $ms ms, $slow over ${SLOW_MS} ms, the slowest $worst ms")
         }
     }
 
-    private fun captureRearBackdrop(r: Run): RenderNode? {
+    private fun captureRearBackdrop(r: Run): CapturedBackdrop? {
         val leaveOut = synchronized(r) { listOfNotNull(r.sheet, r.blocker) }
-        val shot = runCatching { RearCapture.capture(Panel.DISPLAY_ID, leaveOut) }.getOrNull() ?: return null
-        val bmp = try {
-            Bitmap.wrapHardwareBuffer(shot.buffer, shot.space)
-        } finally {
-            shot.buffer.close()
-        } ?: return null
-        val node = RenderNode("shell-backdrop")
-        node.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-        val c = node.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-        try {
-            c.drawBitmap(bmp, null, RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat()), null)
-        } finally {
-            node.endRecording()
-        }
-        return node
+        return captureBackdropOnce(leaveOut, blurs, dim = DIM)
     }
 
     /**
@@ -411,8 +435,110 @@ class ShellOverlay(
         }.onFailure { Log.w(TAG, "$what: hide failed: ${it.message}") }
     }
 
+    /** Captured panel-space backdrop nodes + 16x16 luminance grid for dynamic shell glass. */
+    class CapturedBackdrop(
+        private val bitmap: Bitmap,
+        val sharp: RenderNode,
+        val blurred: RenderNode,
+        val luminance: FloatArray,
+        val meanLuminance: Float,
+    ) {
+        fun sampleAt(rect: RectF): Float =
+            GlassLuminance.average(luminance, rect.left, rect.top, rect.right, rect.bottom, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
+
+        fun dispose() {
+            sharp.discardDisplayList()
+            blurred.discardDisplayList()
+            runCatching { bitmap.recycle() }
+        }
+    }
+
     companion object {
         private const val TAG = "AiUsageRear"
+        /** Soft blur for non-see-through glass panes — noticeably less blur than the sheet's own background blur. */
+        private const val BACKDROP_BLUR_UNITS = 10f
+
+        /**
+         * Captures the rear display once, excluding [leaveOut], returning both a sharp
+         * RenderNode and a blurred+dimmed RenderNode in panel coordinates plus a 16x16
+         * Rec.709 luminance grid so shell glass surfaces adapt dynamically to what is behind them.
+         */
+        fun captureBackdropOnce(
+            leaveOut: List<SurfaceControl?>,
+            makeBlurred: Boolean = true,
+            dim: Float = DIM,
+        ): CapturedBackdrop? {
+            val shot = runCatching { RearCapture.capture(Panel.DISPLAY_ID, leaveOut.filterNotNull()) }
+                .onFailure { Log.w(TAG, "shell backdrop: capture failed: ${it.message}") }
+                .getOrNull() ?: run {
+                Log.w(TAG, "shell backdrop: capture returned null")
+                return null
+            }
+            val bmp = try {
+                Bitmap.wrapHardwareBuffer(shot.buffer, shot.space)
+            } finally {
+                shot.buffer.close()
+            } ?: run {
+                Log.w(TAG, "shell backdrop: wrapHardwareBuffer returned null")
+                return null
+            }
+            Log.i(TAG, "shell backdrop: captured ${bmp.width}x${bmp.height} (leftOut=${shot.leftOut})")
+            val sharp = RenderNode("shell-backdrop")
+            sharp.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+            val c = sharp.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+            try {
+                c.drawBitmap(bmp, null, RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat()), null)
+            } finally {
+                sharp.endRecording()
+            }
+            val blurred = RenderNode("shell-backdrop-blur")
+            blurred.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+            if (makeBlurred) {
+                val blurInner = RenderNode("shell-backdrop-blur-inner")
+                blurInner.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                val bi = blurInner.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try { bi.drawRenderNode(sharp) } finally { blurInner.endRecording() }
+                blurInner.setRenderEffect(
+                    android.graphics.RenderEffect.createBlurEffect(
+                        BACKDROP_BLUR_UNITS, BACKDROP_BLUR_UNITS, android.graphics.Shader.TileMode.CLAMP,
+                    ),
+                )
+                val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try {
+                    bc.drawRenderNode(blurInner)
+                } finally {
+                    blurred.endRecording()
+                }
+            } else {
+                val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try { bc.drawRenderNode(sharp) } finally { blurred.endRecording() }
+            }
+            val cells = sampleLuminance(bmp, 0f)
+            val mean = if (cells.isNotEmpty()) cells.average().toFloat() else 0.5f
+            return CapturedBackdrop(bmp, sharp, blurred, cells, mean)
+        }
+
+        private fun sampleLuminance(hwBmp: Bitmap, dim: Float): FloatArray {
+            val side = GlassLuminance.SIDE
+            val out = FloatArray(side * side) { 0.5f }
+            val soft = runCatching { hwBmp.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return out
+            try {
+                val tiny = Bitmap.createScaledBitmap(soft, side, side, true)
+                try {
+                    val pixels = IntArray(side * side)
+                    tiny.getPixels(pixels, 0, side, 0, 0, side, side)
+                    val keep = (1f - dim.coerceIn(0f, 1f))
+                    for (i in pixels.indices) {
+                        out[i] = (GlassLuminance.of(pixels[i]) * keep).coerceIn(0f, 1f)
+                    }
+                } finally {
+                    if (tiny !== soft) tiny.recycle()
+                }
+            } finally {
+                soft.recycle()
+            }
+            return out
+        }
         private const val FRAME_MS = 8L
         /** A frame that took longer than this was late at 60 a second. */
         private const val SLOW_MS = 17L

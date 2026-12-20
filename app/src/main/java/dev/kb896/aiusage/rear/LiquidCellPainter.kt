@@ -39,16 +39,18 @@ class LiquidCellPainter {
      */
     interface Lens {
         /** A pane of glass at [rect], [shape] when it is not the rounded rect; false when none was laid. */
-        fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean): Boolean
+        fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean, radii: FloatArray? = null): Boolean
         /** What is behind magnified through [body]; false when there is nothing to magnify. */
         fun magnify(canvas: Canvas, rect: RectF, body: Path, zoom: Float): Boolean = false
         /** [text] made of glass, its right edge at [rightAt]; false when the caller should draw the type. */
         fun text(canvas: Canvas, text: String, paint: Paint, rightAt: Float, centreY: Float): Boolean = false
+        /** Optional per-element [GlassStyle] override for subsequent pane/text calls; null restores default. */
+        fun configureStyle(style: dev.kb896.aiusage.data.GlassStyle?) {}
     }
 
     /** The glass, the lens and the glass figure, as the caller can give them. */
     var lens: Lens = object : Lens {
-        override fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean) = false
+        override fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean, radii: FloatArray?) = false
     }
 
     /** The theme is GLASS: the cell is a pane, the liquid a tint in it, no painted rim. */
@@ -174,7 +176,7 @@ class LiquidCellPainter {
         // colour at all through the middle of the range, and a tint only at the two ends
         // where clear glass genuinely stops reading. The backdrop is the only thing that
         // gives it one. See clearReactive, which exists for exactly this.
-        val paned = glassy && lens.pane(canvas, chargeRect, r, null, rim = false)
+        val paned = glassy && lens.pane(canvas, chargeRect, r, null, rim = true)
 
         canvas.save()
         canvas.clipPath(glass)

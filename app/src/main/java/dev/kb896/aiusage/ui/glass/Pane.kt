@@ -89,6 +89,11 @@ object Pane {
             refraction.setFloatUniform("refractionHeight", min(short * Glass.HEIGHT, Glass.HEIGHT_MAX * density))
             refraction.setFloatUniform("refractionAmount", -min(short * Glass.AMOUNT, Glass.AMOUNT_MAX * density))
             refraction.setFloatUniform("depthEffect", Glass.DEPTH)
+            refraction.setFloatUniform("edgeMask", 0f)
+            refraction.setFloatUniform("outlineStrength", 0f)
+            refraction.setColorUniform("outlineColor", Glass.LIGHT_COLOR)
+            refraction.setFloatUniform("opaqueness", 0f)
+            refraction.setColorUniform("opaqueColor", 0xFFFFFFFF.toInt())
             paint.shader = refraction; paint.style = Paint.Style.FILL; paint.alpha = 255
             // [interior] = false spends the shader only where it bends anything. Away
             // from the edge band the refraction samples straight through, so the fill

@@ -5,6 +5,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.util.Log
+import dev.kb896.aiusage.data.GlassElementOverride
 import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelConfig
@@ -101,6 +102,9 @@ class ShellControlCenter(
         val style: GlassStyle?,
         val palette: MaterialYouPalette,
         val primaryTile: String = PanelConfig.QUICK_TILE_SILENT,
+        val glassEnabled: Boolean = true,
+        val seeThrough: Boolean = false,
+        val elements: Map<String, GlassElementOverride> = emptyMap(),
     )
     @Volatile private var look = Look(PanelTheme.GLASS, null, MaterialYouPalette.DEFAULT)
     /** The panel's background (PanelConfig.background): a flat button's mark and the cell's ground under ORIGINAL. */
@@ -132,8 +136,11 @@ class ShellControlCenter(
         background: Int,
         palette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
         primaryTile: String = PanelConfig.QUICK_TILE_SILENT,
+        glassEnabled: Boolean = true,
+        seeThrough: Boolean = false,
+        elements: Map<String, GlassElementOverride> = emptyMap(),
     ) {
-        look = Look(theme, style, palette, primaryTile)
+        look = Look(theme, style, palette, primaryTile, glassEnabled, seeThrough, elements)
         this.background = background
         overlay?.changed()
     }
@@ -363,20 +370,80 @@ class ShellControlCenter(
             val cell = LiquidCellPainter.Cell()
             val glass = GlassPainter()
             var style = look
-            // No picture of what is under it to bend: unbacked panes, clear glass over a
-            // middling ground or the chosen style, as the portal sheet's (SheetTint).
+            val magnifierCache = HashMap<Long, android.graphics.RenderEffect>()
+            var activeStyle: GlassStyle? = null
             val lens = object : LiquidCellPainter.Lens {
-                override fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean) =
-                    glass.drawPane(canvas, rect, radius, SheetTint.of(style.theme.isGlass, style.style), shape = shape, rim = rim, source = overlay?.backdropNode, local = true)
+                override fun configureStyle(style: GlassStyle?) {
+                    activeStyle = style
+                    glass.configure(style ?: this@ShellControlCenter.look.style)
+                }
+
+                override fun pane(canvas: Canvas, rect: RectF, radius: Float, shape: Path?, rim: Boolean, radii: FloatArray?): Boolean {
+                    val o = overlay
+                    val src = if (style.seeThrough) {
+                        o?.backdropNode ?: o?.blurredBackdropNode
+                    } else {
+                        o?.blurredBackdropNode ?: o?.backdropNode
+                    }
+                    val cells = o?.backdropLuminance
+                    val localLum = if (cells != null) {
+                        GlassLuminance.average(cells, rect.left, rect.top, rect.right, rect.bottom, dev.kb896.aiusage.Panel.WIDTH.toFloat(), dev.kb896.aiusage.Panel.HEIGHT.toFloat())
+                    } else 0.5f
+                    val meanLum = o?.backdropMeanLuminance ?: 0.5f
+                    val resolvedStyle = activeStyle ?: style.style
+                    glass.configure(resolvedStyle)
+                    val tint = SheetTint.surfaceOf(style.theme.isGlass, resolvedStyle, localLum, meanLum)
+                    return glass.drawPane(canvas, rect, radius, tint, shape = shape, rim = rim, source = src, local = false, radii = radii)
+                }
+
+                override fun magnify(canvas: Canvas, rect: RectF, body: Path, zoom: Float): Boolean {
+                    val w = rect.width(); val h = rect.height()
+                    if (w < 1f || h < 1f) return false
+                    val recorder = canvas as? android.graphics.RecordingCanvas ?: return false
+                    val o = overlay
+                    val src = (if (style.seeThrough) {
+                        o?.backdropNode ?: o?.blurredBackdropNode
+                    } else {
+                        o?.blurredBackdropNode ?: o?.backdropNode
+                    }) ?: return false
+                    if (!src.hasDisplayList()) return false
+                    val node = glass.nextNode()
+                    node.setPosition(Math.round(rect.left), Math.round(rect.top), Math.round(rect.right), Math.round(rect.bottom))
+                    val into = node.beginRecording()
+                    try {
+                        into.translate(-rect.left, -rect.top)
+                        into.drawRenderNode(src)
+                    } finally {
+                        node.endRecording()
+                    }
+                    val key = (Math.round(w).toLong() shl 40) or (Math.round(h).toLong() shl 24) or Math.round(zoom * 64f).toLong().coerceIn(0L, 65535L)
+                    val effect = magnifierCache.getOrPut(key) {
+                        if (magnifierCache.size >= GlassPainter.LENS_CACHE_MAX) magnifierCache.clear()
+                        val shader = Glass.magnifier
+                        shader.setFloatUniform("size", w, h)
+                        shader.setFloatUniform("zoom", zoom)
+                        android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+                    }
+                    node.setRenderEffect(effect)
+                    canvas.save()
+                    canvas.clipPath(body)
+                    recorder.drawRenderNode(node)
+                    canvas.restore()
+                    return true
+                }
             }
             return ShellOverlay.Painter { canvas, progress ->
                 val l = frameLook ?: return@Painter false
                 face?.let { painter.face = it }
                 style = look
+                activeStyle = null
                 painter.theme = style.theme
+                painter.glassEnabled = style.glassEnabled
+                painter.glassStyle = style.style
+                painter.elementOverrides = style.elements
                 painter.palette = style.palette
                 painter.primaryTile = style.primaryTile
-                glass.beginFrame(canvas.width, canvas.height)
+                glass.beginFrame(dev.kb896.aiusage.Panel.WIDTH, dev.kb896.aiusage.Panel.HEIGHT, rear.fitX, rear.fitY)
                 glass.configure(style.style)
                 val drawProgress = if (sideSliding) 1f else progress
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {

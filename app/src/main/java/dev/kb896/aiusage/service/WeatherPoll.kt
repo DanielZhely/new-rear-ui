@@ -38,6 +38,7 @@ class WeatherPoll(
     private val fix: suspend () -> Pair<Double, Double>?,
     private val configNow: () -> PanelConfig,
     private val onReading: (WeatherReading) -> Unit,
+    private val ipFallback: () -> Triple<Double, Double, String>? = { null },
 ) {
     data class Target(val latitude: Double, val longitude: Double, val label: String)
 
@@ -70,10 +71,21 @@ class WeatherPoll(
 
     suspend fun tick() {
         val config = configNow()
-        val target = target(config, if (config.weatherUseDevice) fix() else null) ?: return
+        val devicePos = if (config.weatherUseDevice || (config.weatherLat == null && (config.widgets.weather.frame.enabled || config.showWeatherLine))) {
+            fix()
+        } else null
+        var target = target(config, devicePos)
+        if (target == null && (config.widgets.weather.frame.enabled || config.showWeatherLine)) {
+            target = if (devicePos != null) {
+                Target(devicePos.first, devicePos.second, "")
+            } else {
+                ipFallback()?.let { Target(it.first, it.second, it.third) }
+            }
+        }
+        val resolved = target ?: return
         // A failed fetch keeps the last reading: a stale fact beats a blank line, and the
         // panel drops it on its own after two hours.
-        val reading = fetch(target) ?: return
+        val reading = fetch(resolved) ?: return
         latest = reading
         onReading(reading)
     }
@@ -117,22 +129,42 @@ class WeatherPoll(
 fun deviceFix(context: Context): suspend () -> Pair<Double, Double>? = {
     val lm = context.getSystemService(LocationManager::class.java)
     val allowed = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED ||
+        context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
         PackageManager.PERMISSION_GRANTED
     if (lm == null || !allowed) null else try {
-        val current = withTimeoutOrNull(10_000L) {
-            suspendCancellableCoroutine { cont ->
-                val signal = CancellationSignal()
-                cont.invokeOnCancellation { signal.cancel() }
-                lm.getCurrentLocation(LocationManager.FUSED_PROVIDER, signal, context.mainExecutor) { loc ->
-                    if (cont.isActive) cont.resume(loc)
+        val providers = listOf(
+            LocationManager.FUSED_PROVIDER,
+            LocationManager.NETWORK_PROVIDER,
+            LocationManager.GPS_PROVIDER,
+            LocationManager.PASSIVE_PROVIDER,
+        )
+        // Check freshest cached fix first so HyperOS background restrictions don't block us.
+        val cached = providers.mapNotNull { p ->
+            runCatching { lm.getLastKnownLocation(p) }.getOrNull()
+        }.maxByOrNull { it.time }
+        val fresh = if (cached != null && System.currentTimeMillis() - cached.time < 30 * 60_000L) {
+            cached
+        } else {
+            val current = withTimeoutOrNull(8_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val signal = CancellationSignal()
+                    cont.invokeOnCancellation { signal.cancel() }
+                    runCatching {
+                        lm.getCurrentLocation(LocationManager.FUSED_PROVIDER, signal, context.mainExecutor) { loc ->
+                            if (cont.isActive) cont.resume(loc)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
                 }
             }
+            current ?: cached
         }
-        val loc = current ?: lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER)
-        loc?.let { it.latitude to it.longitude }
+        fresh?.let { it.latitude to it.longitude }
     } catch (e: SecurityException) {
         null
     } catch (e: IllegalArgumentException) {
-        null   // the fused provider is missing on this device
+        null
     }
 }

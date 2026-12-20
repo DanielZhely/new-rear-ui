@@ -63,8 +63,8 @@ class SnapPanel(private val host: Host) {
 
     private val w = Panel.WIDTH.toFloat()
     private val h = Panel.HEIGHT.toFloat()
-    /** Down over the page (1) or away (0). A SideSlide stood on end: it is fed -y, so a finger going down brings it in. */
-    private val slide = SideSlide(h)
+    /** In from the right over the clock page (1) or away (0). */
+    private val slide = SideSlide(w)
     private val pager = PanelPager(w, 340f)
     private var items: List<LiveActivities.Live> = emptyList()
     private val views = HashMap<String, SharedPhotos.View>()
@@ -110,6 +110,7 @@ class SnapPanel(private val host: Host) {
     private var moved = false
 
     val open: Boolean get() = slide.heading
+    val hasItems: Boolean get() = items.isNotEmpty()
     val moving: Boolean get() = slide.settling || slide.dragging || pager.animating() || animating
     // (Asked with [SideSlide.at], which lets a settle that has arrived come to rest: put away,
     // the panel is not drawn again, and its slide stood "settling" for good — which told the
@@ -145,10 +146,10 @@ class SnapPanel(private val host: Host) {
 
     fun close(nowMs: Long) { if (slide.heading) { slide.show(false, nowMs); free = ""; host.redraw() } }
 
-    // ---- brought down from the clock page: the view hands the drag over --------------------
-    fun grab(y: Float, nowMs: Long) = slide.grab(-y, nowMs)
-    fun drag(y: Float, nowMs: Long) { slide.drag(-y, nowMs) }
-    fun release(y: Float, nowMs: Long) = slide.release(-y, nowMs)
+    // ---- brought in from the right on the clock page: the view hands the drag over ----------
+    fun grab(x: Float, nowMs: Long) = slide.grab(x, nowMs)
+    fun drag(x: Float, nowMs: Long) { slide.drag(x, nowMs) }
+    fun release(x: Float, nowMs: Long) = slide.release(x, nowMs)
 
     private fun here(): LiveActivities.Live? = items.getOrNull(pager.page)
 
@@ -242,7 +243,7 @@ class SnapPanel(private val host: Host) {
         paint.alpha = 255
         val saved = canvas.save()
         canvas.clipRect(0f, 0f, w, h)
-        canvas.translate(0f, -(1f - p) * h)
+        canvas.translate((1f - p) * w, 0f)
         val landing = host.landing(canvas)
         if (landing == -2) canvas.drawRect(0f, 0f, w, h, paint)
         val off = pager.advance(nowMs)
@@ -323,7 +324,7 @@ class SnapPanel(private val host: Host) {
         for (k in 0..2) probe.lightAt(cx - 200f + 200f * k, h / 2f)?.let { light += it; n++ }
         t.color = (if (n == 0) 0xFFFFFF else host.ink(light / n)) or (0xFF shl 24); t.alpha = 0xD0
         t.textSize = host.typed(34f)
-        canvas.drawText("Magic Snap", cx, h / 2f - 18f, t)
+        canvas.drawText("Rear Moments", cx, h / 2f - 18f, t)
         t.alpha = 0x90
         t.textSize = host.typed(21f)
         canvas.drawText("Share a photo or text to the back,", cx, h / 2f + 24f, t)
@@ -584,16 +585,16 @@ class SnapPanel(private val host: Host) {
                     SIZE -> size(event.x)
                     NONE -> if (maxOf(dx, dy) >= SLOP) {
                         moved = true
-                        // LONG WORDS ARE MOVED UP AND DOWN; the panel is put away by a swipe up once
-                        // they are at their end — or at any time by one that starts beside the
-                        // cameras, where no words are.
+                        // LONG WORDS ARE MOVED UP AND DOWN; swiping right on the first moment
+                        // puts Rear Moments away back to the clock screen.
                         val item = here()
                         val scrolls = item != null && item.photo.isEmpty() && scrollMax > 0f && downX > Panel.CUTOUT_RIGHT
                         val up = event.y < downY
+                        val right = event.x > downX
                         axis = when {
+                            dx > dy && right && pager.page == 0 -> { slide.grab(downX, nowMs); AWAY }
                             dx > dy -> ACROSS
                             scrolls && (if (up) scrollNow < scrollMax - 1f else scrollNow > 1f) -> { lastY = event.y; SCROLL }
-                            up -> { slide.grab(-downY, nowMs); AWAY }
                             else -> HELD
                         }
                     }
@@ -605,13 +606,13 @@ class SnapPanel(private val host: Host) {
                     else -> Unit
                 }
                 if (axis == ACROSS && pager.enabled()) pager.onMove(event.x, nowMs)
-                if (axis == AWAY) slide.drag(-event.y, nowMs)
+                if (axis == AWAY) slide.drag(event.x, nowMs)
                 host.redraw()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val up = event.actionMasked == MotionEvent.ACTION_UP
                 when (axis) {
-                    AWAY -> { slide.release(-event.y, nowMs); if (!slide.heading) free = "" }
+                    AWAY -> { slide.release(event.x, nowMs); if (!slide.heading) free = "" }
                     FREE -> {
                         here()?.let { item -> views[item.key]?.let { host.viewed(item.key, it) } }
                         if (!moved && up) tap(event.x, event.y, nowMs)

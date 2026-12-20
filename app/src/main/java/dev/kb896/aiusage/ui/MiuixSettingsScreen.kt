@@ -22,11 +22,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -86,11 +88,13 @@ import top.yukonga.miuix.kmp.theme.miuixShape
 import kotlin.math.roundToInt
 
 private const val TAB_GENERAL = 0
-private const val TAB_CLOCK = 1
-private const val TAB_MEDIA = 2
-private const val TAB_PORTAL = 3
-private const val TAB_AOD = 4
-private const val TAB_WIDGETS = 5
+private const val TAB_SCREENS = 1
+private const val TAB_GLASS = 2
+private const val TAB_CLOCK = 3
+private const val TAB_MEDIA = 4
+private const val TAB_PORTAL = 5
+private const val TAB_AOD = 6
+private const val TAB_WIDGETS = 7
 
 /**
  * Root composable for the front-screen settings UI.
@@ -116,9 +120,11 @@ fun MiuixSettingsApp(activity: MainActivity) {
         val tabs = remember {
             listOf(
                 R.drawable.ic_tab_general to "General",
+                R.drawable.ic_tab_screens to "Screens",
+                R.drawable.ic_tab_glass to "Glass",
                 R.drawable.ic_tab_info to "Clock",
                 R.drawable.ic_tab_media to "Media",
-                R.drawable.ic_tab_portal to "App Drawer",
+                R.drawable.ic_tab_portal to "Apps",
                 R.drawable.ic_tab_aod to "AOD",
                 R.drawable.ic_tab_widgets to "Widgets",
             )
@@ -132,7 +138,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
             listState.scrollToItem(0)
         }
 
-        // Mirror notification / live-activity peeks onto the preview while visible on General / Widgets.
+        // Mirror notification / live-activity / glass surface peeks onto the preview while scrolling.
         LaunchedEffect(selectedTab, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) {
             val visibleKeys = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }.toSet()
             when (selectedTab) {
@@ -144,11 +150,8 @@ fun MiuixSettingsApp(activity: MainActivity) {
                         live = seeLive,
                     )
                 }
-                TAB_WIDGETS -> {
-                    activity.setPreviewPeek(
-                        notice = false,
-                        live = "widgets_live" in visibleKeys,
-                    )
+                TAB_GLASS -> {
+                    activity.setPreviewPeek(notice = false, live = false)
                 }
                 else -> activity.setPreviewPeek(notice = false, live = false)
             }
@@ -186,10 +189,15 @@ fun MiuixSettingsApp(activity: MainActivity) {
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    statusAndUpdateItems(activity)
+                    recoveryStatusItems(activity)
 
                     when (selectedTab) {
-                        TAB_GENERAL -> generalTabItems(activity)
+                        TAB_GENERAL -> {
+                            creditsAndUpdateItems(activity)
+                            generalTabItems(activity, onOpenGlassTab = { selectedTab = TAB_GLASS })
+                        }
+                        TAB_SCREENS -> screensTabItems(activity)
+                        TAB_GLASS -> glassTabItems(activity)
                         TAB_CLOCK -> clockTabItems(activity)
                         TAB_MEDIA -> mediaTabItems(activity)
                         TAB_PORTAL -> portalTabItems(activity)
@@ -251,16 +259,11 @@ private fun HyperOsCapsuleTabBar(
                 )
                 .padding(4.dp),
         ) {
-            val visibleSlots = 4
+            val visibleSlots = 5
             val maxShift = (tabs.size - visibleSlots).coerceAtLeast(0).toFloat()
             val slotWidth = maxWidth / visibleSlots
-            val targetAutoShift = when {
-                maxShift <= 0f -> 0f
-                selectedIndex <= 1 -> 0f
-                selectedIndex == 2 -> 0.5f.coerceAtMost(maxShift)
-                selectedIndex == 3 -> 1f.coerceAtMost(maxShift)
-                else -> maxShift
-            }
+            // Keep the selected icon centered in the 5-slot dock whenever possible.
+            val targetAutoShift = if (maxShift <= 0f) 0f else (selectedIndex - 2f).coerceIn(0f, maxShift)
             var manualShift by remember { mutableStateOf<Float?>(null) }
             LaunchedEffect(selectedIndex) { manualShift = null }
             val shiftTarget = manualShift ?: targetAutoShift
@@ -345,7 +348,7 @@ private fun HyperOsCapsuleTabBar(
                             Text(
                                 text = label,
                                 color = tint,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                                 softWrap = false,
@@ -419,13 +422,82 @@ private fun MiuixPinnedHeader(activity: MainActivity) {
                 .fillMaxWidth()
                 .clip(miuixShape(22.dp)),
         )
+
+        val previewSurface = activity.uiPreviewSurface.value
+        val previewChips = remember {
+            listOf(
+                MainActivity.PREVIEW_AUTO to "Auto",
+                MainActivity.PREVIEW_CLOCK to "Clock",
+                MainActivity.PREVIEW_QS to "QS",
+                MainActivity.PREVIEW_NOTIF to "Notif",
+                MainActivity.PREVIEW_MEDIA to "Media",
+                MainActivity.PREVIEW_APPS to "Apps",
+                MainActivity.PREVIEW_AOD to "AOD",
+                MainActivity.PREVIEW_WIDGETS to "Widgets",
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            previewChips.forEach { (id, label) ->
+                val active = previewSurface == id
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            else MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (active) MiuixTheme.colorScheme.primary
+                            else MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f),
+                            shape = CircleShape,
+                        )
+                        .clickable { activity.setPreviewSurface(id) }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                    .border(
+                        width = 1.dp,
+                        color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f),
+                        shape = CircleShape,
+                    )
+                    .clickable { activity.flashPreviewCharging() }
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "Charge",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
-// ─── Top status card (Shizuku Recovery) ──────────────────────────────────────
+// ─── Top status cards (Credits & Updates on General; Shizuku Recovery everywhere) ─
 
-private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
-    val status = activity.uiShizukuState.value
+private fun LazyListScope.creditsAndUpdateItems(activity: MainActivity) {
     val update = activity.uiUpdateState.value
     val release = update.release
     val hasUpdate = release?.let { UpdateCheck.newer(it.tag, UpdateCheck.version(activity)) } == true
@@ -559,7 +631,7 @@ private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
                                 .fillMaxWidth()
                                 .clip(miuixShape(12.dp))
                                 .clickable { showChangelog = true }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -679,7 +751,10 @@ private fun LazyListScope.statusAndUpdateItems(activity: MainActivity) {
             }
         }
     }
+}
 
+private fun LazyListScope.recoveryStatusItems(activity: MainActivity) {
+    val status = activity.uiShizukuState.value
     if (!status.running || !status.granted || status.rearDisplayId < 0) {
         item(key = "card_recovery") {
             MiuixSectionCard(title = "Rear display status") {
@@ -748,17 +823,55 @@ private fun MiuixCopyCommandRow(activity: MainActivity, command: String) {
 
 // ─── GENERAL TAB ──────────────────────────────────────────────────────────────
 
-private fun LazyListScope.generalTabItems(activity: MainActivity) {
+private fun LazyListScope.generalTabItems(
+    activity: MainActivity,
+    onOpenGlassTab: () -> Unit = {},
+) {
     val config = activity.uiConfigState.value
 
     item(key = "general_control") {
         val label = activity.uiShowLabel.value
-        MiuixButton(
-            text = label,
-            primary = label != "Hide",
-            onClick = { activity.onShowHideClicked() },
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MiuixButton(
+                text = label,
+                primary = label != "Hide",
+                onClick = { activity.onShowHideClicked() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(
+                    "Test notif" to { activity.sendFakeNotificationsPub() },
+                    "Test charge" to { activity.flashPreviewCharging() },
+                    "Backup JSON" to { activity.activeDialog.value = ActiveDialog.ConfigTransfer },
+                ).forEach { (actionLabel, onClick) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(miuixShape(12.dp))
+                            .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f))
+                            .border(
+                                width = 1.dp,
+                                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f),
+                                shape = miuixShape(12.dp),
+                            )
+                            .clickable(onClick = onClick)
+                            .padding(vertical = 9.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = actionLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     item(key = "general_look") {
@@ -777,192 +890,11 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                val style = config.glassStyle ?: GlassStyle.DEFAULT
-                val presets = remember {
-                    listOf(
-                        "Clear" to GlassStyle.DEFAULT,
-                        "Frost" to GlassStyle(blur = 28f, refraction = 0.8f, dispersion = 0.4f, opaqueness = 0.14f),
-                        "Prism" to GlassStyle(blur = 4f, refraction = 2.2f, dispersion = 2.2f),
-                        "Smoked" to GlassStyle(blur = 18f, refraction = 1.1f, dispersion = 0.6f, color = 0xFF141824.toInt(), opaqueness = 0.35f, opaqueColor = 0xFF0A0C12.toInt()),
-                        "Bubble" to GlassStyle(blur = 10f, refraction = 2.6f, dispersion = 1.6f, color = 0xFF7DD3FC.toInt(), opaqueness = 0.10f, opaqueColor = 0xFF38BDF8.toInt()),
-                    )
-                }
-                val activePreset = presets.indexOfFirst { (_, p) ->
-                    kotlin.math.abs(style.blur - p.blur) < 0.5f &&
-                        kotlin.math.abs(style.refraction - p.refraction) < 0.05f &&
-                        kotlin.math.abs(style.dispersion - p.dispersion) < 0.05f &&
-                        style.color == p.color &&
-                        kotlin.math.abs(style.opaqueness - p.opaqueness) < 0.01f &&
-                        style.opaqueColor == p.opaqueColor
-                }
-                Column {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Glass style",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MiuixTheme.colorScheme.onSurface,
-                            )
-                            if (activePreset < 0) {
-                                Text(
-                                    text = "Custom",
-                                    fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            presets.forEachIndexed { idx, (name, picked) ->
-                                val active = idx == activePreset
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(miuixShape(10.dp))
-                                        .background(
-                                            if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                            else MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f),
-                                        )
-                                        .border(
-                                            width = if (active) 1.5.dp else 1.dp,
-                                            color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
-                                            shape = miuixShape(10.dp),
-                                        )
-                                        .clickable {
-                                            activity.writeConfig { it.copy(glassStyle = picked) }
-                                        }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = name,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    MiuixSliderRow(
-                        label = "Blur",
-                        valueText = { "${it.roundToInt()} px" },
-                        value = style.blur.coerceIn(0f, 64f),
-                        range = 0f..64f,
-                        isModified = kotlin.math.abs(style.blur - GlassStyle.DEFAULT.blur) > 0.25f,
-                        onReset = {
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(blur = GlassStyle.DEFAULT.blur))
-                            }
-                        },
-                        onPreviewChange = { b ->
-                            activity.previewConfig(config.copy(glassStyle = style.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f))))
-                        },
-                        onChangeFinished = { b ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f)))
-                            }
-                        },
-                    )
-                    MiuixSliderRow(
-                        label = "Curve",
-                        valueText = { "${it.roundToInt()}%" },
-                        value = (style.refraction * 100f).coerceIn(0f, 400f),
-                        range = 0f..400f,
-                        isModified = kotlin.math.abs(style.refraction - GlassStyle.DEFAULT.refraction) > 0.02f,
-                        onReset = {
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(refraction = GlassStyle.DEFAULT.refraction))
-                            }
-                        },
-                        onPreviewChange = { p ->
-                            activity.previewConfig(config.copy(glassStyle = style.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f))))
-                        },
-                        onChangeFinished = { p ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f)))
-                            }
-                        },
-                    )
-                    MiuixSliderRow(
-                        label = "Prism",
-                        valueText = { "${it.roundToInt()}%" },
-                        value = (style.dispersion * 100f).coerceIn(0f, 250f),
-                        range = 0f..250f,
-                        isModified = kotlin.math.abs(style.dispersion - GlassStyle.DEFAULT.dispersion) > 0.02f,
-                        onReset = {
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(dispersion = GlassStyle.DEFAULT.dispersion))
-                            }
-                        },
-                        onPreviewChange = { p ->
-                            activity.previewConfig(config.copy(glassStyle = style.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f))))
-                        },
-                        onChangeFinished = { p ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f)))
-                            }
-                        },
-                    )
-                    MiuixColorRow("Tint color", style.color) {
-                        activity.openColorPicker(style.color) { c ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(color = c or (0xFF shl 24)))
-                            }
-                        }
-                    }
-                    MiuixSliderRow(
-                        label = "Opaqueness",
-                        valueText = { "${it.roundToInt()}%" },
-                        value = (style.opaqueness * 100f).coerceIn(0f, 100f),
-                        range = 0f..100f,
-                        isModified = kotlin.math.abs(style.opaqueness - GlassStyle.DEFAULT.opaqueness) > 0.005f,
-                        onReset = {
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(opaqueness = GlassStyle.DEFAULT.opaqueness))
-                            }
-                        },
-                        onPreviewChange = { p ->
-                            activity.previewConfig(config.copy(glassStyle = style.copy(opaqueness = (p / 100f).coerceIn(0f, 1f))))
-                        },
-                        onChangeFinished = { p ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(opaqueness = (p / 100f).coerceIn(0f, 1f)))
-                            }
-                        },
-                    )
-                    MiuixColorRow("Opaque color", style.opaqueColor) {
-                        activity.openColorPicker(style.opaqueColor) { c ->
-                            activity.writeConfig {
-                                val cur = it.glassStyle ?: GlassStyle.DEFAULT
-                                it.copy(glassStyle = cur.copy(opaqueColor = c or (0xFF shl 24)))
-                            }
-                        }
-                    }
-                }
+                MiuixArrowRow(
+                    title = "Customize Glass",
+                    summary = "Presets, blur, curve, opaqueness & per-element toggles",
+                    onClick = onOpenGlassTab,
+                )
             }
             AnimatedVisibility(
                 visible = config.theme.isMaterialYou,
@@ -983,7 +915,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     ) {
                         Text(
                             text = "Color scheme",
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = MiuixTheme.colorScheme.onSurface,
                         )
@@ -1098,7 +1030,7 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         )
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(26.dp)
                                 .clip(CircleShape)
                                 .background(Color(config.materialYouColors.wallpaperPrimary))
                                 .border(1.dp, Color(config.materialYouColors.outline).copy(alpha = 0.55f), CircleShape),
@@ -1106,108 +1038,16 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(10.dp)
+                                    .size(12.dp)
                                     .clip(CircleShape)
                                     .background(Color(config.materialYouColors.primary)),
                             )
                         }
                     }
                 }
-                MiuixColorRow(
-                    title = "Wallpaper accent",
-                    color = config.shaderColor,
-                    onClick = {
-                        activity.openColorPicker(config.shaderColor) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    shaderColor = c,
-                                    stock = it.stock.copy(preset = "tint", tint = c),
-                                    bends = it.bends.copy(color = c),
-                                    metal = it.metal.copy(
-                                        preset = "tint",
-                                        tint = (c and 0x00FFFFFF) or (it.metal.tint and 0xFF000000.toInt()),
-                                    ),
-                                )
-                            }
-                        }
-                    },
-                )
-                MiuixColorRow(
-                    title = "Wallpaper base",
-                    color = config.shaderColor2,
-                    onClick = {
-                        activity.openColorPicker(config.shaderColor2) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    shaderColor2 = c,
-                                    background = c,
-                                )
-                            }
-                        }
-                    },
-                )
-                MiuixColorRow(
-                    title = "Clock color",
-                    color = config.infoClockTint,
-                    onClick = {
-                        activity.openColorPicker(config.infoClockTint) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    clockColor = c,
-                                    infoClockColor = c,
-                                )
-                            }
-                        }
-                    },
-                )
-                MiuixColorRow(
-                    title = "Text & details color",
-                    color = config.infoDateTint,
-                    onClick = {
-                        activity.openColorPicker(config.infoDateTint) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    dateColor = c,
-                                    infoDateColor = c,
-                                    weatherColor = c,
-                                    extrasColor = c,
-                                )
-                            }
-                        }
-                    },
-                )
-                MiuixColorRow(
-                    title = "Battery color",
-                    color = config.infoBatteryTint,
-                    onClick = {
-                        activity.openColorPicker(config.infoBatteryTint) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    batteryColor = c,
-                                    infoBatteryColor = c,
-                                )
-                            }
-                        }
-                    },
-                )
-                MiuixColorRow(
-                    title = "Camera button color",
-                    color = config.cameraInfoTint,
-                    onClick = {
-                        activity.openColorPicker(config.cameraInfoTint) { c ->
-                            activity.writeConfig {
-                                it.copy(
-                                    cameraColor = c,
-                                    cameraInfoColor = c,
-                                )
-                            }
-                        }
-                    },
-                )
                 }
             }
-            val fontLabel = config.font?.name
-                ?: if (config.theme == PanelTheme.ORIGINAL) dev.kb896.aiusage.rear.PanelType.ANDROID_CLOCK_NAME else "Theme default"
+            val fontLabel = config.font?.name ?: "Theme default"
             MiuixArrowRow(
                 title = "Font",
                 summary = fontLabel,
@@ -1352,6 +1192,16 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                         }
                         "metal" -> {
                             val m = config.metal
+                            MiuixPillsRow(
+                                label = "Finish",
+                                options = listOf("Chrome", "Tinted"),
+                                selectedIndex = if (m.preset == "tint") 1 else 0,
+                                onSelect = { idx ->
+                                    activity.writeConfig {
+                                        it.copy(metal = it.metal.copy(preset = if (idx == 1) "tint" else "silver"))
+                                    }
+                                },
+                            )
                             if (m.preset == "tint") {
                                 val shownTint = m.tint or 0xFF000000.toInt()
                                 MiuixColorRow("Color", shownTint) {
@@ -1700,13 +1550,6 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                     }
                 },
             )
-            if (config.theme == PanelTheme.ORIGINAL) {
-                MiuixColorRow("Shade background", config.notificationGround) {
-                    activity.openColorPicker(config.notificationGround) { c ->
-                        activity.writeConfig { it.copy(notificationBg = c) }
-                    }
-                }
-            }
             MiuixSwitchRow(
                 title = "Swap top pull sides",
                 summary = if (config.swapTopPulls)
@@ -1819,8 +1662,8 @@ private fun LazyListScope.generalTabItems(activity: MainActivity) {
                 },
             )
             MiuixSwitchRow(
-                title = "Magic Snap (beta)",
-                summary = "Swipe up with three fingers on the front screen to crop and send a snippet to the back",
+                title = "Rear Moments",
+                summary = "Swipe up with three fingers on the front screen to crop and send a moment to the back (swipe from right on clock when added)",
                 checked = config.frontSwipe,
                 onCheckedChange = { on ->
                     activity.writeConfig { it.copy(frontSwipe = on) }
@@ -1894,6 +1737,904 @@ private fun MiuixDebugCard(activity: MainActivity, config: PanelConfig) {
     }
 }
 
+// ─── MAIN SCREENS TAB ─────────────────────────────────────────────────────────
+
+private fun LazyListScope.screensTabItems(activity: MainActivity) {
+    val config = activity.uiConfigState.value
+
+    item(key = "screens_active") {
+        val allScreens = remember {
+            listOf(
+                Triple(PanelConfig.MAIN_SCREEN_CLOCK, "Clock", "Main clock face, glass & wallpaper"),
+                Triple(PanelConfig.MAIN_SCREEN_MI_FITNESS, "Mi Fitness", "Step count, activity dot-matrix & live clock"),
+                Triple(PanelConfig.MAIN_SCREEN_WEATHER, "Weather", "Dynamic sky & 4-hour forecast"),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            MiuixSectionCard(title = "Active Main Screen") {
+                Text(
+                    text = "Hold on the rear clock screen for 0.4s, then swipe left or right to switch main screens.",
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+                for ((id, title, subtitle) in allScreens) {
+                    val active = config.activeMainScreen == id
+                    BasicComponent(
+                        title = title,
+                        summary = subtitle,
+                        onClick = {
+                            activity.writeConfig { cur ->
+                                val enabled = if (id in cur.enabledMainScreens) cur.enabledMainScreens
+                                else cur.enabledMainScreens + id
+                                cur.copy(activeMainScreen = id, enabledMainScreens = enabled)
+                            }
+                        },
+                        endActions = {
+                            Text(
+                                text = if (active) "Active" else "Use",
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) MiuixTheme.colorScheme.primary
+                                else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            )
+                        },
+                    )
+                }
+            }
+
+            MiuixSectionCard(title = "Hold-to-Switch Selector") {
+                MiuixSwitchRow(
+                    title = "Preview selector carousel",
+                    summary = "Show the hold-on-clock screen switcher live above",
+                    checked = activity.uiPreviewSelector.value,
+                    onCheckedChange = { on -> activity.setPreviewSelector(on) },
+                )
+                for ((id, title, _) in allScreens) {
+                    val included = id in config.enabledMainScreens
+                    val isClock = id == PanelConfig.MAIN_SCREEN_CLOCK
+                    MiuixSwitchRow(
+                        title = "Include $title",
+                        summary = if (isClock) "Default rear clock screen" else "Available in hold-on-clock swipe carousel",
+                        checked = included,
+                        onCheckedChange = { on ->
+                            activity.writeConfig { cur ->
+                                val next = if (on) {
+                                    (cur.enabledMainScreens + id).distinct()
+                                } else {
+                                    val filtered = cur.enabledMainScreens.filter { it != id }
+                                    if (filtered.isEmpty()) listOf(PanelConfig.MAIN_SCREEN_CLOCK) else filtered
+                                }
+                                val nextActive = if (cur.activeMainScreen in next) cur.activeMainScreen else next.first()
+                                cur.copy(enabledMainScreens = next, activeMainScreen = nextActive)
+                            }
+                        },
+                    )
+                }
+            }
+
+            MiuixSectionCard(title = "Step Count (Mi Fitness)") {
+                Text(
+                    text = "Color",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 6.dp),
+                )
+                val swatches = remember {
+                    listOf(
+                        Color(0xFF6B280A), // Amber
+                        Color(0xFF2E6B27), // Green
+                        Color(0xFF7D40D9), // Purple
+                        Color(0xFF1F57C4), // Blue
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    swatches.forEachIndexed { idx, col ->
+                        val selected = config.fitnessColorPreset == idx
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (selected) 3.dp else 0.dp,
+                                    color = if (selected) Color(0xFF4C8DFF) else Color.Transparent,
+                                    shape = CircleShape,
+                                )
+                                .padding(if (selected) 4.dp else 0.dp)
+                                .clip(CircleShape)
+                                .background(col)
+                                .clickable {
+                                    activity.writeConfig {
+                                        it.copy(
+                                            fitnessColorPreset = idx,
+                                            activeMainScreen = PanelConfig.MAIN_SCREEN_MI_FITNESS,
+                                        )
+                                    }
+                                },
+                        )
+                    }
+                }
+                MiuixSliderRow(
+                    label = "Steps (preview)",
+                    valueText = { "${it.roundToInt()} steps" },
+                    value = config.fitnessSteps.toFloat(),
+                    range = 0f..12000f,
+                    onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessSteps = v.roundToInt()) } },
+                    onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessSteps = v.roundToInt())) },
+                )
+            }
+        }
+    }
+}
+
+// ─── GLASS TAB ────────────────────────────────────────────────────────────────
+
+private fun LazyListScope.glassTabItems(activity: MainActivity) {
+    val config = activity.uiConfigState.value
+
+    if (!config.theme.isGlass) {
+        item(key = "glass_inactive") {
+            MiuixSectionCard(title = "Glass design is off") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "Switch Design to Glass to enable refracting liquid glass across the rear display.",
+                        fontSize = 14.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    MiuixButton(
+                        text = "Switch to Glass",
+                        primary = true,
+                        onClick = {
+                            activity.writeConfig { RearThemeLook.applyThemePreset(activity, it, PanelTheme.GLASS) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val style = config.glassStyle ?: GlassStyle.DEFAULT
+
+    item(key = "glass_style") {
+        val presets = remember {
+            listOf(
+                Triple("Clear", GlassStyle.DEFAULT, PanelConfig.CLOCK_GLASS_TINT),
+                Triple("Frost", GlassStyle(blur = 28f, refraction = 0.8f, dispersion = 0.4f, intensity = 0.60f, opaqueness = GlassStyle.DEFAULT_OPAQUENESS), 0.40f),
+                Triple("Prism", GlassStyle(blur = 4f, refraction = 2.2f, dispersion = 2.2f, intensity = 0.30f, opaqueness = GlassStyle.DEFAULT_OPAQUENESS), 0.20f),
+                Triple("Smoked", GlassStyle(blur = 18f, refraction = 1.1f, dispersion = 0.6f, intensity = 0.82f, color = 0xFF141824.toInt(), opaqueness = GlassStyle.DEFAULT_OPAQUENESS, opaqueColor = 0xFF0A0C12.toInt()), 0.55f),
+                Triple("Bubble", GlassStyle(blur = 10f, refraction = 2.6f, dispersion = 1.6f, intensity = 0.52f, color = 0xFF7DD3FC.toInt(), opaqueness = GlassStyle.DEFAULT_OPAQUENESS, opaqueColor = 0xFF38BDF8.toInt()), 0.35f),
+            )
+        }
+        val activePreset = presets.indexOfFirst { (_, p, presetTint) ->
+            kotlin.math.abs(style.blur - p.blur) < 0.5f &&
+                kotlin.math.abs(style.refraction - p.refraction) < 0.05f &&
+                kotlin.math.abs(style.dispersion - p.dispersion) < 0.05f &&
+                kotlin.math.abs(config.clockGlassTint - presetTint) < 0.02f &&
+                style.color == p.color &&
+                kotlin.math.abs(style.opaqueness - p.opaqueness) < 0.01f &&
+                style.opaqueColor == p.opaqueColor
+        }
+        MiuixSectionCard(title = "Glass material") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Preset",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    if (activePreset < 0) {
+                        Text(
+                            text = "Custom",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    presets.forEachIndexed { idx, (name, picked, presetTint) ->
+                        val active = idx == activePreset
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(miuixShape(10.dp))
+                                .background(
+                                    if (active) MiuixTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.45f),
+                                )
+                                .border(
+                                    width = if (active) 1.5.dp else 1.dp,
+                                    color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.dividerLine,
+                                    shape = miuixShape(10.dp),
+                                )
+                                .clickable {
+                                    activity.writeConfig {
+                                        it.copy(
+                                            glassStyle = picked,
+                                            clockGlassTint = presetTint,
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = name,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            MiuixSliderRow(
+                label = "Glass tint",
+                valueText = { "${it.roundToInt()}%" },
+                value = (config.clockGlassTint * 100f).coerceIn(0f, 100f),
+                range = 0f..100f,
+                isModified = kotlin.math.abs(config.clockGlassTint - PanelConfig.CLOCK_GLASS_TINT) > 0.005f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(
+                            clockGlassTint = PanelConfig.CLOCK_GLASS_TINT,
+                            glassStyle = cur.copy(intensity = GlassStyle.DEFAULT_INTENSITY),
+                        )
+                    }
+                },
+                onPreviewChange = { p ->
+                    val t = (p.roundToInt() / 100f).coerceIn(0f, 1f)
+                    activity.previewConfig(
+                        config.copy(
+                            clockGlassTint = t,
+                            glassStyle = style.copy(intensity = (t * 1.5f).coerceIn(0f, 2f)),
+                        ),
+                    )
+                },
+                onChangeFinished = { p ->
+                    val t = (p.roundToInt() / 100f).coerceIn(0f, 1f)
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(
+                            clockGlassTint = t,
+                            glassStyle = cur.copy(intensity = (t * 1.5f).coerceIn(0f, 2f)),
+                        )
+                    }
+                },
+            )
+            MiuixSliderRow(
+                label = "Blur",
+                valueText = { "${it.roundToInt()} px" },
+                value = style.blur.coerceIn(0f, 64f),
+                range = 0f..64f,
+                isModified = kotlin.math.abs(style.blur - GlassStyle.DEFAULT.blur) > 0.25f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(blur = GlassStyle.DEFAULT.blur))
+                    }
+                },
+                onPreviewChange = { b ->
+                    activity.previewConfig(config.copy(glassStyle = style.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f))))
+                },
+                onChangeFinished = { b ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(blur = b.roundToInt().toFloat().coerceIn(0f, 64f)))
+                    }
+                },
+            )
+            MiuixSliderRow(
+                label = "Curve",
+                valueText = { "${it.roundToInt()}%" },
+                value = (style.refraction * 100f).coerceIn(0f, 400f),
+                range = 0f..400f,
+                isModified = kotlin.math.abs(style.refraction - GlassStyle.DEFAULT.refraction) > 0.02f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(refraction = GlassStyle.DEFAULT.refraction))
+                    }
+                },
+                onPreviewChange = { p ->
+                    activity.previewConfig(config.copy(glassStyle = style.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f))))
+                },
+                onChangeFinished = { p ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(refraction = (p.roundToInt() / 100f).coerceIn(0f, 4f)))
+                    }
+                },
+            )
+            MiuixSliderRow(
+                label = "Prism",
+                valueText = { "${it.roundToInt()}%" },
+                value = (style.dispersion * 100f).coerceIn(0f, 250f),
+                range = 0f..250f,
+                isModified = kotlin.math.abs(style.dispersion - GlassStyle.DEFAULT.dispersion) > 0.02f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(dispersion = GlassStyle.DEFAULT.dispersion))
+                    }
+                },
+                onPreviewChange = { p ->
+                    activity.previewConfig(config.copy(glassStyle = style.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f))))
+                },
+                onChangeFinished = { p ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(dispersion = (p.roundToInt() / 100f).coerceIn(0f, 2.5f)))
+                    }
+                },
+            )
+            MiuixColorRow("Tint color", style.color) {
+                activity.openColorPicker(style.color) { c ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(color = c or (0xFF shl 24)))
+                    }
+                }
+            }
+            MiuixSliderRow(
+                label = "Opaqueness",
+                valueText = { "${it.roundToInt()}%" },
+                value = (style.opaqueness * 100f).coerceIn(0f, 100f),
+                range = 0f..100f,
+                isModified = kotlin.math.abs(style.opaqueness - GlassStyle.DEFAULT.opaqueness) > 0.005f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(opaqueness = GlassStyle.DEFAULT.opaqueness))
+                    }
+                },
+                onPreviewChange = { p ->
+                    activity.previewConfig(config.copy(glassStyle = style.copy(opaqueness = (p / 100f).coerceIn(0f, 1f))))
+                },
+                onChangeFinished = { p ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(opaqueness = (p / 100f).coerceIn(0f, 1f)))
+                    }
+                },
+            )
+            MiuixColorRow("Opaque color", style.opaqueColor) {
+                activity.openColorPicker(style.opaqueColor) { c ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(opaqueColor = c or (0xFF shl 24)))
+                    }
+                }
+            }
+            MiuixSliderRow(
+                label = "Edge highlight",
+                valueText = { "${it.roundToInt()}%" },
+                value = (style.outline * 100f).coerceIn(0f, 200f),
+                range = 0f..200f,
+                isModified = kotlin.math.abs(style.outline - GlassStyle.DEFAULT.outline) > 0.02f,
+                onReset = {
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(outline = GlassStyle.DEFAULT.outline))
+                    }
+                },
+                onPreviewChange = { p ->
+                    activity.previewConfig(config.copy(glassStyle = style.copy(outline = (p.roundToInt() / 100f).coerceIn(0f, 2f))))
+                },
+                onChangeFinished = { p ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(outline = (p.roundToInt() / 100f).coerceIn(0f, 2f)))
+                    }
+                },
+            )
+            MiuixColorRow("Edge highlight color", style.outlineColor) {
+                activity.openColorPicker(style.outlineColor) { c ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(outlineColor = c or (0xFF shl 24)))
+                    }
+                }
+            }
+            MiuixPillsRow(
+                label = "Backdrop reactivity",
+                options = listOf("Off", "Whole panel", "Per element"),
+                selectedIndex = GlassReactivity.entries.indexOf(style.reactivity).coerceAtLeast(0),
+                onSelect = { idx ->
+                    activity.writeConfig {
+                        val cur = it.glassStyle ?: GlassStyle.DEFAULT
+                        it.copy(glassStyle = cur.copy(reactivity = GlassReactivity.entries[idx]))
+                    }
+                },
+            )
+            MiuixSwitchRow(
+                title = "See-through over blur",
+                summary = if (config.glassSeeThrough) {
+                    "Glass sees sharp through blurred Control Center & shade backgrounds"
+                } else {
+                    "Glass refracts softly blurred background (less blur than shade)"
+                },
+                checked = config.glassSeeThrough,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassSeeThrough = on) } },
+            )
+        }
+    }
+
+    item(key = "glass_elements") {
+        MiuixSectionCard(title = "Glass elements") {
+            MiuixSwitchRow(
+                title = "Clock",
+                summary = "Digital digits and analog hands",
+                checked = config.glassOnClock,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnClock = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Date & battery",
+                summary = "Date, battery icon & percentage, and weather line",
+                checked = config.glassOnDateBattery,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnDateBattery = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Notifications",
+                summary = "Notification shade bubbles and pop-up banners",
+                checked = config.glassOnNotifications,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnNotifications = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Control Center",
+                summary = "Quick tiles and brightness slider",
+                checked = config.glassOnControlCenter,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnControlCenter = on) } },
+            )
+            MiuixSwitchRow(
+                title = "App Drawer",
+                summary = "App Drawer action buttons and sliders",
+                checked = config.glassOnPortal,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnPortal = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Widgets",
+                summary = "Glass-style rear widget cards",
+                checked = config.glassOnWidgets,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnWidgets = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Media & rings",
+                summary = "Media transport controls and glass rings",
+                checked = config.glassOnMedia,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnMedia = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Lock & live sliders",
+                summary = "Unlock slider and Live Activities controls",
+                checked = config.glassOnSliders,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(glassOnSliders = on) } },
+            )
+        }
+    }
+
+    item(key = "glass_per_clock_info") {
+        val keys = remember { listOf(GlassElementKey.CLOCK, GlassElementKey.DATE, GlassElementKey.BATTERY, GlassElementKey.WEATHER_LINE) }
+        MiuixSectionCard(title = "Per-element · Clock & info") {
+            GlassElementOverrideRow(activity, config, GlassElementKey.CLOCK, "Clock", config.glassOnClock, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.DATE, "Date", config.glassOnDateBattery, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.BATTERY, "Battery", config.glassOnDateBattery, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.WEATHER_LINE, "Weather line", config.glassOnDateBattery, keys)
+        }
+    }
+
+    item(key = "glass_per_cc") {
+        val keys = remember {
+            listOf(
+                GlassElementKey.QS_BRIGHTNESS, GlassElementKey.QS_AUTO, GlassElementKey.QS_TILE_0,
+                GlassElementKey.QS_TILE_1, GlassElementKey.QS_TILE_2, GlassElementKey.QS_TILE_3,
+                GlassElementKey.QS_SHOT, GlassElementKey.QS_RECORD,
+            )
+        }
+        MiuixSectionCard(title = "Per-element · Control Center") {
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_BRIGHTNESS, "Brightness slider", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_AUTO, "Auto-brightness button", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_TILE_0, "Primary tile (Silent / DND / Torch)", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_TILE_1, "Bluetooth tile", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_TILE_2, "Mobile data tile", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_TILE_3, "Wi-Fi tile", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_SHOT, "Screenshot tile", config.glassOnControlCenter, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.QS_RECORD, "Screen record tile", config.glassOnControlCenter, keys)
+        }
+    }
+
+    item(key = "glass_per_notifs") {
+        val keys = remember {
+            listOf(
+                GlassElementKey.NOTIF_1, GlassElementKey.NOTIF_2, GlassElementKey.NOTIF_3,
+                GlassElementKey.NOTIF_4, GlassElementKey.NOTIF_CLEAR, GlassElementKey.NOTIF_BANNER,
+            )
+        }
+        MiuixSectionCard(title = "Per-element · Notifications") {
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_1, "Notification #1", config.glassOnNotifications, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_2, "Notification #2", config.glassOnNotifications, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_3, "Notification #3", config.glassOnNotifications, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_4, "Notification #4", config.glassOnNotifications, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_CLEAR, "Clear all button", config.glassOnNotifications, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.NOTIF_BANNER, "Pop-up banner", config.glassOnNotifications, keys)
+        }
+    }
+
+    item(key = "glass_per_portal") {
+        val keys = remember {
+            listOf(
+                GlassElementKey.PORTAL_PANEL, GlassElementKey.PORTAL_FRONT,
+                GlassElementKey.PORTAL_CLOSE, GlassElementKey.PORTAL_SLIDER,
+            )
+        }
+        MiuixSectionCard(title = "Per-element · Apps") {
+            GlassElementOverrideRow(activity, config, GlassElementKey.PORTAL_PANEL, "Panel / Resume button", config.glassOnPortal, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.PORTAL_FRONT, "Front button", config.glassOnPortal, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.PORTAL_CLOSE, "Close button", config.glassOnPortal, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.PORTAL_SLIDER, "DPI & width sliders", config.glassOnPortal, keys)
+        }
+    }
+
+    item(key = "glass_per_other") {
+        val keys = remember {
+            listOf(
+                GlassElementKey.WIDGETS, GlassElementKey.MEDIA_RINGS,
+                GlassElementKey.LOCK_SLIDER, GlassElementKey.LIVE_ACTIVITIES, GlassElementKey.RECORD_PILL,
+            )
+        }
+        MiuixSectionCard(title = "Per-element · Other") {
+            GlassElementOverrideRow(activity, config, GlassElementKey.WIDGETS, "Widgets", config.glassOnWidgets, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.MEDIA_RINGS, "Media & rings", config.glassOnMedia, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.LOCK_SLIDER, "Lock slider", config.glassOnSliders, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.LIVE_ACTIVITIES, "Live Activities", config.glassOnSliders, keys)
+            GlassElementOverrideRow(activity, config, GlassElementKey.RECORD_PILL, "Recording pill", config.glassOnControlCenter, keys)
+            if (config.glassElements.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    MiuixButton(
+                        text = "Reset all per-element overrides",
+                        primary = false,
+                        onClick = {
+                            activity.writeConfig { it.copy(glassElements = emptyMap()) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassElementOverrideRow(
+    activity: MainActivity,
+    config: PanelConfig,
+    key: String,
+    title: String,
+    groupEnabled: Boolean,
+    groupKeys: List<String> = emptyList(),
+) {
+    val ov = config.glassElements[key] ?: GlassElementOverride()
+    var expanded by remember(key) { mutableStateOf(false) }
+    val globalStyle = config.glassStyle ?: GlassStyle.DEFAULT
+    val effectiveStyle = if (ov.custom) ov.style else globalStyle
+    val effectiveTint = if (ov.custom) ov.tintStrength else config.clockGlassTint
+
+    fun updatedMap(
+        base: PanelConfig,
+        transform: (GlassElementOverride) -> GlassElementOverride,
+    ): Map<String, GlassElementOverride> {
+        val next = transform(base.glassElements[key] ?: GlassElementOverride()).sanitized()
+        val m = base.glassElements.toMutableMap()
+        if (next.enabled && !next.custom) {
+            m.remove(key)
+        } else {
+            m[key] = next
+        }
+        return m
+    }
+
+    fun previewOverride(transform: (GlassElementOverride) -> GlassElementOverride) {
+        activity.previewConfig(config.copy(glassElements = updatedMap(config, transform)))
+    }
+
+    fun writeOverride(transform: (GlassElementOverride) -> GlassElementOverride) {
+        activity.writeConfig { it.copy(glassElements = updatedMap(it, transform)) }
+    }
+
+    val summary = when {
+        !groupEnabled -> "Group toggle is off"
+        !ov.enabled -> "Glass off"
+        ov.custom -> "Custom · ${(ov.style.opaqueness * 100f).roundToInt()}% opq · ${ov.style.blur.roundToInt()}px blur"
+        else -> "Using global glass"
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BasicComponent(
+            title = title,
+            summary = summary,
+            endActions = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (expanded) "Hide" else "Tune",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (ov.custom || expanded) MiuixTheme.colorScheme.primary
+                        else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Switch(
+                        checked = groupEnabled && ov.enabled,
+                        onCheckedChange = { on ->
+                            activity.setGlassPreviewTarget(key)
+                            writeOverride { it.copy(enabled = on) }
+                        },
+                    )
+                }
+            },
+            onClick = {
+                expanded = !expanded
+                if (expanded) activity.setGlassPreviewTarget(key)
+            },
+        )
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                    .clip(miuixShape(14.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.40f))
+                    .border(
+                        width = 1.dp,
+                        color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f),
+                        shape = miuixShape(14.dp),
+                    )
+                    .padding(vertical = 4.dp),
+            ) {
+                MiuixSwitchRow(
+                    title = "Custom values",
+                    summary = "Override global tint, blur, curve, prism, opaqueness & highlight",
+                    checked = ov.custom,
+                    onCheckedChange = { on ->
+                        writeOverride { cur ->
+                            if (on && !cur.custom) {
+                                cur.copy(
+                                    custom = true,
+                                    style = config.glassStyle ?: GlassStyle.DEFAULT,
+                                    tintStrength = config.clockGlassTint,
+                                )
+                            } else {
+                                cur.copy(custom = on)
+                            }
+                        }
+                    },
+                )
+
+                if (ov.custom) {
+                    MiuixSliderRow(
+                        label = "Glass tint",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (effectiveTint * 100f).coerceIn(0f, 100f),
+                        range = 0f..100f,
+                        isModified = kotlin.math.abs(effectiveTint - config.clockGlassTint) > 0.005f,
+                        onReset = {
+                            writeOverride { cur ->
+                                cur.copy(
+                                    tintStrength = config.clockGlassTint,
+                                    style = cur.style.copy(intensity = globalStyle.intensity),
+                                )
+                            }
+                        },
+                        onPreviewChange = { p ->
+                            val t = (p.roundToInt() / 100f).coerceIn(0f, 1f)
+                            previewOverride { cur ->
+                                cur.copy(
+                                    custom = true,
+                                    tintStrength = t,
+                                    style = cur.style.copy(intensity = (t * 1.5f).coerceIn(0f, 2f)),
+                                )
+                            }
+                        },
+                        onChangeFinished = { p ->
+                            val t = (p.roundToInt() / 100f).coerceIn(0f, 1f)
+                            writeOverride { cur ->
+                                cur.copy(
+                                    custom = true,
+                                    tintStrength = t,
+                                    style = cur.style.copy(intensity = (t * 1.5f).coerceIn(0f, 2f)),
+                                )
+                            }
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Blur",
+                        valueText = { "${it.roundToInt()} px" },
+                        value = effectiveStyle.blur.coerceIn(0f, 64f),
+                        range = 0f..64f,
+                        isModified = kotlin.math.abs(effectiveStyle.blur - globalStyle.blur) > 0.25f,
+                        onReset = {
+                            writeOverride { cur -> cur.copy(style = cur.style.copy(blur = globalStyle.blur)) }
+                        },
+                        onPreviewChange = { b ->
+                            val v = b.roundToInt().toFloat().coerceIn(0f, 64f)
+                            previewOverride { cur -> cur.copy(custom = true, style = cur.style.copy(blur = v)) }
+                        },
+                        onChangeFinished = { b ->
+                            val v = b.roundToInt().toFloat().coerceIn(0f, 64f)
+                            writeOverride { cur -> cur.copy(custom = true, style = cur.style.copy(blur = v)) }
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Curve",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (effectiveStyle.refraction * 100f).coerceIn(0f, 400f),
+                        range = 0f..400f,
+                        isModified = kotlin.math.abs(effectiveStyle.refraction - globalStyle.refraction) > 0.02f,
+                        onReset = {
+                            writeOverride { cur -> cur.copy(style = cur.style.copy(refraction = globalStyle.refraction)) }
+                        },
+                        onPreviewChange = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 4f)
+                            previewOverride { cur -> cur.copy(custom = true, style = cur.style.copy(refraction = v)) }
+                        },
+                        onChangeFinished = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 4f)
+                            writeOverride { cur -> cur.copy(custom = true, style = cur.style.copy(refraction = v)) }
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Prism",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (effectiveStyle.dispersion * 100f).coerceIn(0f, 250f),
+                        range = 0f..250f,
+                        isModified = kotlin.math.abs(effectiveStyle.dispersion - globalStyle.dispersion) > 0.02f,
+                        onReset = {
+                            writeOverride { cur -> cur.copy(style = cur.style.copy(dispersion = globalStyle.dispersion)) }
+                        },
+                        onPreviewChange = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 2.5f)
+                            previewOverride { cur -> cur.copy(custom = true, style = cur.style.copy(dispersion = v)) }
+                        },
+                        onChangeFinished = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 2.5f)
+                            writeOverride { cur -> cur.copy(custom = true, style = cur.style.copy(dispersion = v)) }
+                        },
+                    )
+                    MiuixColorRow("Tint color", effectiveStyle.color) {
+                        activity.openColorPicker(effectiveStyle.color) { c ->
+                            writeOverride { cur ->
+                                cur.copy(custom = true, style = cur.style.copy(color = c or (0xFF shl 24)))
+                            }
+                        }
+                    }
+                    MiuixSliderRow(
+                        label = "Opaqueness",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (effectiveStyle.opaqueness * 100f).coerceIn(0f, 100f),
+                        range = 0f..100f,
+                        isModified = kotlin.math.abs(effectiveStyle.opaqueness - globalStyle.opaqueness) > 0.005f,
+                        onReset = {
+                            writeOverride { cur -> cur.copy(style = cur.style.copy(opaqueness = globalStyle.opaqueness)) }
+                        },
+                        onPreviewChange = { p ->
+                            val v = (p / 100f).coerceIn(0f, 1f)
+                            previewOverride { cur -> cur.copy(custom = true, style = cur.style.copy(opaqueness = v)) }
+                        },
+                        onChangeFinished = { p ->
+                            val v = (p / 100f).coerceIn(0f, 1f)
+                            writeOverride { cur -> cur.copy(custom = true, style = cur.style.copy(opaqueness = v)) }
+                        },
+                    )
+                    MiuixColorRow("Opaque color", effectiveStyle.opaqueColor) {
+                        activity.openColorPicker(effectiveStyle.opaqueColor) { c ->
+                            writeOverride { cur ->
+                                cur.copy(custom = true, style = cur.style.copy(opaqueColor = c or (0xFF shl 24)))
+                            }
+                        }
+                    }
+                    MiuixSliderRow(
+                        label = "Edge highlight",
+                        valueText = { "${it.roundToInt()}%" },
+                        value = (effectiveStyle.outline * 100f).coerceIn(0f, 200f),
+                        range = 0f..200f,
+                        isModified = kotlin.math.abs(effectiveStyle.outline - globalStyle.outline) > 0.02f,
+                        onReset = {
+                            writeOverride { cur -> cur.copy(style = cur.style.copy(outline = globalStyle.outline)) }
+                        },
+                        onPreviewChange = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 2f)
+                            previewOverride { cur -> cur.copy(custom = true, style = cur.style.copy(outline = v)) }
+                        },
+                        onChangeFinished = { p ->
+                            val v = (p.roundToInt() / 100f).coerceIn(0f, 2f)
+                            writeOverride { cur -> cur.copy(custom = true, style = cur.style.copy(outline = v)) }
+                        },
+                    )
+                    MiuixColorRow("Edge highlight color", effectiveStyle.outlineColor) {
+                        activity.openColorPicker(effectiveStyle.outlineColor) { c ->
+                            writeOverride { cur ->
+                                cur.copy(custom = true, style = cur.style.copy(outlineColor = c or (0xFF shl 24)))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (groupKeys.size > 1) {
+                            MiuixButton(
+                                text = "Apply to group",
+                                primary = false,
+                                onClick = {
+                                    activity.writeConfig { cur ->
+                                        val m = cur.glassElements.toMutableMap()
+                                        val src = (cur.glassElements[key] ?: ov).sanitized()
+                                        for (k in groupKeys) {
+                                            m[k] = src
+                                        }
+                                        cur.copy(glassElements = m)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        MiuixButton(
+                            text = "Reset to global",
+                            primary = false,
+                            onClick = {
+                                writeOverride { GlassElementOverride() }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ─── CLOCK TAB ────────────────────────────────────────────────────────────────
 
 private fun LazyListScope.clockTabItems(activity: MainActivity) {
@@ -1948,18 +2689,6 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                                 onSelect = { i -> activity.writeConfig { it.copy(clock12h = i == 1) } },
                             )
                         }
-                    }
-                    if (config.theme.isGlass) {
-                        MiuixSliderRow(
-                            label = "Glass tint",
-                            valueText = { "${it.roundToInt()}%" },
-                            value = (config.clockGlassTint * 100f).coerceIn(0f, 100f),
-                            range = 0f..100f,
-                            isModified = kotlin.math.abs(config.clockGlassTint - PanelConfig().clockGlassTint) > 0.005f,
-                            onReset = { activity.writeConfig { it.copy(clockGlassTint = PanelConfig().clockGlassTint) } },
-                            onPreviewChange = { p -> activity.previewConfig(config.copy(clockGlassTint = p.roundToInt() / 100f)) },
-                            onChange = { p -> activity.writeConfig { it.copy(clockGlassTint = p.roundToInt() / 100f) } },
-                        )
                     }
                     MiuixSwitchRow(
                         title = "Seconds",
@@ -2140,7 +2869,7 @@ private fun LazyListScope.portalTabItems(activity: MainActivity) {
     val config = activity.uiConfigState.value
 
     item(key = "portal_settings") {
-        MiuixSectionCard(title = "App Drawer") {
+        MiuixSectionCard(title = "Apps") {
             val pinnedCount = config.portalApps.size
             val pinnedSummary = when (pinnedCount) {
                 0 -> "All apps shown alphabetically"
@@ -2369,149 +3098,6 @@ private fun LazyListScope.widgetsTabItems(activity: MainActivity) {
     val config = activity.uiConfigState.value
 
     rearWidgetConfigItems(activity, config)
-
-    item(key = "widgets_live") {
-        MiuixSectionCard(title = "Live activities widget") {
-            Text(
-                text = "Rides, navigation, deliveries and timers on their own page: swipe in from the right edge of the back.",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-            MiuixSwitchRow(
-                title = "Show live activities",
-                checked = config.liveActivities,
-                onCheckedChange = { on ->
-                    activity.writeConfig { it.copy(liveActivities = on) }
-                    if (on) {
-                        activity.askNotificationAccessPub("Live activities on the back") {
-                            activity.writeConfig { it.copy(liveActivities = false) }
-                        }
-                    }
-                },
-            )
-            if (config.liveActivities) {
-                MiuixSwitchRow(
-                    title = "Keep the back awake on live activities",
-                    summary = "Prevent the rear screen from sleeping or entering always-on while showing live activities.",
-                    checked = config.liveKeepAwake,
-                    onCheckedChange = { on -> activity.writeConfig { it.copy(liveKeepAwake = on) } },
-                )
-            }
-        }
-    }
-
-    item(key = "widgets_weather") {
-        val geocoding = activity.uiGeocodingPlace.value
-        MiuixSectionCard(title = "Weather widget") {
-            MiuixSwitchWithColorRow(
-                title = "Show weather line",
-                checked = config.showWeatherLine,
-                color = config.weatherTint,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(showWeatherLine = on) } },
-                onPickColor = {
-                    activity.openColorPicker(config.weatherTint) { c ->
-                        activity.writeConfig { it.copy(weatherColor = c) }
-                    }
-                },
-            )
-            MiuixSwitchRow(
-                title = "Use the phone's location",
-                summary = "Fetch local weather automatically",
-                checked = config.weatherUseDevice,
-                onCheckedChange = { on -> activity.onLocationToggle(on) },
-            )
-            var placeText by remember { mutableStateOf(config.weatherPlace) }
-            LaunchedEffect(config.weatherPlace) {
-                if (config.weatherPlace != placeText && !geocoding) {
-                    placeText = config.weatherPlace
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextField(
-                    value = placeText,
-                    onValueChange = { typed ->
-                        val capped = typed.take(40)
-                        placeText = capped
-                        activity.onPlaceTyped(capped.trim())
-                    },
-                    label = "Place",
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                val statusPrefix = when {
-                    geocoding -> "Finding place… · "
-                    config.weatherPlaceLabel.isNotEmpty() -> "Weather for ${config.weatherPlaceLabel} · "
-                    config.weatherPlace.isNotBlank() -> "Not found · "
-                    else -> ""
-                }
-                Text(
-                    text = statusPrefix + "Open-Meteo lookup (place name is sent there to search)",
-                    fontSize = 12.sp,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
-            val units = listOf(TemperatureUnit.CELSIUS, TemperatureUnit.FAHRENHEIT)
-            MiuixPillsRow(
-                label = "Temperature",
-                options = listOf("°C", "°F"),
-                selectedIndex = if (config.temperatureUnit == TemperatureUnit.FAHRENHEIT) 1 else 0,
-                onSelect = { i -> activity.writeConfig { it.copy(temperatureUnit = units[i]) } },
-            )
-        }
-    }
-
-    item(key = "widgets_status") {
-        MiuixSectionCard(title = "Status & overlay widgets") {
-            MiuixArrowRow(
-                title = "Primary quick tile",
-                summary = when (config.primaryQuickTile) {
-                    PanelConfig.QUICK_TILE_TORCH -> "Flashlight (torch)"
-                    PanelConfig.QUICK_TILE_DND -> "Do Not Disturb"
-                    else -> "Silent ringer"
-                },
-                onClick = {
-                    val modes = listOf(PanelConfig.QUICK_TILE_SILENT, PanelConfig.QUICK_TILE_DND, PanelConfig.QUICK_TILE_TORCH)
-                    val labels = listOf("Silent ringer", "Do Not Disturb", "Flashlight (torch)")
-                    val selected = modes.indexOf(config.primaryQuickTile).coerceAtLeast(0)
-                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
-                        title = "Primary Quick Settings tile",
-                        options = labels,
-                        selected = selected,
-                        onSelect = { idx ->
-                            val chosen = modes.getOrElse(idx) { PanelConfig.QUICK_TILE_SILENT }
-                            activity.writeConfig { it.copy(primaryQuickTile = chosen) }
-                            activity.flashPreviewControlCenter()
-                        },
-                    )
-                },
-            )
-            MiuixSwitchRow(
-                title = "Show charging wattage",
-                summary = "Show live charging power alongside battery percentage",
-                checked = config.showChargeSpeed,
-                onCheckedChange = { on ->
-                    activity.writeConfig { it.copy(showChargeSpeed = on) }
-                    activity.flashPreviewCharging()
-                },
-            )
-            MiuixSwitchWithColorRow(
-                title = "Camera launch shortcut",
-                checked = config.showCameraInfo,
-                color = config.cameraInfoTint,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(showCameraInfo = on) } },
-                onPickColor = {
-                    activity.openColorPicker(config.cameraInfoTint) { c ->
-                        activity.writeConfig { it.copy(cameraInfoColor = c) }
-                    }
-                },
-            )
-        }
-    }
 }
 
 // ─── Reusable MiuiX UI building blocks ────────────────────────────────────────
@@ -2563,7 +3149,7 @@ internal fun MiuixSectionCard(
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f),
-            modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+            modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
         )
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -2670,7 +3256,7 @@ internal fun MiuixColorDot(
 ) {
     Box(
         modifier = Modifier
-            .size(28.dp)
+            .size(26.dp)
             .clip(CircleShape)
             .background(Color(color))
             .border(1.dp, MiuixTheme.colorScheme.dividerLine, CircleShape)
@@ -2819,6 +3405,8 @@ internal fun MiuixSliderRow(
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = MiuixTheme.colorScheme.primary,
+                textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(min = 48.dp),
             )
         }
         Slider(

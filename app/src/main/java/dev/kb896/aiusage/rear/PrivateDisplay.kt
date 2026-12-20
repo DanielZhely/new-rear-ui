@@ -91,14 +91,51 @@ internal class PrivateDisplay private constructor(
     @Volatile private var events = 0L
     @Volatile private var failures = 0L
 
+    private var lastDepthProgress = 0f
+
     /** The layer in view or not: Panel and Resume. The app goes on, on its display, either way. */
     @Synchronized
     fun show(on: Boolean) {
         if (released || shown == on) return
         shown = on
+        if (on && lastDepthProgress > 0.001f) {
+            lastDepthProgress = 0f
+            applyDepthTransform(0f)
+        }
         runCatching { SurfaceControl.Transaction().use { it.setVisibility(layer, on).apply() } }
             .onFailure { Log.w(TAG, "private display $displayId: layer not ${if (on) "shown" else "hidden"}: ${it.message}") }
         Log.i(TAG, "private display $displayId: layer ${if (on) "shown" else "hidden"}")
+    }
+
+    /**
+     * Flagship parallel depth scale as the App Drawer opens over this running guest app:
+     * gently scales the guest surface back (1.0 -> 0.94) with rounded corners in lockstep
+     * with the drawer's live drag/spring [progress] (0..1).
+     */
+    @Synchronized
+    fun setDepthProgress(progress: Float) {
+        if (released || shown != true) return
+        val p = progress.coerceIn(0f, 1f)
+        if (kotlin.math.abs(p - lastDepthProgress) < 0.003f && p != 0f && p != 1f) return
+        lastDepthProgress = p
+        applyDepthTransform(p)
+    }
+
+    private fun applyDepthTransform(p: Float) {
+        val scale = 1f - 0.06f * p
+        val cx = area.left + area.width * 0.5f
+        val cy = area.top + area.height * 0.5f
+        val tx = cx - (area.width * scale) * 0.5f
+        val ty = cy - (area.height * scale) * 0.5f - hidden * scale
+        val corner = 28f * p
+        runCatching {
+            SurfaceControl.Transaction().use { t ->
+                setMatrixMethod?.invoke(t, layer, scale, 0f, 0f, scale)
+                t.setPosition(layer, tx, ty)
+                ShellOverlay.roundCorners(t, layer, corner)
+                t.apply()
+            }
+        }
     }
 
     /** At [wanted] dpi: the app relayouts, display 1 knows nothing of it. A comparison when it is already; true when it changed. */
@@ -220,6 +257,19 @@ internal class PrivateDisplay private constructor(
         private const val LOGGED_FAILURES = 5L
         private const val SUMMARY_EVERY = 500L
         private const val WAKE_EVERY_MS = 2_000L
+
+        private val setMatrixMethod: Method? by lazy {
+            runCatching {
+                SurfaceControl.Transaction::class.java.getMethod(
+                    "setMatrix",
+                    SurfaceControl::class.java,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                    Float::class.javaPrimitiveType,
+                )
+            }.getOrNull()
+        }
 
         /** The injection calls, looked up once; null (logged) where they are missing: no touch, the rest goes on. */
         private val api: Api? by lazy {

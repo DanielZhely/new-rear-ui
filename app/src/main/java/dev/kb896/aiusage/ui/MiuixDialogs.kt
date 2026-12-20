@@ -264,7 +264,7 @@ fun MiuixDialogShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
             ) {
                 Text(
                     text = title,
@@ -927,6 +927,9 @@ private fun MiuixCropBackdropDialog(
             valueText = { "${it.roundToInt()}%" },
             value = opacity * 100f,
             range = 0f..100f,
+            onPreviewChange = { p ->
+                opacity = (p / 100f).coerceIn(0f, 1f)
+            },
             onChange = { p ->
                 opacity = (p / 100f).coerceIn(0f, 1f)
             },

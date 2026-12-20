@@ -285,6 +285,7 @@ class UsagePollService : Service() {
             // it comes here: the Shizuku binding lives in this process and the panel's
             // does not.
             addAction(RearActivity.ACTION_OPEN_CAMERA)
+            addAction(RearActivity.ACTION_MAIN_SCREEN_SELECTED)
             addAction(RearActivity.ACTION_AOD_SLEEP)
             // And its transport buttons, for the same reason again.
             addAction(RearActivity.ACTION_MEDIA_COMMAND)
@@ -358,6 +359,9 @@ class UsagePollService : Service() {
                 if (!app.bridge.calibrating) {
                     app.bridge.update(StatePayload.encode(DashboardState.EMPTY, config(), WeatherPoll.latest))
                 }
+            },
+            ipFallback = {
+                app.weatherApi.ipLocation()?.let { Triple(it.latitude, it.longitude, it.label) }
             },
         )
         // Dispatchers.IO, not the scope's own Default: fetch is a blocking OkHttp
@@ -554,6 +558,15 @@ class UsagePollService : Service() {
             // position at the exact moment something else is about to cover it.
             if (intent?.action == RearActivity.ACTION_OPEN_CAMERA) {
                 Graph.of(this@UsagePollService).bridge.openCamera()
+                return
+            }
+            if (intent?.action == RearActivity.ACTION_MAIN_SCREEN_SELECTED) {
+                val screenId = intent.getStringExtra(RearActivity.EXTRA_MAIN_SCREEN) ?: return
+                val store = ConfigStore(this@UsagePollService)
+                val updated = store.load().copy(activeMainScreen = screenId)
+                store.save(updated)
+                val graph = Graph.of(this@UsagePollService)
+                graph.bridge.update(StatePayload.encode(graph.repository.state.value, updated, WeatherPoll.latest))
                 return
             }
             // THE CHARGER GOING IN LIGHTS THE PANEL.

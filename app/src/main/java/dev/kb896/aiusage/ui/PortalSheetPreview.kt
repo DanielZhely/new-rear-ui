@@ -42,6 +42,8 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             painter.theme = value.theme
             painter.palette = value.materialYouColors
             painter.glassStyle = value.glassStyle
+            painter.glassEnabled = value.glassOnPortal
+            painter.elementOverrides = value.glassElements
             painter.face = PanelType.face(resources, value.theme, value.font)
             painter.domeScale = value.domeScale
             if (domeTurnOff) domePose = dev.kb896.aiusage.rear.PortalDome.Pose(0f, 0f)
@@ -52,6 +54,15 @@ internal class PortalSheetPreview(context: Context) : View(context) {
     private var draggingDome = false
     private var lastTouchX = 0f
     private var lastTouchY = 0f
+
+    /** When true, renders the guest action buttons (Panel/Front/Close) and DPI/Width sliders in preview. */
+    var showGuestControls: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            laid = null
+            invalidate()
+        }
 
     /** How far open, 0 shut to 1 open, as the back's sheet is under the finger or settling (PanelPreviewView.portal). */
     var progress = 1f
@@ -97,13 +108,16 @@ internal class PortalSheetPreview(context: Context) : View(context) {
         val key = Triple(dev.kb896.aiusage.data.PortalGrid.R3C3, labels.size, pinnedCount)
         val layout = laid?.takeIf { laidFor == key }
             ?: PortalSheet.layout(
-                key.first, key.second, guestOnTop = null, lensRight = rear.cutoutPx.toFloat(), pinnedCount = key.third,
+                key.first, key.second,
+                guestOnTop = if (showGuestControls) true else null,
+                lensRight = rear.cutoutPx.toFloat(),
+                pinnedCount = key.third,
             ).also { laid = it; laidFor = key }
         painter.dome = if (config.portalDome) domePose else null
         painter.domeScale = config.domeScale
         painter.draw(
             canvas, progress = progress, scroll = 0f, layout = layout, page = 0f, icons = icons, labels = labels,
-            guestOnTop = false, names = config.portalAppNames,
+            guestOnTop = showGuestControls, names = config.portalAppNames,
         )
         if (painter.isNamesAnimating) postInvalidateOnAnimation()
     }

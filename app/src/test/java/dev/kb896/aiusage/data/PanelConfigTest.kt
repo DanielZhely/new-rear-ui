@@ -207,4 +207,118 @@ class PanelConfigTest {
         assertEquals(0xFFC26BFF.toInt(), back.clockColor)
         assertEquals(listOf(dev.kb896.aiusage.Panel.Palette.WORK, 0xFF654321.toInt()), back.rampColors)
     }
+
+    @Test fun `general glass area toggles default on and round trip cleanly`() {
+        val d = PanelConfig.DEFAULT
+        assertEquals(true, d.glassOnClock)
+        assertEquals(true, d.glassOnDateBattery)
+        assertEquals(true, d.glassOnNotifications)
+        assertEquals(true, d.glassOnControlCenter)
+        assertEquals(true, d.glassOnPortal)
+        assertEquals(true, d.glassOnWidgets)
+        assertEquals(true, d.glassOnMedia)
+        assertEquals(true, d.glassOnSliders)
+        assertEquals(false, d.glassSeeThrough)
+
+        val legacy = PanelConfig.decode("""{"title":"OLD"}""")
+        assertEquals(true, legacy.glassOnClock)
+        assertEquals(true, legacy.glassOnDateBattery)
+        assertEquals(true, legacy.glassOnNotifications)
+        assertEquals(true, legacy.glassOnControlCenter)
+        assertEquals(true, legacy.glassOnPortal)
+        assertEquals(true, legacy.glassOnWidgets)
+        assertEquals(true, legacy.glassOnMedia)
+        assertEquals(true, legacy.glassOnSliders)
+        assertEquals(false, legacy.glassSeeThrough)
+
+        val edited = d.copy(
+            glassOnClock = false,
+            glassOnDateBattery = true,
+            glassOnNotifications = false,
+            glassOnControlCenter = false,
+            glassOnPortal = false,
+            glassOnWidgets = false,
+            glassOnMedia = false,
+            glassOnSliders = false,
+            glassSeeThrough = true,
+            clockGlassTint = 0.72f,
+            glassStyle = GlassStyle(intensity = 1.08f, blur = 16f, refraction = 1.8f, dispersion = 1.4f),
+        )
+        val back = PanelConfig.decode(PanelConfig.encode(edited))
+        assertEquals(false, back.glassOnClock)
+        assertEquals(true, back.glassOnDateBattery)
+        assertEquals(false, back.glassOnNotifications)
+        assertEquals(false, back.glassOnControlCenter)
+        assertEquals(false, back.glassOnPortal)
+        assertEquals(false, back.glassOnWidgets)
+        assertEquals(false, back.glassOnMedia)
+        assertEquals(false, back.glassOnSliders)
+        assertEquals(true, back.glassSeeThrough)
+        assertEquals(0.72f, back.clockGlassTint, 0.001f)
+        assertEquals(1.08f, back.glassStyle!!.intensity, 0.001f)
+    }
+
+    @Test fun `glass tint and intensity clamp safely in sanitized configs`() {
+        assertEquals(0.40f, GlassStyle.DEFAULT.opaqueness, 0.001f)
+        val dirty = PanelConfig.DEFAULT.copy(
+            clockGlassTint = 2.5f,
+            glassStyle = GlassStyle(intensity = 9f, blur = -5f, refraction = 10f, opaqueness = 2f),
+        )
+        val clean = dirty.sanitized()
+        assertEquals(1f, clean.clockGlassTint, 0.001f)
+        assertEquals(2f, clean.glassStyle!!.intensity, 0.001f)
+        assertEquals(0f, clean.glassStyle!!.blur, 0.001f)
+        assertEquals(4f, clean.glassStyle!!.refraction, 0.001f)
+        assertEquals(1f, clean.glassStyle!!.opaqueness, 0.001f)
+    }
+
+    @Test fun `per-element glass overrides resolve, sanitize, and round trip cleanly`() {
+        val d = PanelConfig.DEFAULT
+        assertEquals(emptyMap<String, GlassElementOverride>(), d.glassElements)
+        assertEquals(true, d.isGlassEnabledFor(GlassElementKey.PORTAL_FRONT, d.glassOnPortal))
+        assertEquals(false, d.isGlassEnabledFor(GlassElementKey.PORTAL_FRONT, false))
+        assertEquals(d.glassStyle, d.glassStyleFor(GlassElementKey.NOTIF_1))
+        assertEquals(d.clockGlassTint, d.glassTintFor(GlassElementKey.NOTIF_1), 0.001f)
+
+        assertEquals(GlassElementKey.QS_TILE_0, GlassElementKey.qsTile(0))
+        assertEquals(GlassElementKey.QS_TILE_3, GlassElementKey.qsTile(3))
+        assertEquals(GlassElementKey.QS_SHOT, GlassElementKey.qsTile(4))
+        assertEquals(GlassElementKey.QS_RECORD, GlassElementKey.qsTile(5))
+        assertEquals(GlassElementKey.NOTIF_1, GlassElementKey.notifSlot(0))
+        assertEquals(GlassElementKey.NOTIF_4, GlassElementKey.notifSlot(3))
+        assertEquals(null, GlassElementKey.notifSlot(4))
+
+        val customStyle = GlassStyle(blur = 99f, refraction = -1f, opaqueness = 0.85f, outline = 1.4f)
+        val edited = d.copy(
+            glassElements = mapOf(
+                GlassElementKey.PORTAL_CLOSE to GlassElementOverride(enabled = false),
+                GlassElementKey.NOTIF_2 to GlassElementOverride(
+                    enabled = true,
+                    custom = true,
+                    style = customStyle,
+                    tintStrength = 1.8f,
+                ),
+                GlassElementKey.QS_BRIGHTNESS to GlassElementOverride(
+                    enabled = true,
+                    custom = false,
+                    style = GlassStyle(opaqueness = 0.99f),
+                    tintStrength = 0.99f,
+                ),
+            ),
+        )
+        val back = PanelConfig.decode(PanelConfig.encode(edited))
+        assertEquals(false, back.isGlassEnabledFor(GlassElementKey.PORTAL_CLOSE, back.glassOnPortal))
+        assertEquals(true, back.isGlassEnabledFor(GlassElementKey.PORTAL_FRONT, back.glassOnPortal))
+
+        val notif2Style = back.glassStyleFor(GlassElementKey.NOTIF_2)!!
+        assertEquals(64f, notif2Style.blur, 0.001f)
+        assertEquals(0f, notif2Style.refraction, 0.001f)
+        assertEquals(0.85f, notif2Style.opaqueness, 0.001f)
+        assertEquals(1.4f, notif2Style.outline, 0.001f)
+        assertEquals(1f, back.glassTintFor(GlassElementKey.NOTIF_2), 0.001f)
+
+        // When custom == false, falls back to global style & tint even if style fields differ.
+        assertEquals(back.glassStyle, back.glassStyleFor(GlassElementKey.QS_BRIGHTNESS))
+        assertEquals(back.clockGlassTint, back.glassTintFor(GlassElementKey.QS_BRIGHTNESS), 0.001f)
+    }
 }

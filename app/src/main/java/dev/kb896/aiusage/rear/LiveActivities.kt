@@ -230,6 +230,7 @@ class SideSlide(private val width: Float) {
     private var to = 0f
     private var startMs = 0L
     private var lengthMs = 0L
+    private var settleVelocity = 0f
     private var held = false
     private var base = 0f
     private var downX = 0f
@@ -247,10 +248,7 @@ class SideSlide(private val width: Float) {
 
     fun position(nowMs: Long): Float = when {
         held -> (base - dx / width).coerceIn(0f, 1f)
-        settling -> {
-            val t = if (lengthMs <= 0L) 1f else ((nowMs - startMs) / lengthMs.toFloat()).coerceIn(0f, 1f)
-            from + (to - from) * (1f - (1f - t) * (1f - t))
-        }
+        settling -> Spring.at(from, to, settleVelocity, (nowMs - startMs).coerceAtLeast(0L), lengthMs)
         else -> to
     }
 
@@ -290,26 +288,25 @@ class SideSlide(private val width: Float) {
             v > ControlCenter.FLING -> 0f
             else -> if (p >= 0.5f) 1f else 0f
         }
-        go(target, atMs, p, abs(v))
+        // Moving left (negative v) moves p toward 1; moving right (positive v) moves p toward 0.
+        val toward = if (target > p) -v else v
+        go(target, atMs, p, if (toward > 0f) toward else 0f)
     }
 
     /** In or out from where it stands, by itself. */
     fun show(on: Boolean, nowMs: Long) = go(if (on) 1f else 0f, nowMs, position(nowMs), 0f)
 
     /** Shut, now. */
-    fun reset() { held = false; settling = false; from = 0f; to = 0f }
+    fun reset() { held = false; settling = false; from = 0f; to = 0f; settleVelocity = 0f }
 
     private fun go(target: Float, nowMs: Long, p: Float, speedPx: Float) {
         from = p; to = target
-        if (abs(target - p) < 0.001f) { settling = false; return }
-        // Its own pace, not the control centre's: that one's floor and speed cap made every
-        // flick here take the longest settle there is (the owner, 2026-11-15: "pretty slow").
-        // As the pages' (PanelPager): a harder flick lands sooner, a whole width never under
-        // FLUNG_MIN_MS, and a release with no speed takes its share of SETTLE_MS.
+        if (abs(target - p) < 0.001f) { settling = false; settleVelocity = 0f; return }
         val way = abs(target - p)
-        val longest = maxOf(MIN_MS, SETTLE_MS * way)
-        lengthMs = (if (speedPx <= 0f) longest
-        else (FLUNG * way * width / speedPx).coerceIn(maxOf(MIN_MS, FLUNG_MIN_MS * way), longest)).toLong()
+        val capped = minOf(speedPx.coerceAtLeast(0f), ControlCenter.SPEED_MAX)
+        lengthMs = ControlCenter.settleMs(way * width, capped)
+        val dir = if (target > p) 1f else -1f
+        settleVelocity = dir * (capped / width)
         startMs = nowMs
         settling = true
     }

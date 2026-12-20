@@ -85,6 +85,37 @@ class SheetMotion {
     }
 
     /**
+     * Interactive position for parallel mid-flight taps & page swipes (flagship behavior):
+     * returns the live position whenever the drawer is heading open and past 35% arrival,
+     * even while its opening spring is still settling.
+     */
+    fun interactiveAt(nowMs: Long): Float? {
+        if (!heading) return null
+        return when (phase) {
+            Phase.OPEN -> target
+            Phase.SETTLING -> {
+                val p = position(nowMs)
+                if (PortalSheet.progress(p) >= 0.35f) p else null
+            }
+            Phase.HELD -> {
+                if (dragging) null
+                else if (PortalSheet.progress(base) >= 0.35f) base else null
+            }
+            Phase.SHUT -> null
+        }
+    }
+
+    /** Live spring velocity (panel units/ms, up positive) before interrupting a settle. */
+    private var heldVelocity = 0f
+
+    /** Current instantaneous velocity (up positive, panel units/ms). */
+    fun currentVelocity(nowMs: Long): Float = when (phase) {
+        Phase.SETTLING -> Spring.velocityAt(from, target, settleVelocity, nowMs - startMs, settleMs)
+        Phase.HELD -> if (dragging) -speed.at(nowMs) else heldVelocity
+        else -> 0f
+    }
+
+    /**
      * New stops (the guest came or went while it was up). A target no longer among them
      * gives way to the nearest one that is: a sheet scrolled to a slider that has gone
      * scrolls back, open.
@@ -101,8 +132,11 @@ class SheetMotion {
         }
     }
 
-    /** A finger on it: it stops where it is. */
+    /** A finger on it: it stops where it is, remembering its live velocity for smooth resumption. */
     fun hold(nowMs: Long) {
+        heldVelocity = if (phase == Phase.SETTLING) {
+            Spring.velocityAt(from, target, settleVelocity, nowMs - startMs, settleMs)
+        } else 0f
         val h = at(nowMs)
         if (phase == Phase.SHUT) target = 0f
         base = h
@@ -152,20 +186,24 @@ class SheetMotion {
         return to
     }
 
-    /** Held but not dragged (a tap mid-settle, a drag that moved something else): on to where it was going. */
-    fun resume(nowMs: Long) = settle(target, nowMs)
+    /** Held but not dragged (a tap mid-settle, a drag that moved something else): on to where it was going, preserving velocity. */
+    fun resume(nowMs: Long) = settle(target, nowMs, velocity = -heldVelocity)
 
     /**
      * Go to [to] from where it is at [nowMs], carrying on at [velocity] (panel units a ms,
      * down positive) if it was moving that way. Already there: at rest at once.
      */
     fun settle(to: Float, nowMs: Long, velocity: Float = 0f) {
+        val carriedUp = if (velocity == 0f && phase == Phase.SETTLING) {
+            Spring.velocityAt(from, target, settleVelocity, nowMs - startMs, settleMs)
+        } else -velocity
         from = position(nowMs)
         target = to
         dragging = false
+        heldVelocity = 0f
         if (abs(to - from) < 0.5f) { rest(to); return }
-        val toward = if (to > from) -velocity else velocity
-        settleVelocity = (-velocity).coerceIn(-ControlCenter.SPEED_MAX, ControlCenter.SPEED_MAX)
+        val toward = if (to > from) carriedUp else -carriedUp
+        settleVelocity = carriedUp.coerceIn(-ControlCenter.SPEED_MAX, ControlCenter.SPEED_MAX)
         settleMs = ControlCenter.settleMs(abs(to - from), toward)
         startMs = nowMs
         phase = Phase.SETTLING

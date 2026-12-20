@@ -14,6 +14,8 @@ import android.text.TextUtils
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
+import dev.kb896.aiusage.data.GlassElementKey
+import dev.kb896.aiusage.data.GlassElementOverride
 import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
@@ -93,6 +95,9 @@ class ShellNotices(
     /** The notifications' look as it is: for a button drawn as theirs elsewhere (ShotPolaroid's bin). */
     fun lookNow(): NoticeCard.Look = look
 
+    @Volatile private var seeThrough = false
+    @Volatile private var elementOverrides: Map<String, GlassElementOverride> = emptyMap()
+
     /** The panel's theme, Glass settings' style, Material You palette, and notification colours. */
     fun theme(
         theme: PanelTheme,
@@ -100,9 +105,23 @@ class ShellNotices(
         text: Int,
         ground: Int,
         palette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
+        glassEnabled: Boolean = true,
+        seeThrough: Boolean = false,
+        elements: Map<String, GlassElementOverride> = emptyMap(),
     ) {
-        look = NoticeCard.Look(theme, text, ground, SheetTint.of(theme.isGlass, style), palette)
+        this.seeThrough = seeThrough
+        this.elementOverrides = elements
+        look = NoticeCard.Look(theme, text, ground, SheetTint.of(theme.isGlass && glassEnabled, style), palette, style, glassEnabled)
         overlay?.changed()
+    }
+
+    private fun lookFor(key: String?): NoticeCard.Look {
+        val base = look
+        if (key == null) return base
+        val ov = elementOverrides[key] ?: return base
+        val enabled = base.glassEnabled && ov.enabled
+        val style = if (ov.custom) ov.style else base.style
+        return NoticeCard.Look(base.theme, base.text, base.ground, SheetTint.of(base.theme.isGlass && enabled, style), base.palette, style, enabled)
     }
 
 
@@ -240,7 +259,7 @@ class ShellNotices(
         overlay?.let { return it }
         synchronized(making) {
             overlay?.let { return it }
-            val made = runCatching { ShellOverlay(layerStack(), geometry(), "notices", "notices", Drawing(), z = ShellLayer.Z_PANES) }
+            val made = runCatching { ShellOverlay(layerStack(), geometry(), "notices", "notices", Drawing(), z = ShellLayer.Z_PANES, captureBackdrop = true) }
                 .onFailure { Log.w(TAG, "notices: no sheet: ${it.message}") }.getOrNull() ?: return null
             made.onProgress = onProgress
             overlay = made
@@ -344,9 +363,21 @@ class ShellNotices(
             val rect = RectF()
             return ShellOverlay.Painter { canvas, progress ->
                 val f = face ?: return@Painter false
+                val rear = geometry()
+                val o = overlay
+                val l = look
+                val bgNode = if (seeThrough) {
+                    o?.backdropNode ?: o?.blurredBackdropNode
+                } else {
+                    o?.blurredBackdropNode ?: o?.backdropNode
+                }
+                val bgLum = o?.backdropLuminance
+                val bgMean = o?.backdropMeanLuminance ?: 0.5f
+                card.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, l.style)
+                clearCard.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, l.style)
                 // Interactive from the start of the pull, with smoothstep arrival.
                 val arrive = if (sideSliding) 1f else Arrival.of(progress)
-                val left = geometry().cutoutUnits + 10f
+                val left = rear.cutoutUnits + 10f
                 val right = NoticeShade.RIGHT
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
                     canvas.saveLayerAlpha(null, (sideAlpha.coerceIn(0f, 1f) * 255).toInt())
@@ -371,9 +402,8 @@ class ShellNotices(
                 }
                 for ((idx, r) in rows.withIndex()) {
                     val cardArrive = if (sideSliding) 1f else {
-                        val delay = (idx.coerceAtMost(4)) * 0.06f
-                        val c = ((progress - Arrival.FADE_FROM - delay) / (1f - Arrival.FADE_FROM - delay)).coerceIn(0f, 1f)
-                        c * c * (3f - 2f * c)
+                        val delay = (idx.coerceAtMost(4)) * 0.03f
+                        ((progress - Arrival.FADE_FROM - delay) / (1f - Arrival.FADE_FROM - delay)).coerceIn(0f, 1f)
                     }
                     val alpha = cardArrive * r.alpha
                     if (alpha <= 0.004f || r.height < 1f) continue
@@ -386,11 +416,12 @@ class ShellNotices(
                     val s = 0.84f + 0.16f * cardArrive
                     canvas.scale(s, s, (left + right) / 2f, NoticeShade.ROW_H / 2f)
                     rect.set(left, 0f, right, NoticeShade.ROW_H)
-                    card.draw(canvas, rect, shown(r.item), alpha, square = false, screenTop = drawTop, look = look)
+                    val rowLook = lookFor(GlassElementKey.notifSlot(idx))
+                    card.draw(canvas, rect, shown(r.item), alpha, square = false, screenTop = drawTop, look = rowLook)
                     canvas.restore()
                 }
                 clear?.let { c ->
-                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arrive), look)
+                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arrive), lookFor(GlassElementKey.NOTIF_CLEAR))
                 }
                 canvas.restoreToCount(alphaLayer)
                 moving || sideSliding
@@ -509,7 +540,7 @@ class ShellNotices(
         private fun dragFrame(now: Long): BannerDragFrame = synchronized(state) {
             if (!settling) return@synchronized BannerDragFrame(dragX, dragY, 1f, false)
             val progress = ((now - settleStartedAt).toFloat() / DRAG_SETTLE_MS).coerceIn(0f, 1f)
-            val eased = progress * progress * (3f - 2f * progress)
+            val eased = Spring.unit(progress)
             val x = settleFromX + (settleToX - settleFromX) * eased
             val y = settleFromY + (settleToY - settleFromY) * eased
             if (progress >= 1f) {
@@ -624,6 +655,8 @@ class ShellNotices(
                 var alpha = -1f
                 val madeAt = SystemClock.uptimeMillis()
                 var turning = false
+                var captured: ShellOverlay.CapturedBackdrop? = null
+                try {
                 while (!Thread.currentThread().isInterrupted) {
                     val (it, was, turn) = synchronized(state) {
                         val t = BannerTime.turn(SystemClock.uptimeMillis() - turnedAt)
@@ -631,12 +664,16 @@ class ShellNotices(
                         Triple(item, before, t)
                     }
                     if (it == null) break
-                    val l = look
+                    val l = lookFor(GlassElementKey.NOTIF_BANNER)
                     // DRAWN ONCE, where it rests, and the layer moved: so the blur under it, which is
                     // the layer's, goes with the card rather than staying where the card will be.
                     if (it !== drawn || l !== drawnLook || was != null || turning) {
                         // Once more after the turn ends: the last frame is the new one alone.
                         turning = was != null
+                        val bannerGlass = l.surfaceTheme.isGlass
+                        if (bannerGlass && captured == null) {
+                            captured = ShellOverlay.captureBackdropOnce(listOf(sc, blocker), makeBlurred = false, dim = 0f)
+                        }
                         // Where the panel's own strip stood: off the top and right edges under
                         // ORIGINAL, a pane inside the glass's margin under GLASS.
                         val left = rear.cutoutUnits + 10f
@@ -647,21 +684,39 @@ class ShellNotices(
                         try {
                             c.drawColor(0, PorterDuff.Mode.CLEAR)
                             c.scale(rear.fitX, rear.fitY)
-                            card.draw(
-                                c, rect, shown(it), 1f, square = !rounded, screenTop = rect.top, look = l,
-                                from = was?.let(::shown), turn = turn,
-                            )
+                            synchronized(ShellOverlay.DRAW) {
+                                card.beginFrame(
+                                    backdrop = if (bannerGlass) captured?.sharp else null,
+                                    luminance = if (bannerGlass) captured?.luminance else null,
+                                    meanLuminance = captured?.meanLuminance ?: 0.5f,
+                                    scaleX = rear.fitX,
+                                    scaleY = rear.fitY,
+                                    style = l.style,
+                                    local = false,
+                                )
+                                card.draw(
+                                    c, rect, shown(it), 1f, square = !rounded, screenTop = rect.top, look = l,
+                                    from = was?.let(::shown), turn = turn,
+                                )
+                            }
                         } finally { surface.unlockCanvasAndPost(c) }
-                        // A LITTLE BLUR under the card, cut to it: what is behind it, text above all,
-                        // no longer reads through it. SurfaceFlinger's, so it costs this nothing a frame.
+                        // Under GLASS with a captured rear backdrop, GlassPainter renders real AGSL
+                        // blur + refraction strictly inside the asymmetric concentric path (no
+                        // uniform-radius SurfaceFlinger blur corner bleed). Fallback blur only when
+                        // unbacked; never blur opaque themes.
                         SurfaceControl.Transaction().use { tx ->
                             val crop = android.graphics.Rect(
                                 Math.round(rect.left * rear.fitX), Math.round(rect.top * rear.fitY),
                                 Math.round(rect.right * rear.fitX), Math.round(rect.bottom * rear.fitY),
                             )
                             tx.setCrop(sc, crop).setCrop(blocker, crop)
-                            ShellOverlay.roundCorners(tx, sc, RearThemeLook.noticeRadius(l.theme) * rear.fitX)
-                            ShellOverlay.blurUnder(tx, sc, BANNER_BLUR_PX)
+                            if (bannerGlass && captured == null) {
+                                ShellOverlay.roundCorners(tx, sc, RearThemeLook.noticeRadius(l.theme) * rear.fitX)
+                                ShellOverlay.blurUnder(tx, sc, BANNER_BLUR_PX)
+                            } else {
+                                ShellOverlay.roundCorners(tx, sc, 0f)
+                                ShellOverlay.blurUnder(tx, sc, 0)
+                            }
                             tx.apply()
                         }
                         drawn = it
@@ -721,6 +776,9 @@ class ShellNotices(
                     val nap = if (shown < 1f || turning || drag.settling) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
                     synchronized(state) { if (before == null && !dragging) state.wait(nap) }
                 }
+                } finally {
+                    captured?.dispose()
+                }
             } catch (_: InterruptedException) {
             } catch (e: Throwable) {
                 Log.w(TAG, "notice banner stopped: ${e.message}")
@@ -746,7 +804,7 @@ class ShellNotices(
         const val BANNER_BLUR_PX = 30
         /** The longest a banner waits for the rear to light before its time starts anyway. */
         private const val LIT_WAIT_MS = 1_500L
-        private const val DRAG_SETTLE_MS = 190L
+        private const val DRAG_SETTLE_MS = 160L
         private const val FRAME_MS = 16L
         private const val IDLE_MS = 100L
 

@@ -73,15 +73,31 @@ float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
 
 float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
-    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
-        return sign(coord) * normalize(max(cornerCoord, 0.0));
-    } else {
-        float gradX = step(cornerCoord.y, cornerCoord.x);
-        return sign(coord) * float2(gradX, 1.0 - gradX);
+    if (cornerCoord.x > 0.0 || cornerCoord.y > 0.0) {
+        float2 q = max(cornerCoord, 0.0);
+        float l = length(q);
+        if (l > 0.0001) {
+            return sign(coord) * (q / l);
+        }
     }
+    float gradX = step(cornerCoord.y, cornerCoord.x);
+    return sign(coord) * float2(gradX, 1.0 - gradX);
+}
+
+// Smooth interior normal for large refractive panes: grows its sampling radius smoothly with
+// interior depth so the 45-degree corner miter crease completely vanishes on large cards & tiles.
+float2 smoothGradSdRoundedRect(float2 coord, float2 halfSize, float radius, float sd) {
+    float eps = clamp(-sd * 0.60 + 1.0, 1.0, 26.0);
+    float dx = sdRoundedRect(coord + float2(eps, 0.0), halfSize, radius)
+             - sdRoundedRect(coord - float2(eps, 0.0), halfSize, radius);
+    float dy = sdRoundedRect(coord + float2(0.0, eps), halfSize, radius)
+             - sdRoundedRect(coord - float2(0.0, eps), halfSize, radius);
+    float2 g = float2(dx, dy);
+    float gl = length(g);
+    return gl > 0.0001 ? (g / gl) : float2(0.0, 1.0);
 }"""
 
-    /** The lens itself: bend the backdrop near the edge, pass it through in the middle. */
+    /** HyperOS 4 uniform all-around optical refraction lens: smooth curving on all 4 sides & corners. */
     private const val REFRACTION = """
 uniform shader content;
 
@@ -91,50 +107,66 @@ uniform float4 cornerRadii;
 uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
+uniform float edgeMask;
+uniform float outlineStrength;
+layout(color) uniform half4 outlineColor;
+uniform float opaqueness;
+layout(color) uniform half4 opaqueColor;
 
 $SDF
 
 float circleMap(float x) {
-    float c = clamp(x, 0.0, 0.96);
-    return 1.0 - sqrt(1.0 - c * c * 0.92);
+    float c = clamp(x, 0.0, 0.985);
+    return 1.0 - sqrt(max(0.0, 1.0 - c * c));
+}
+
+half4 applyGlassOpaque(half4 color, float edgeFrac) {
+    float opq = clamp(opaqueness, 0.0, 1.0);
+    if (opq > 0.002) {
+        // Keep a subtle refracted rim whisper along the curved bevel while matching exact slider opaqueness.
+        float bevelKeep = 1.0 - 0.22 * edgeFrac * (1.0 - opq);
+        color.rgb = mix(color.rgb, opaqueColor.rgb, half(opq * bevelKeep));
+    }
+    return color;
 }
 
 half4 main(float2 coord) {
-    if (refractionHeight <= 0.001) {
-        return content.eval(coord);
-    }
     float2 halfSize = size * 0.5;
     float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-
+    float radius = min(radiusAt(centeredCoord, cornerRadii), min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
-    if (-sd >= refractionHeight) {
-        return content.eval(coord);
+    float aa = edgeMask > 0.5 ? (1.0 - smoothstep(-0.85, 0.85, sd)) : 1.0;
+    if (aa <= 0.001) {
+        return half4(0.0);
     }
-    sd = min(sd, 0.0);
-
-    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+    if (refractionHeight <= 0.001 || -sd >= refractionHeight) {
+        return applyGlassOpaque(content.eval(coord), 0.0) * aa;
+    }
+    float sdClamped = min(sd, 0.0);
+    float edgeFrac = clamp(1.0 - (-sdClamped / refractionHeight), 0.0, 1.0);
+    float smoothFrac = edgeFrac * edgeFrac * (3.0 - 2.0 * edgeFrac);
+    float curve = circleMap(smoothFrac * 0.95);
+    float d = curve * refractionAmount;
+    // Smooth seam-free normal across all 4 sides, corners, and interior diagonals.
+    float2 grad = smoothGradSdRoundedRect(centeredCoord, halfSize, radius, sdClamped);
 
     float2 refractedCoord = coord + d * grad;
-    return content.eval(refractedCoord);
+    half4 color = applyGlassOpaque(content.eval(refractedCoord), smoothFrac);
+    // Physical optical bevel catchlight + Fresnel depth inside the curved glass (matches glass clock).
+    float specTop = pow(clamp(dot(grad, float2(-0.45, -0.89)), 0.0, 1.0), 2.2);
+    float specBot = pow(clamp(dot(grad, float2(0.45, 0.89)), 0.0, 1.0), 3.0) * 0.45;
+    float shoulder = smoothstep(0.18, 0.94, smoothFrac);
+    float outScale = clamp(outlineStrength, 0.0, 2.0);
+    color.rgb *= 1.0 - 0.11 * shoulder * (1.0 - specTop) + 0.16 * specTop * shoulder * outScale;
+    float rimEdge = smoothstep(0.74, 0.99, smoothFrac);
+    float glint = (0.24 * specTop + 0.11 * specBot + 0.035 * rimEdge) * shoulder * outScale;
+    color.rgb += outlineColor.rgb * half(glint);
+    return color * aa;
 }"""
 
     /**
-     * The lens again, split into colours.
-     *
-     * THE HELD LOOK. In the reference component a thumb at rest is blurred and barely
-     * lensed; pressed and held, the blur goes to nothing and the lens comes fully on WITH
-     * chromatic aberration — the edges split into red through purple the way a real
-     * bevelled edge does. That is the state worth borrowing here, because these thumbs are
-     * never actually held: they are readings, and a reading that permanently looked like
-     * it was mid-gesture would be a lie, while one that permanently looks like the most
-     * solid state of the control is just what the control is.
-     *
-     * The bands are sampled at fractions of one displacement rather than as a real
-     * spectrum, which is the whole trick: seven taps, weighted so they sum back to white
-     * in the middle and separate only where the displacement is large — at the edges.
+     * HyperOS 4 uniform all-around optical refraction + prismatic dispersion:
+     * bends and splits light evenly across ALL 4 sides and ALL 4 corners (never corner-only).
      */
     internal const val DISPERSION = """
 uniform shader content;
@@ -146,34 +178,50 @@ uniform float refractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
 uniform float chromaticAberration;
+uniform float edgeMask;
+uniform float outlineStrength;
+layout(color) uniform half4 outlineColor;
+uniform float opaqueness;
+layout(color) uniform half4 opaqueColor;
 
 $SDF
 
 float circleMap(float x) {
-    float c = clamp(x, 0.0, 0.96);
-    return 1.0 - sqrt(1.0 - c * c * 0.92);
+    float c = clamp(x, 0.0, 0.985);
+    return 1.0 - sqrt(max(0.0, 1.0 - c * c));
+}
+
+half4 applyGlassOpaque(half4 color, float edgeFrac) {
+    float opq = clamp(opaqueness, 0.0, 1.0);
+    if (opq > 0.002) {
+        float bevelKeep = 1.0 - 0.22 * edgeFrac * (1.0 - opq);
+        color.rgb = mix(color.rgb, opaqueColor.rgb, half(opq * bevelKeep));
+    }
+    return color;
 }
 
 half4 main(float2 coord) {
-    if (refractionHeight <= 0.001) {
-        return content.eval(coord);
-    }
     float2 halfSize = size * 0.5;
     float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-
+    float radius = min(radiusAt(centeredCoord, cornerRadii), min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
-    if (-sd >= refractionHeight) {
-        return content.eval(coord);
+    float aa = edgeMask > 0.5 ? (1.0 - smoothstep(-0.85, 0.85, sd)) : 1.0;
+    if (aa <= 0.001) {
+        return half4(0.0);
     }
-    sd = min(sd, 0.0);
-
-    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
+    if (refractionHeight <= 0.001 || -sd >= refractionHeight) {
+        return applyGlassOpaque(content.eval(coord), 0.0) * aa;
+    }
+    float sdClamped = min(sd, 0.0);
+    float edgeFrac = clamp(1.0 - (-sdClamped / refractionHeight), 0.0, 1.0);
+    float smoothFrac = edgeFrac * edgeFrac * (3.0 - 2.0 * edgeFrac);
+    float curve = circleMap(smoothFrac * 0.95);
+    float d = curve * refractionAmount;
+    float2 grad = smoothGradSdRoundedRect(centeredCoord, halfSize, radius, sdClamped);
 
     float2 refractedCoord = coord + d * grad;
-    float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
+    // Uniform 360-degree prismatic dispersion around the entire edge, never vanishing on straight sides.
+    float dispersionIntensity = chromaticAberration * 0.36 * curve;
     float2 dispersedCoord = d * grad * dispersionIntensity;
 
     half4 color = half4(0.0);
@@ -210,19 +258,27 @@ half4 main(float2 coord) {
     color.b += purple.b / 3.0;
     color.a += purple.a / 7.0;
 
-    return color;
+    color = applyGlassOpaque(color, smoothFrac);
+
+    float specTop = pow(clamp(dot(grad, float2(-0.45, -0.89)), 0.0, 1.0), 2.2);
+    float specBot = pow(clamp(dot(grad, float2(0.45, 0.89)), 0.0, 1.0), 3.0) * 0.45;
+    float shoulder = smoothstep(0.18, 0.94, smoothFrac);
+    float outScale = clamp(outlineStrength, 0.0, 2.0);
+    color.rgb *= 1.0 - 0.11 * shoulder * (1.0 - specTop) + 0.16 * specTop * shoulder * outScale;
+    float rimEdge = smoothstep(0.74, 0.99, smoothFrac);
+    float glint = (0.24 * specTop + 0.11 * specBot + 0.035 * rimEdge) * shoulder * outScale;
+    color.rgb += outlineColor.rgb * half(glint);
+    return color * aa;
 }"""
 
     /**
-     * The ambient rim: lit on one side, dark on the other, no colour of its own.
-     *
-     * What the reference puts on a thumb while it is held, where the flat white rim goes
-     * on a card. It is the difference between a sheet of glass, which has an edge, and a
-     * bevelled object, which has a lit side and a shaded one.
+     * HyperOS 4 uniform 360-degree luminous glass bevel for held thumbs & rounded controls
+     * (even luminous rim all around with subtle natural top-edge lift, no dark dead halves).
      */
     internal const val AMBIENT = """
 uniform float2 size;
 uniform float4 cornerRadii;
+layout(color) uniform half4 color;
 uniform float angle;
 uniform float falloff;
 
@@ -231,24 +287,19 @@ $SDF
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
     float2 centeredCoord = coord - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
+    float radius = min(radiusAt(centeredCoord, cornerRadii), min(halfSize.x, halfSize.y));
 
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
-    float2 normal = float2(cos(angle), sin(angle));
-    float d = dot(grad, normal);
-    float intensity = pow(abs(d), falloff);
-    float t = step(0.0, d);
-    return half4(t, t, t, 1.0) * intensity;
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, radius);
+    float topLift = clamp(-grad.y * 0.5 + 0.5, 0.0, 1.0);
+    float bounce = pow(clamp(grad.y * 0.5 + 0.5, 0.0, 1.0), 2.5) * 0.35;
+    float cornerSheen = abs(grad.x * grad.y) * 0.25;
+    float intensity = 0.24 + 0.56 * pow(topLift, 1.4) + bounce + cornerSheen;
+    return color * clamp(intensity, 0.0, 1.0);
 }"""
 
     /**
-     * The lit edge: a rim that catches the light from one direction.
-     *
-     * Drawn OVER the pane rather than being part of the refraction, because it is not
-     * something the backdrop does — it is the pane's own surface catching a light that
-     * does not otherwise exist on this panel. Without it a glass element over a dark
-     * backdrop has no border at all, and reads as a smudge rather than as an object.
+     * HyperOS 4 smooth 360-degree crystalline edge catchlight: catches ambient light naturally
+     * across all 4 edges and corners without looking like a flat painted outline.
      */
     internal const val HIGHLIGHT = """
 uniform float2 size;
@@ -262,14 +313,14 @@ $SDF
 half4 main(float2 coord) {
     float2 halfSize = size * 0.5;
     float2 centeredCoord = coord - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
+    float radius = min(radiusAt(centeredCoord, cornerRadii), min(halfSize.x, halfSize.y));
 
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
-    float2 normal = float2(cos(angle), sin(angle));
-    float d = dot(grad, normal);
-    float intensity = pow(abs(d), falloff);
-    return color * intensity;
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, radius);
+    float topLift = clamp(-grad.y * 0.5 + 0.5, 0.0, 1.0);
+    float bounce = pow(clamp(grad.y * 0.5 + 0.5, 0.0, 1.0), 2.5) * 0.35;
+    float cornerSheen = abs(grad.x * grad.y) * 0.28;
+    float intensity = 0.28 + 0.52 * pow(topLift, 1.4) + bounce + cornerSheen;
+    return color * clamp(intensity, 0.0, 1.0);
 }"""
 
     /**
@@ -299,6 +350,8 @@ uniform float halfThickness;
 uniform float refractionHeight;
 uniform float refractionAmount;
 layout(color) uniform half4 tint;
+uniform float opaqueness;
+layout(color) uniform half4 opaqueColor;
 
 float sdRing(float2 p, float r, float t) {
     return abs(length(p) - r) - t;
@@ -340,6 +393,13 @@ half4 main(float2 coord) {
         float2 grad = gradSdRing(p, ringRadius);
         color = content.eval(coord + d * grad) * aa;
     }
+    // Unified opaqueness synced identically with panes and SDF glass typography.
+    float opq = clamp(opaqueness, 0.0, 1.0);
+    if (opq > 0.002) {
+        float edgeFrac = clamp(1.0 - (-min(sd, 0.0) / max(refractionHeight, 0.001)), 0.0, 1.0);
+        float bevelKeep = 1.0 - 0.22 * edgeFrac * (1.0 - opq);
+        color.rgb = mix(color.rgb, opaqueColor.rgb * aa, half(opq * bevelKeep));
+    }
     // The backdrop's own tint, for a band with none of its own — the same thing the
     // buttons get, and for the same reason: clear glass has nothing to show over black.
     // Premultiplied by coverage, like everything else here.
@@ -368,7 +428,12 @@ uniform float2 size;
 uniform float2 sdfTexSize;
 uniform float refractionHeight;
 uniform float lightAngle;
+uniform float chromaticAberration;
+uniform float outlineStrength;
+layout(color) uniform half4 outlineColor;
 layout(color) uniform half4 tint;
+uniform float opaqueness;
+layout(color) uniform half4 opaqueColor;
 
 float circleMap(float x) {
     float c = clamp(x, 0.0, 0.96);
@@ -376,53 +441,76 @@ float circleMap(float x) {
 }
 
 half4 main(float2 coord) {
-    half2 p = coord / size * sdfTexSize;
+    float2 p = coord / size * sdfTexSize;
     if (p.x < 0.0 || p.y < 0.0 || p.x >= sdfTexSize.x || p.y >= sdfTexSize.y) {
         return half4(0.0);
     }
     half4 v = sdfTex.eval(p);
-    float sd = v.r * 2.0 - 1.0;
-    v.a = smoothstep(0.5, 1.0, v.a);
-    if (v.a <= 0.0) {
+    float alpha = clamp(float(v.a), 0.0, 1.0);
+    if (alpha <= 0.003) {
         return half4(0.0);
     }
-    if (v.a < 1.0) {
-        sd = 0.0;
-    }
-    float2 n0 = sdfTex.eval(p).gb * 2.0 - 1.0;
-    float2 n1 = sdfTex.eval(p + float2(0.75, 0.0)).gb * 2.0 - 1.0;
-    float2 n2 = sdfTex.eval(p - float2(0.75, 0.0)).gb * 2.0 - 1.0;
-    float2 n3 = sdfTex.eval(p + float2(0.0, 0.75)).gb * 2.0 - 1.0;
-    float2 n4 = sdfTex.eval(p - float2(0.0, 0.75)).gb * 2.0 - 1.0;
-    float2 nSum = n0 + n1 + n2 + n3 + n4;
-    float2 normal = length(nSum) > 0.001 ? normalize(nSum) : float2(0.0, 1.0);
-    float intensity = refractionHeight > 0.001 ? circleMap(1.0 - min(1.0, -sd * 1.3)) : 0.0;
-    float2 refractedCoord = coord - intensity * refractionHeight * normal;
-    half4 color = content.eval(refractedCoord) * v.a;
-    float2 lightDir = float2(cos(lightAngle * 3.1415926 / 180.0), sin(lightAngle * 3.1415926 / 180.0));
-    float bevelIntensity = clamp(dot(normal, lightDir), 0.0, 1.0);
-    color.rgb *= 1.0 + 0.75 * intensity * bevelIntensity;
-    color.rgb += half3(0.24 * intensity * bevelIntensity * v.a);
+    float sd = float(v.r) * 2.0 - 1.0;
 
-    // A WASH OF THE LIQUID'S COLOUR, laid over the glass rather than mixed into it.
-    //
-    // This was tried once before at eighty-five per cent and it stopped reading as glass,
-    // which was a fault of the STRENGTH and not of the method: at that weight the wash is
-    // most of what you see, and the structure underneath — the highlight along the bevel,
-    // the panel bending through the middle — is averaged into a flat colour. At a fifth it
-    // is a film ON the glass, and everything the glass was doing still shows through it.
-    //
-    // Premultiplied by coverage, like the rest of this, so the wash stops at the letter's
-    // edge instead of laying a rectangle of colour over the margin.
-    //
-    // LIT FROM WITHIN: the colour itself, as bright as what the glass bends there and never
-    // below a floor. Over a dark panel a wash alone took the dark with it, and the figure read
-    // as a dim grey of its colour; here the light and dark of the glass, the bevel's highlight
-    // included, are the colour's own light and dark.
-    half lum = dot(color.rgb, half3(0.299, 0.587, 0.114)) / max(v.a, 0.001);
-    half3 lit = tint.rgb * clamp(0.62 + 0.75 * lum, 0.0, 1.35);
-    color.rgb = mix(color.rgb, lit * v.a, tint.a);
-    return color;
+    // Smooth bilinear normal over the supersampled distance field (eliminates facet jitter).
+    float stepTex = max(1.0, sdfTexSize.x / max(size.x, 1.0) * 0.65);
+    float2 n0 = float2(v.gb) * 2.0 - 1.0;
+    float2 n1 = float2(sdfTex.eval(p + float2(stepTex, 0.0)).gb) * 2.0 - 1.0;
+    float2 n2 = float2(sdfTex.eval(p - float2(stepTex, 0.0)).gb) * 2.0 - 1.0;
+    float2 n3 = float2(sdfTex.eval(p + float2(0.0, stepTex)).gb) * 2.0 - 1.0;
+    float2 n4 = float2(sdfTex.eval(p - float2(0.0, stepTex)).gb) * 2.0 - 1.0;
+    float2 nSum = n0 * 2.0 + n1 + n2 + n3 + n4;
+    float2 normal = length(nSum) > 0.001 ? normalize(nSum) : float2(0.0, -1.0);
+
+    // Smooth domed crystal profile: smoothly bends near curved shoulders, crystal clear inside.
+    float depth = clamp(-sd, 0.0, 1.0);
+    float edgeFactor = 1.0 - smoothstep(0.0, 0.88, depth);
+    float curve = refractionHeight > 0.001 ? circleMap(edgeFactor * 0.92) : 0.0;
+    float2 shift = curve * refractionHeight * normal;
+    float2 refractedCoord = coord - shift;
+
+    half4 color;
+    if (chromaticAberration > 0.02 && refractionHeight > 0.001) {
+        float2 disp = shift * (chromaticAberration * 0.24);
+        half4 rTap = content.eval(refractedCoord + disp);
+        half4 yTap = content.eval(refractedCoord + disp * 0.5);
+        half4 gTap = content.eval(refractedCoord);
+        half4 cTap = content.eval(refractedCoord - disp * 0.5);
+        half4 bTap = content.eval(refractedCoord - disp);
+        color = half4(
+            rTap.r * 0.55 + yTap.r * 0.45,
+            yTap.g * 0.25 + gTap.g * 0.50 + cTap.g * 0.25,
+            cTap.b * 0.45 + bTap.b * 0.55,
+            gTap.a
+        );
+    } else {
+        color = content.eval(refractedCoord);
+    }
+
+    // Transmissive glass tinting: preserves refracted light & depth through the tinted body.
+    half lum = dot(color.rgb, half3(0.299, 0.587, 0.114));
+    half3 transmitted = color.rgb * mix(half3(1.0), tint.rgb, half(0.65));
+    half3 litTint = tint.rgb * clamp(half(0.48) + half(0.72) * lum, half(0.0), half(1.28));
+    half3 glassBody = mix(transmitted, litTint, half(0.55));
+    color.rgb = mix(color.rgb, glassBody, tint.a);
+
+    // Unified opaqueness synced identically with Control Center, Notifications, and all glass panes.
+    float opq = clamp(opaqueness, 0.0, 1.0);
+    if (opq > 0.002) {
+        float bevelKeep = 1.0 - 0.22 * edgeFactor * (1.0 - opq);
+        color.rgb = mix(color.rgb, opaqueColor.rgb, half(opq * bevelKeep));
+    }
+
+    // Realistic physical glass specular & subtle depth shading ON TOP of opaqueness (NO flat outline).
+    float specTop = pow(clamp(dot(normal, float2(-0.45, -0.89)), 0.0, 1.0), 2.4);
+    float specBot = pow(clamp(dot(normal, float2(0.45, 0.89)), 0.0, 1.0), 3.2) * 0.42;
+    float shoulder = smoothstep(0.18, 0.86, edgeFactor) * smoothstep(0.0, 0.55, alpha);
+    float outScale = clamp(outlineStrength, 0.0, 2.0);
+    color.rgb *= 1.0 - 0.11 * shoulder * (1.0 - specTop) + 0.14 * specTop * shoulder * outScale;
+    float specGlint = (0.20 * specTop + 0.09 * specBot + 0.025 * shoulder) * shoulder * outScale;
+    color.rgb += outlineColor.rgb * half(specGlint);
+
+    return half4(color.rgb * half(alpha), half(alpha));
 }"""
 
     /**

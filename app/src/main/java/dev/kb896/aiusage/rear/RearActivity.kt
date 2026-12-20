@@ -70,6 +70,8 @@ class RearActivity : Activity() {
          * privileged part happens on the other side.
          */
         const val ACTION_OPEN_CAMERA = "dev.kb896.aiusage.OPEN_CAMERA"
+        const val ACTION_MAIN_SCREEN_SELECTED = "dev.kb896.aiusage.MAIN_SCREEN_SELECTED"
+        const val EXTRA_MAIN_SCREEN = "main_screen"
 
         /** Another app's notification, on its way to the panel. */
         const val ACTION_NOTIFICATION = "dev.kb896.aiusage.NOTIFICATION"
@@ -403,19 +405,19 @@ class RearActivity : Activity() {
         const val SLEEP_FALLBACK_MS = 30_000L
     }
 
-    /** Cap the rear panel at 60 Hz for all of AOD, including the lock slider and notification peek. */
+    /** Cap the rear panel at 60 Hz for AOD, and request full max refresh rate (120 Hz) when awake. */
     private fun updateAodRefreshRate() {
+        val modes = window.decorView.display?.supportedModes
+            ?.map { AodRefreshRate.Mode(it.modeId, it.refreshRate) }
+            .orEmpty()
         val desiredMode = if (inAod) {
-            val modes = window.decorView.display?.supportedModes
-                ?.map { AodRefreshRate.Mode(it.modeId, it.refreshRate) }
-                .orEmpty()
-            val mode = AodRefreshRate.highestModeAtOrBelow(modes, AOD_REFRESH_RATE_CAP) ?: run {
+            AodRefreshRate.highestModeAtOrBelow(modes, AOD_REFRESH_RATE_CAP) ?: run {
                 Log.w(TAG, "always-on: display has no supported mode at or below $AOD_REFRESH_RATE_CAP Hz; leaving refresh policy unchanged")
                 return
             }
-            mode
         } else {
-            null
+            modes.filter { it.refreshRate.isFinite() && it.refreshRate > 0f }
+                .maxByOrNull { it.refreshRate }
         }
         val attributes = window.attributes
         val targetModeId = desiredMode?.id ?: normalPreferredDisplayModeId
@@ -429,7 +431,7 @@ class RearActivity : Activity() {
         Log.i(
             TAG,
             "display refresh mode preference: " +
-                (desiredMode?.let { "AOD cap ${it.refreshRate} Hz (mode ${it.id})" } ?: "system default"),
+                (desiredMode?.let { "${if (inAod) "AOD cap" else "awake max"} ${it.refreshRate} Hz (mode ${it.id})" } ?: "system default"),
         )
     }
 
@@ -478,8 +480,11 @@ class RearActivity : Activity() {
                     announceHold()
                     dial.republishMirror()
                 }
-                // Somebody is using the portal sheet over the panel: not a panel to doze.
-                ACTION_PORTAL_POKE -> if (!inAod) armSleep()
+                // Somebody is using the portal sheet / shade over the panel: keep the screen held and re-arm timeout.
+                ACTION_PORTAL_POKE -> if (!inAod && !sleepStage.dimming && !awaitingDoze && !sleptByDoubleTap) {
+                    if (!holding && display?.state == android.view.Display.STATE_ON) holdScreen(true)
+                    armSleep()
+                }
                 ACTION_CLOSE_CONTROL_CENTER -> dial.closeControlCenter()
                 ACTION_CONTROL_CENTER_DRAG -> dial.dragControlCenter(
                     intent.getFloatExtra(EXTRA_CC_DY, 0f),
@@ -653,6 +658,13 @@ class RearActivity : Activity() {
         // report a failure on, and the camera either appears or it does not.
         dial.onCameraTap = {
             sendBroadcast(Intent(ACTION_OPEN_CAMERA).setPackage(packageName))
+        }
+        dial.onMainScreenSelected = { screenId ->
+            sendBroadcast(
+                Intent(ACTION_MAIN_SCREEN_SELECTED)
+                    .setPackage(packageName)
+                    .putExtra(EXTRA_MAIN_SCREEN, screenId),
+            )
         }
         // Same shape, same reason: the session lives in the main process, so a press
         // here is a message rather than an action. The panel does NOT optimistically
@@ -1020,12 +1032,30 @@ class RearActivity : Activity() {
         })
     }
 
+    private var touchActive = false
+
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         // Covered, a finger on the lens strip (the one part of the rear a private display's layer
         // leaves touches through to) is no finger on a page nobody can see: no paging, no double
         // tap's dim. A gesture is decided as it lands, and goes on as it began.
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) touchCovered = covered
         if (touchCovered) return true
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touchActive = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> touchActive = false
+        }
+        if (!inAod && !sleepStage.dimming && !aodSleepRequested) {
+            if (TouchHold.retake(
+                    holding = holding,
+                    lit = display?.state == android.view.Display.STATE_ON,
+                    dimming = sleepStage.dimming,
+                    lettingGo = awaitingDoze,
+                    sleptByDoubleTap = sleptByDoubleTap,
+                    inAod = inAod,
+                )
+            ) holdScreen(true)
+            armSleep()
+        }
         dial.toPanel(ev) // real pixels into panel units — the Pro Max's display is larger
         if (aodOn && inAod && dial.isLocked && !aodSleepRequested) {
             val onSliderBand = ev.actionMasked == MotionEvent.ACTION_DOWN && dial.lockBand().contains(ev.x, ev.y)
@@ -1184,7 +1214,7 @@ class RearActivity : Activity() {
     }
 
     private fun sleepAodAfterUnlockTimeout() {
-        if (!aodOn || !inAod) return
+        if (!aodOn || !inAod || aodSliderRevealed || dial.isLocked || touchActive) return
         requestAodSleep()
     }
 
@@ -1867,8 +1897,10 @@ class RearActivity : Activity() {
      * thirty seconds after it started.
      */
     private val sleepPanel = Runnable {
-        if (covered) return@Runnable
+        if (covered || inAod || sleepStage.dimming || awaitingDoze || sleptByDoubleTap) return@Runnable
         if (timeoutMs() <= 0L) return@Runnable
+        // Finger is currently down or Control Center is open: never time out mid-interaction.
+        if (touchActive || dial.controlCenterUp) { armSleep(); return@Runnable }
         // On the live activities' panel, and asked to stay: look again in another while.
         if (liveKeepAwake && !inAod && dial.liveShowing) { armSleep(); return@Runnable }
         // An alarm ringing or a call coming in: lit for as long as it is.
@@ -1896,7 +1928,7 @@ class RearActivity : Activity() {
      */
     private fun armSleep() {
         window.decorView.removeCallbacks(sleepPanel)
-        if (covered) return
+        if (covered || inAod) return
         val delayMs = timeoutMs()
         if (delayMs <= 0L) return
         window.decorView.postDelayed(sleepPanel, delayMs)

@@ -259,7 +259,10 @@ class ShotPolaroid(
             val (bx, by) = binCentre()
             c.save()
             c.scale(rear.fitX, rear.fitY)
-            card.drawClear(c, NoticeShade.Clear(bx, by, BIN_SIZE, binAlpha), l, bin = true)
+            synchronized(ShellOverlay.DRAW) {
+                card.beginFrame(null, scaleX = rear.fitX, scaleY = rear.fitY, style = l.style)
+                card.drawClear(c, NoticeShade.Clear(bx, by, BIN_SIZE, binAlpha), l, bin = true)
+            }
             c.restore()
         }
         // The flash, over the first moment.

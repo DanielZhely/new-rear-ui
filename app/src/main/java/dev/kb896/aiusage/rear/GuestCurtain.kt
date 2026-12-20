@@ -84,8 +84,10 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
     /**
      * HyperOS / iOS-style launch transition: expands smoothly from [iconRect] to [targetRect]
      * in panel coordinates, carrying [icon] before fading into the launched app.
+     * [startBlur] seeds the blur from the active sheet's blur (e.g. 64/200 = 0.32f) so there
+     * is zero unblurred flash when handing off from the app drawer.
      */
-    fun riseFromIcon(iconRect: RectF, targetRect: RectF, icon: Bitmap?) {
+    fun riseFromIcon(iconRect: RectF, targetRect: RectF, icon: Bitmap?, startBlur: Float = 0.32f) {
         val bg = sampleIconBg(icon)
         synchronized(lock) {
             morphActive = true
@@ -97,7 +99,7 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
             pending?.cancel(false)
             val n = now()
             morphStartMs = n
-            from = 0f; to = 1f; startMs = n; lengthMs = MORPH_BLUR_IN_MS
+            from = startBlur.coerceIn(0f, 1f); to = 1f; startMs = n; lengthMs = MORPH_BLUR_IN_MS
             pending = clock.schedule({ synchronized(lock) { holds = 0 }; clear() }, HOLD_MAX_MS, TimeUnit.MILLISECONDS)
         }
         if (!overlay.begin()) Log.i(TAG, "guest curtain: no layer for it — the change shows as it is")
@@ -248,13 +250,13 @@ class GuestCurtain(layerStack: Int, rear: RearGeometry) : ShellOverlay.Content {
     private companion object {
         const val TAG = "AiUsageRear"
         /** Up, the wait for the new app's first picture, and clear again. */
-        const val IN_MS = 80L
-        const val SETTLE_MS = 30L
-        const val OUT_MS = 110L
-        const val MORPH_BLUR_IN_MS = 140L
-        const val MORPH_IN_MS = 380L
-        const val MORPH_SETTLE_MS = 100L
-        const val MORPH_OUT_MS = 220L
+        const val IN_MS = 70L
+        const val SETTLE_MS = 25L
+        const val OUT_MS = 100L
+        const val MORPH_BLUR_IN_MS = 110L
+        const val MORPH_IN_MS = 290L
+        const val MORPH_SETTLE_MS = 35L
+        const val MORPH_OUT_MS = 180L
         /** A curtain nobody lets fall comes down after this. */
         const val HOLD_MAX_MS = 6_000L
         /** Its own dim at full, over the overlay's. */

@@ -12,6 +12,8 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.GlassElementKey
+import dev.kb896.aiusage.data.GlassElementOverride
 import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
@@ -82,9 +84,28 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
 
     /** The Glass settings' style (blur, curve, opaqueness, opaque color) for unbacked panes. */
     var glassStyle: GlassStyle? = null
+    /** Whether Liquid Glass refraction is enabled for App Drawer controls. */
+    var glassEnabled: Boolean = true
+    /** Per-element overrides for Panel/Resume, Front, Close buttons and App Drawer sliders. */
+    var elementOverrides: Map<String, GlassElementOverride> = emptyMap()
+
+    private fun elementGlassEnabled(key: String?): Boolean {
+        if (!theme.isGlass || !glassEnabled) return false
+        if (key == null) return true
+        return elementOverrides[key]?.enabled ?: true
+    }
+
+    private fun elementGlassStyle(key: String?): GlassStyle? {
+        if (key == null) return glassStyle
+        val ov = elementOverrides[key]
+        return if (ov != null && ov.custom) ov.style else glassStyle
+    }
 
     /** Captured rear display RenderNode in panel units, for blurring and refracting behind buttons. */
     var backdrop: RenderNode? = null
+    /** Outer canvas-to-panel scale so [GlassPainter] strips display scale when mapping into panel-space [backdrop]. */
+    var backdropScaleX: Float = 1f
+    var backdropScaleY: Float = 1f
 
     /**
      * The body of a clear pane at a rect. The panel's reacts to how bright it is behind
@@ -240,7 +261,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     ) {
         val arrived = Arrival.of(progress)
         if (arrived <= 0.004f) return
-        glass.beginFrame(canvas.width, canvas.height)
+        glass.beginFrame(Panel.WIDTH, Panel.HEIGHT, backdropScaleX, backdropScaleY)
         glass.configure(glassStyle)
         text.color = ink
         val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
@@ -339,10 +360,42 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         try {
             canvas.clipRect(l, 0f, r, h)
             if (!sides && top <= 0.001f) { block(canvas); return }
-            val layer = canvas.saveLayer(l, 0f, r, h, null)
-            block(canvas)
-            mask(canvas, l, contentLeft, sides, top, blurred = false)
-            canvas.restoreToCount(layer)
+            val recorder = canvas as? android.graphics.RecordingCanvas
+            if (recorder != null && sides && android.os.Build.VERSION.SDK_INT >= 33) {
+                content.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                val inner = content.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try {
+                    block(inner)
+                } finally {
+                    content.endRecording()
+                }
+                val lensRight = (contentLeft - PortalSheet.LENS_GAP).coerceAtLeast(l)
+                val blurStart = (lensRight + 42f).coerceAtMost(r)
+                val hShader = camProgBlurHShader
+                hShader.setFloatUniform("blurStart", blurStart)
+                hShader.setFloatUniform("rightEdge", r)
+                hShader.setFloatUniform("rightBand", EdgeFade.BAND)
+                val vShader = camProgBlurVShader
+                vShader.setFloatUniform("blurStart", blurStart)
+                vShader.setFloatUniform("rightEdge", r)
+                vShader.setFloatUniform("rightBand", EdgeFade.BAND)
+                val passH = RenderEffect.createRuntimeShaderEffect(hShader, "content")
+                val passV = RenderEffect.createRuntimeShaderEffect(vShader, "content")
+                content.setRenderEffect(RenderEffect.createChainEffect(passV, passH))
+                if (top > 0.001f) {
+                    val layer = canvas.saveLayer(l, 0f, r, h, null)
+                    recorder.drawRenderNode(content)
+                    mask(canvas, l, contentLeft, sides = false, top = top, blurred = false)
+                    canvas.restoreToCount(layer)
+                } else {
+                    recorder.drawRenderNode(content)
+                }
+            } else {
+                val layer = canvas.saveLayer(l, 0f, r, h, null)
+                block(canvas)
+                mask(canvas, l, contentLeft, sides, top, blurred = false)
+                canvas.restoreToCount(layer)
+            }
         } finally {
             canvas.restoreToCount(clip)
         }
@@ -395,8 +448,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     }
 
     private val content = RenderNode("portal-sheet-content")
-    private val blurredContent = RenderNode("portal-sheet-blurred")
-    private val blurEffect = RenderEffect.createBlurEffect(EdgeFade.BLUR, EdgeFade.BLUR, Shader.TileMode.DECAL)
+    private val camProgBlurHShader by lazy {
+        android.graphics.RuntimeShader(CAM_PROG_BLUR_H_AGSL)
+    }
+    private val camProgBlurVShader by lazy {
+        android.graphics.RuntimeShader(CAM_PROG_BLUR_V_AGSL)
+    }
     private val maskPaint = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val cachedSides = arrayOfNulls<Shader>(2)
     /** The draw left and content left [cachedSides] were made for. */
@@ -422,7 +479,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                 val r = buttonRect
                 r.set(b.left, b.top + dy, b.right, b.bottom + dy)
                 val close = i == 2
-                drawButton(canvas, r, if (close) 1f else if (pressed == i) 0.5f else 0f, close)
+                val btnKey = when (i) {
+                    0 -> GlassElementKey.PORTAL_PANEL
+                    1 -> GlassElementKey.PORTAL_FRONT
+                    else -> GlassElementKey.PORTAL_CLOSE
+                }
+                drawButton(canvas, r, if (close) 1f else if (pressed == i) 0.5f else 0f, close, elementKey = btnKey)
                 val app = if (i == 0 && !guestOnTop) guestIcon else null
                 val mark = if (app != null) PortalSheet.APP_MARK else PortalSheet.MARK_H
                 val name = ellipsize(buttonNames[i], PortalSheet.labelRoom(b, mark))
@@ -436,6 +498,10 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         if (dome != null) return
         // Every page any of which shows, each its stride across: the one the scroll is on,
         // and its neighbours either side (a page is no wider than what shows).
+        // During drawer arrival (g < 1), cascade rows with subtle organic stagger & parallax lift,
+        // and apply tactile press scale (0.90) to a held app icon.
+        val arriving = g < 0.996f
+        val baseProgress = ((g - Arrival.GROW_FROM) / (1f - Arrival.GROW_FROM)).coerceIn(0f, 1f)
         iconPaint.alpha = 255
         val nf = namesFraction(names, android.os.SystemClock.uptimeMillis())
         val baseTextAlpha = text.alpha
@@ -448,26 +514,49 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                 if (i < 0) return@forEachIndexed
                 // Wholly past the sides' fades: not drawn.
                 if (c.right + dx < drawLeft || c.left + dx > PortalSheet.PAGES_RIGHT) return@forEachIndexed
+                val row = layout.slots.count { it.top < c.top - 1f && kotlin.math.abs(it.left - c.left) < 1f }
+                val col = layout.slots.count { kotlin.math.abs(it.top - c.top) < 1f && it.left < c.left - 1f }
+                val itemG: Float
+                val itemLift: Float
+                val itemAlpha: Float
+                if (arriving) {
+                    val lag = (row * 0.024f + col * 0.008f).coerceAtMost(0.10f)
+                    val localT = ((baseProgress - lag) / (1f - lag)).coerceIn(0f, 1f)
+                    itemG = 0.84f + 0.16f * localT
+                    itemLift = (1f - localT) * 18f
+                    itemAlpha = localT
+                } else {
+                    itemG = 1f
+                    itemLift = 0f
+                    itemAlpha = 1f
+                }
+                if (itemAlpha <= 0.004f) return@forEachIndexed
+                val isAppPressed = pressed == PRESS_APP + i
+                val finalScale = itemG * (if (isAppPressed) 0.90f else 1f)
+                val finalDy = dy + itemLift
+                iconPaint.alpha = (255 * itemAlpha * (if (isAppPressed) 0.86f else 1f)).toInt().coerceIn(0, 255)
                 // The icon and its name, one piece.
-                grown(canvas, c.centerX + dx, c.centerY + dy, g) {
+                grown(canvas, c.centerX + dx, c.centerY + finalDy, finalScale) {
                     icons.getOrNull(i)?.let { bmp ->
                         val ic = PortalSheet.icon(c, nf)
-                        setSquareIconRect(iconRect, ic.left + dx, ic.top + dy, ic.right + dx, ic.bottom + dy, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
+                        setSquareIconRect(iconRect, ic.left + dx, ic.top + finalDy, ic.right + dx, ic.bottom + finalDy, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
                         canvas.drawBitmap(bmp, null, iconRect, iconPaint)
                     }
                     if (nf > 0.02f && i < labels.size) {
-                        text.alpha = (baseTextAlpha * nf).toInt().coerceIn(0, 255)
-                        if (nf < 0.99f) {
-                            val shA = (((SHADOW ushr 24) and 0xFF) * nf * nf).toInt().coerceIn(0, 255)
+                        val ta = (baseTextAlpha * nf * itemAlpha).toInt().coerceIn(0, 255)
+                        text.alpha = ta
+                        if (nf * itemAlpha < 0.99f) {
+                            val shA = (((SHADOW ushr 24) and 0xFF) * nf * nf * itemAlpha).toInt().coerceIn(0, 255)
                             text.setShadowLayer(4f, 0f, 1.5f, (SHADOW and 0x00FFFFFF) or (shA shl 24))
                         }
-                        canvas.drawText(ellipsizedAppLabel(i, labels, c.width - 8f), c.centerX + dx, PortalSheet.nameBaseline(c) + dy, text)
+                        canvas.drawText(ellipsizedAppLabel(i, labels, c.width - 8f), c.centerX + dx, PortalSheet.nameBaseline(c) + finalDy, text)
                         text.alpha = baseTextAlpha
-                        if (nf < 0.99f) text.setShadowLayer(4f, 0f, 1.5f, SHADOW)
+                        if (nf * itemAlpha < 0.99f) text.setShadowLayer(4f, 0f, 1.5f, SHADOW)
                     }
                 }
             }
         }
+        iconPaint.alpha = 255
         // Separator line between pinned apps and the rest, both ends fading out over a short span.
         layout.separatorX?.let { baseX ->
             val sx = baseX - page * layout.pageStride
@@ -510,7 +599,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             val m = text.fontMetrics
             val middle = -(m.ascent + m.descent) / 2f
             buttonRect.set(s.value.left, s.value.top + dy, s.value.right, s.value.bottom + dy)
-            drawButton(canvas, buttonRect, if (pressed == pressValue) 0.5f else 0f, false)
+            drawButton(canvas, buttonRect, if (pressed == pressValue) 0.5f else 0f, false, elementKey = GlassElementKey.PORTAL_SLIDER)
             canvas.drawText(ellipsize(look.label, buttonRect.width() - 12f), buttonRect.centerX(), buttonRect.centerY() + middle, text)
         }
     }
@@ -925,7 +1014,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private fun drawToggle(canvas: Canvas, t: PortalSheet.Toggle, dy: Float, g: Float, on: Boolean, pressed: Int) {
         grown(canvas, t.row.centerX, t.row.centerY + dy, g) {
             buttonRect.set(t.row.left, t.row.top + dy, t.row.right, t.row.bottom + dy)
-            drawButton(canvas, buttonRect, if (pressed == PRESS_TOGGLE) 0.5f else 0f, false)
+            drawButton(canvas, buttonRect, if (pressed == PRESS_TOGGLE) 0.5f else 0f, false, elementKey = GlassElementKey.PORTAL_SLIDER)
             val m = text.fontMetrics
             val room = t.knob.left - t.row.left - 2 * PortalSheet.BUTTON_PAD
             canvas.drawText(
@@ -997,7 +1086,35 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             canvas.drawRoundRect(buttonRect, ht / 2, ht / 2, buttonPaint)
             return
         }
-        drawButton(canvas, buttonRect, 0f, false, radius = ht / 2)
+        if (held && canvas is android.graphics.RecordingCanvas) {
+            val trackSource = glass.nextNode().apply {
+                setRenderEffect(null)
+                setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                val tc = beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                try {
+                    backdrop?.takeIf { it.hasDisplayList() }?.let { tc.drawRenderNode(it) }
+                    buttonPaint.style = Paint.Style.FILL
+                    fillRect.set(s.track.left, cy - th / 2, s.track.right, cy + th / 2)
+                    buttonPaint.color = RearThemeLook.trackColor(theme, palette)
+                    tc.drawRoundRect(fillRect, radius, radius, buttonPaint)
+                    fillRect.right = thumbX
+                    buttonPaint.color = RearThemeLook.accent(theme, palette)
+                    tc.drawRoundRect(fillRect, radius, radius, buttonPaint)
+                } finally {
+                    endRecording()
+                }
+            }
+            if (elementGlassEnabled(GlassElementKey.PORTAL_SLIDER)) {
+                glass.configure(elementGlassStyle(GlassElementKey.PORTAL_SLIDER))
+                glass.drawPane(canvas, buttonRect, ht / 2f, Glass.THUMB_TINT, source = trackSource, held = true, local = false)
+                glass.configure(glassStyle)
+                return
+            }
+            buttonPaint.color = 0xFFFFFFFF.toInt()
+            canvas.drawRoundRect(buttonRect, ht / 2f, ht / 2f, buttonPaint)
+            return
+        }
+        drawButton(canvas, buttonRect, 0f, false, radius = ht / 2, elementKey = GlassElementKey.PORTAL_SLIDER)
         // Plain white at rest, clear glass while held — GlassSlider's thumb.
         if (!held) {
             buttonPaint.color = 0xFFFFFFFF.toInt()
@@ -1051,26 +1168,33 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         radiusY: Float = radius,
         /** The oval in [rect]: a round key on a rear whose panel units are not square (PortalSheet.keypad). */
         oval: Boolean = false,
+        elementKey: String? = null,
     ): Boolean {
         buttonShape.rewind()
         if (oval) buttonShape.addOval(rect, Path.Direction.CW) else buttonShape.addRoundRect(rect, radius, radiusY, Path.Direction.CW)
-        if (theme.isModernFlat) {
+        val elGlass = elementGlassEnabled(elementKey)
+        val st = if (theme.isGlass && !elGlass) PanelTheme.MIUIX else theme
+        if (st.isModernFlat) {
             val fill = when {
                 close -> Panel.Palette.CRIT
-                on > 0.01f -> RampColor.lerp(RearThemeLook.tileOffFill(theme, palette), RearThemeLook.tileOnFill(theme, palette), on)
-                else -> RearThemeLook.tileOffFill(theme, palette)
+                on > 0.01f -> RampColor.lerp(RearThemeLook.tileOffFill(st, palette), RearThemeLook.tileOnFill(st, palette), on)
+                else -> RearThemeLook.tileOffFill(st, palette)
             }
             RearThemeLook.drawModernCard(
                 canvas,
                 buttonShape,
                 fill = fill,
-                border = if (close) 0 else RearThemeLook.cardBorder(theme, palette),
+                border = if (close) 0 else RearThemeLook.cardBorder(st, palette),
                 paint = buttonPaint,
             )
             return false
         }
         val tint = if (close) Panel.Palette.CRIT and 0x00FFFFFF else 0x00FFFFFF
-        val glassy = theme.isGlass && glass.drawPane(canvas, rect, radius, paneTint(rect), shape = buttonShape, source = backdrop, local = true)
+        val elStyle = elementGlassStyle(elementKey)
+        glass.configure(elStyle)
+        val bodyTint = SheetTint.surfaceOf(true, elStyle, 0.35f, 0.35f)
+        val glassy = st.isGlass && glass.drawPane(canvas, rect, radius, bodyTint, shape = buttonShape, source = backdrop, local = false)
+        glass.configure(glassStyle)
         // No mark: the name is the button's, drawn over it in the ink.
         CcButton.drawBody(canvas, buttonShape, on, tint, glassy, background = 0, paint = buttonPaint) { _, _ -> }
         return glassy
@@ -1085,6 +1209,8 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         const val PRESS_TOGGLE = 12
         /** [pressed] for the lock's key i: this plus i. */
         const val PRESS_KEY = 100
+        /** [pressed] for an app icon i in the drawer grid: this plus i (tactile press scale). */
+        const val PRESS_APP = 1000
         /** The lock's dots: their radius, and the most shown in a row. */
         private const val LOCK_DOT_R = 6f
         /** The dome's grips, in the sheet's own strips over and under it: a bar this wide and thick, this faint. */
@@ -1171,6 +1297,67 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         private const val SEP_WIDTH = 2f
         private const val SEP_FADE = 32f
         private const val SEP_ALPHA = 0x5A
+
+        /**
+         * True 2-pass separable progressive Gaussian blur behind the 2 rear cameras
+         * (19 horizontal taps x 19 vertical taps = 361 effective 2D Gaussian taps —
+         * zero multiplied/dotted icon artifacts, starts 42px earlier before the camera edge).
+         */
+        private const val CAM_PROG_BLUR_H_AGSL = """
+            uniform shader content;
+            uniform float blurStart;
+            uniform float rightEdge;
+            uniform float rightBand;
+
+            half4 main(float2 coord) {
+                if (coord.x >= blurStart) {
+                    return content.eval(coord);
+                }
+                float t = clamp((blurStart - coord.x) / max(blurStart, 1.0), 0.0, 1.0);
+                float radius = t * t * 34.0;
+                if (radius < 0.3) {
+                    return content.eval(coord);
+                }
+                half4 acc = half4(0.0);
+                float wSum = 0.0;
+                for (int i = -9; i <= 9; i++) {
+                    float f = float(i) / 9.0;
+                    float w = exp(-f * f * 2.6);
+                    acc += content.eval(coord + float2(f * radius, 0.0)) * half(w);
+                    wSum += w;
+                }
+                return acc / half(wSum);
+            }
+        """
+
+        private const val CAM_PROG_BLUR_V_AGSL = """
+            uniform shader content;
+            uniform float blurStart;
+            uniform float rightEdge;
+            uniform float rightBand;
+
+            half4 main(float2 coord) {
+                float rightFade = smoothstep(rightEdge, rightEdge - rightBand, coord.x);
+                if (coord.x >= blurStart) {
+                    return content.eval(coord) * half(rightFade);
+                }
+                float t = clamp((blurStart - coord.x) / max(blurStart, 1.0), 0.0, 1.0);
+                float radius = t * t * 34.0;
+                float leftFade = smoothstep(0.0, blurStart * 0.28, coord.x);
+                if (radius < 0.3) {
+                    return content.eval(coord) * half(leftFade * rightFade);
+                }
+                half4 acc = half4(0.0);
+                float wSum = 0.0;
+                for (int i = -9; i <= 9; i++) {
+                    float f = float(i) / 9.0;
+                    float w = exp(-f * f * 2.6);
+                    acc += content.eval(coord + float2(0.0, f * radius)) * half(w);
+                    wSum += w;
+                }
+                return (acc / half(wSum)) * half(leftFade * rightFade);
+            }
+        """
     }
 
     private val sepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -6,6 +6,9 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import dev.kb896.aiusage.Panel
+import dev.kb896.aiusage.data.GlassElementKey
+import dev.kb896.aiusage.data.GlassElementOverride
+import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelConfig
 import dev.kb896.aiusage.data.PanelTheme
@@ -35,10 +38,30 @@ class ControlCenterPainter(
 
     /** The panel's theme: GLASS draws glass, ORIGINAL flat, MATERIAL_YOU & MIUIX tonal cards. */
     var theme: PanelTheme = PanelTheme.GLASS
+    /** Whether dynamic glass is active for Control Center when [theme] is [PanelTheme.GLASS]. */
+    var glassEnabled: Boolean = true
+    /** Active general glass style. */
+    var glassStyle: GlassStyle? = null
+    /** Per-element glass toggles & material overrides for each QS tile, Auto button, and brightness slider. */
+    var elementOverrides: Map<String, GlassElementOverride> = emptyMap()
     /** Active Material You palette when [theme] is [PanelTheme.MATERIAL_YOU]. */
     var palette: MaterialYouPalette = MaterialYouPalette.DEFAULT
     /** Mode for the top-left primary quick tile: silent, dnd, or torch. */
     var primaryTile: String = PanelConfig.QUICK_TILE_SILENT
+
+    private val surfaceTheme: PanelTheme
+        get() = if (theme.isGlass && !glassEnabled) PanelTheme.MIUIX else theme
+
+    private fun elementSurfaceTheme(key: String): PanelTheme {
+        val base = surfaceTheme
+        if (!base.isGlass) return base
+        return if (elementOverrides[key]?.enabled == false) PanelTheme.MIUIX else base
+    }
+
+    private fun elementStyle(key: String): GlassStyle? {
+        val ov = elementOverrides[key]
+        return if (ov != null && ov.custom) ov.style else glassStyle
+    }
 
     /**
      * The panel's face: the automatic button's A beside the sun, and the figure at the
@@ -124,17 +147,19 @@ class ControlCenterPainter(
         if (arrival <= 0.004f) return
         val layer = if (arrival < 0.996f) canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (255 * arrival).toInt()) else -1
         // Each piece grows about its own middle — see ControlCenterLayout.grown — not the lot from one point.
+        val st = elementSurfaceTheme(GlassElementKey.QS_BRIGHTNESS)
         try {
             liquid.lens = lens
-            liquid.glassy = theme.isGlass
+            liquid.glassy = st.isGlass
             liquid.corner = corner
-            liquid.ground = if (theme.isModernFlat) RearThemeLook.cardFill(theme, palette) else cellGround
-            liquid.groundAlpha = if (theme.isModernFlat) 0xF0 else LiquidCellPainter.CHARGE_GROUND_ALPHA
-            liquid.borderOverride = if (theme.isModernFlat) RearThemeLook.cardBorder(theme, palette) else 0
+            liquid.ground = if (st.isModernFlat) RearThemeLook.cardFill(st, palette) else cellGround
+            liquid.groundAlpha = if (st.isModernFlat) 0xF0 else LiquidCellPainter.CHARGE_GROUND_ALPHA
+            liquid.borderOverride = if (st.isModernFlat) RearThemeLook.cardBorder(st, palette) else 0
             liquid.gravityX = gravityX
             liquid.gravityY = gravityY
             drawContents(canvas, progress, look, cell, lens, nowMs, corner, buttonGround)
         } finally {
+            lens.configureStyle(null)
             if (layer >= 0) canvas.restoreToCount(layer)
         }
     }
@@ -153,18 +178,20 @@ class ControlCenterPainter(
     ) {
         val rect = ControlCenterLayout.cellRect(progress, lensRight)
         val level = look.level
-        val glass = theme.isGlass
+        val st = elementSurfaceTheme(GlassElementKey.QS_BRIGHTNESS)
+        val glass = st.isGlass
         // The switches first, so the brightness figure grows out OVER them.
         drawAutoButton(canvas, ControlCenterLayout.autoRect(progress, lensRight), look, lens, buttonGround)
         drawQuickTiles(canvas, progress, look, lens, corner, buttonGround)
+        lens.configureStyle(elementStyle(GlassElementKey.QS_BRIGHTNESS))
         val lockMix = if (look.unavailable) 0f else look.auto.coerceIn(0f, 1f)
         val showLock = !look.unavailable && lockMix >= 0.5f
         val iconScale = if (look.unavailable) 1f else (kotlin.math.abs(lockMix - 0.5f) * 2f).coerceIn(0f, 1f)
-        val baseBrightnessColor = if (theme.isModernFlat) RearThemeLook.brightnessFill(theme, palette) else 0xFFFFFFFF.toInt()
+        val baseBrightnessColor = if (st.isModernFlat) RearThemeLook.brightnessFill(st, palette) else 0xFFFFFFFF.toInt()
         val brightnessColor = if (lockMix > 0.001f) darkenColor(baseBrightnessColor, 1f - 0.65f * lockMix) else baseBrightnessColor
-        val sunOut = if (theme.isModernFlat) RearThemeLook.brightnessSunOutside(theme, palette) else 0xE6FFFFFF.toInt()
-        val normalSunIn = if (theme.isModernFlat) RearThemeLook.brightnessSunInside(theme, palette) else 0xCC000000.toInt()
-        val lockIn = if (theme.isModernFlat) RearThemeLook.onSurface(theme, palette) else 0xE6FFFFFF.toInt()
+        val sunOut = if (st.isModernFlat) RearThemeLook.brightnessSunOutside(st, palette) else 0xE6FFFFFF.toInt()
+        val normalSunIn = if (st.isModernFlat) RearThemeLook.brightnessSunInside(st, palette) else 0xCC000000.toInt()
+        val lockIn = if (st.isModernFlat) RearThemeLook.onSurface(st, palette) else 0xE6FFFFFF.toInt()
         val sunIn = if (showLock) lockIn else normalSunIn
         liquid.draw(
             canvas, cell, if (glass) heavy else body, nowMs,
@@ -175,7 +202,7 @@ class ControlCenterPainter(
             figureOnRight = true,
             figureTint = when {
                 glass -> 0x00FFFFFF or (RearDialView.CHARGE_LIQUID_ALPHA shl 24)
-                theme.isModernFlat -> RearThemeLook.onSurface(theme, palette)
+                st.isModernFlat -> RearThemeLook.onSurface(st, palette)
                 else -> 0xFFFFFFFF.toInt()
             },
             liquidAlpha = if (glass) Math.round(RearDialView.CHARGE_LIQUID_ALPHA + (130 - RearDialView.CHARGE_LIQUID_ALPHA) * lockMix) else 0xFF,
@@ -207,21 +234,22 @@ class ControlCenterPainter(
         )
     }
 
+    private fun tileRadii(i: Int, rect: RectF, corner: Float): FloatArray {
+        val base = minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(surfaceTheme)
+        val screen = (corner - ChargeOverlay.MARGIN).coerceAtLeast(base).coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
+        val tr = if (i == 1) screen else base
+        val br = if (i == ControlCenterLayout.TILES - 1) screen else base
+        return floatArrayOf(base, tr, br, base)
+    }
+
     /**
      * Rounded rectangles — except where a tile meets the screen's own corner, top right and
      * bottom right, which follow the screen's curve ([corner]) carried inward.
      */
     private fun tileShape(i: Int, rect: RectF, corner: Float): Path {
-        val base = minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme)
-        // The screen's curve carried inward by the margin, from the rear's own corner: never more
-        // than half the tile, or the rounding would be scaled down on all four corners at once.
-        val screen = (corner - ChargeOverlay.MARGIN).coerceAtLeast(base).coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
-        // top-left, top-right, bottom-right, bottom-left — x and y for each. The tiles that meet
-        // the screen's corners: the first row's right (Bluetooth), the last row's right (recording).
-        val tr = if (i == 1) screen else base
-        val br = if (i == ControlCenterLayout.TILES - 1) screen else base
+        val rr = tileRadii(i, rect, corner)
         return Path().apply {
-            addRoundRect(rect, floatArrayOf(base, base, tr, tr, br, br, base, base), Path.Direction.CW)
+            addRoundRect(rect, floatArrayOf(rr[0], rr[0], rr[1], rr[1], rr[2], rr[2], rr[3], rr[3]), Path.Direction.CW)
         }
     }
 
@@ -239,10 +267,11 @@ class ControlCenterPainter(
     ) {
         for (i in 0 until ControlCenterLayout.TILES) {
             val rect = ControlCenterLayout.tileRect(i, progress, lensRight)
+            val radii = tileRadii(i, rect, corner)
             val shape = tileShape(i, rect, corner)
             val usable = usable(look, i)
             val on = if (usable) tileOn(look, i) else 0f
-            drawCcButton(canvas, rect, minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(theme), shape, on, lens, buttonGround, tileIndex = i) { c, color ->
+            drawCcButton(canvas, rect, radii[0], shape, on, lens, buttonGround, tileIndex = i, radii = radii) { c, color ->
                 val ink = if (usable) color else (color and 0x00FFFFFF) or (0x40 shl 24)
                 val h = minOf(rect.width(), rect.height()) * 0.42f
                 when {
@@ -285,24 +314,28 @@ class ControlCenterPainter(
         canvas: Canvas, rect: RectF, radius: Float, shape: Path, on: Float,
         lens: LiquidCellPainter.Lens, buttonGround: () -> Int,
         tileIndex: Int = -1,
+        radii: FloatArray? = null,
         mark: (Canvas, Int) -> Unit,
     ) {
-        if (theme.isModernFlat) {
+        val key = if (tileIndex == ControlCenterLayout.AUTO) GlassElementKey.QS_AUTO else GlassElementKey.qsTile(tileIndex)
+        val st = elementSurfaceTheme(key)
+        if (st.isModernFlat) {
             CcButton.drawModernBody(
                 canvas = canvas,
                 shape = shape,
                 on = on,
-                offFill = RearThemeLook.tileOffFill(theme, palette),
-                onFill = RearThemeLook.tileOnFill(theme, palette),
-                border = RearThemeLook.cardBorder(theme, palette),
-                offInk = RearThemeLook.tileOffInk(theme, palette),
-                onInk = RearThemeLook.tileOnInk(theme, palette, tileIndex),
+                offFill = RearThemeLook.tileOffFill(st, palette),
+                onFill = RearThemeLook.tileOnFill(st, palette),
+                border = RearThemeLook.cardBorder(st, palette),
+                offInk = RearThemeLook.tileOffInk(st, palette),
+                onInk = RearThemeLook.tileOnInk(st, palette, tileIndex),
                 paint = sunPaint,
                 mark = mark,
             )
             return
         }
-        val glassy = theme.isGlass && lens.pane(canvas, rect, radius, shape, rim = true)
+        lens.configureStyle(elementStyle(key))
+        val glassy = st.isGlass && lens.pane(canvas, rect, radius, shape, rim = true, radii = radii)
         val bg = if (glassy) 0 else buttonGround()
         // White, as RGB with no alpha: what "on" fills it with, and ORIGINAL's outline.
         CcButton.drawBody(canvas, shape, on, 0x00FFFFFF, glassy, bg, sunPaint, mark)

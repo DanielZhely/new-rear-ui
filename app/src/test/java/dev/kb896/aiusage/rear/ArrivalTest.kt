@@ -6,7 +6,7 @@ import org.junit.Test
 
 class ArrivalTest {
 
-    @Test fun `nothing until FADE_FROM, then smoothstep to all of it`() {
+    @Test fun `nothing until FADE_FROM, then linear to all of it so Spring drives motion directly`() {
         assertEquals(0f, Arrival.of(0f), 0f)
         assertEquals(0f, Arrival.of(Arrival.FADE_FROM), 0f)
         val mid = Arrival.FADE_FROM + (1f - Arrival.FADE_FROM) * 0.5f

@@ -20,7 +20,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import dev.kb896.aiusage.data.ChargingWidgetConfig
 import dev.kb896.aiusage.data.NoteWidgetConfig
 import dev.kb896.aiusage.data.PanelConfig
@@ -88,6 +92,7 @@ private fun widgetDisplayName(id: WidgetId): String = when (id) {
     WidgetId.SYSTEM -> "System"
     WidgetId.TIMER -> "Focus Timer"
     WidgetId.NOTE -> "Custom Note"
+    WidgetId.FITNESS -> "Mi Fitness"
 }
 
 private fun isDevicePluggedIn(activity: MainActivity): Boolean {
@@ -128,13 +133,38 @@ internal fun LazyListScope.rearWidgetConfigItems(
         val updateWidgets: ((WidgetsConfig) -> WidgetsConfig) -> Unit = { edit ->
             activity.writeConfig { c -> c.copy(widgets = edit(c.widgets)) }
         }
-        MiuixSectionCard(title = "Rear screen widgets · $enabledCount of 5 active") {
+        val modeIndex = when {
+            !widgets.fullscreen -> 0
+            widgets.fullscreenCarousel -> 1
+            else -> 2
+        }
+        MiuixSectionCard(title = "Widget display · $enabledCount of 5 active") {
+            MiuixPillsRow(
+                label = "Layout mode",
+                options = listOf("Around clock", "Swipe pages", "All together"),
+                selectedIndex = modeIndex,
+                onSelect = { idx ->
+                    updateWidgets {
+                        when (idx) {
+                            0 -> it.copy(fullscreen = false)
+                            1 -> it.copy(fullscreen = true, fullscreenCarousel = true)
+                            else -> it.copy(fullscreen = true, fullscreenCarousel = false)
+                        }
+                    }
+                },
+            )
+            val panelFontLabel = config.font?.name ?: "Theme default"
+            MiuixArrowRow(
+                title = "Widget font",
+                summary = widgets.font?.name ?: "Match panel font ($panelFontLabel)",
+                onClick = { activity.openWidgetFontPickerPub() },
+            )
             MiuixSwitchRow(
-                title = "Show boxes around widget data",
+                title = "Card frames",
                 summary = if (widgets.showBoxes) {
-                    "On · Framed cards behind widgets"
+                    "Framed glass cards obeying your Glass style"
                 } else {
-                    "Off · Clean text & icons directly on backdrop"
+                    "Borderless text & icons directly on backdrop"
                 },
                 checked = widgets.showBoxes,
                 onCheckedChange = { on ->
@@ -151,14 +181,14 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 },
             )
             MiuixSwitchRow(
-                title = "Fullscreen widgets page",
-                summary = if (widgets.fullscreen) {
-                    "On · Swipe up from clock (or after music); stays active in AOD"
+                title = "Dynamic weather sky backdrop",
+                summary = if (widgets.fullscreenWeatherBg) {
+                    "Animated sky gradient behind the Weather widget"
                 } else {
-                    "Off · Small widgets placed around the clock"
+                    "Solid background color only"
                 },
-                checked = widgets.fullscreen,
-                onCheckedChange = { on -> updateWidgets { it.copy(fullscreen = on) } },
+                checked = widgets.fullscreenWeatherBg,
+                onCheckedChange = { on -> updateWidgets { it.copy(fullscreenWeatherBg = on) } },
             )
             AnimatedVisibility(
                 visible = widgets.fullscreen,
@@ -166,19 +196,13 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 exit = shrinkVertically() + fadeOut(),
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    MiuixPillsRow(
-                        label = "Fullscreen view",
-                        options = listOf("Swipe L/R each", "All together"),
-                        selectedIndex = if (widgets.fullscreenCarousel) 0 else 1,
-                        onSelect = { idx -> updateWidgets { it.copy(fullscreenCarousel = idx == 0) } },
-                    )
                     if (widgets.fullscreenCarousel && visibleCount > 1) {
                         val safeIdx = activity.uiPreviewWidgetIndex.value.coerceIn(0, visibleCount - 1)
                         val curName = activeWidgets.getOrNull(safeIdx)?.second ?: ""
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             MiuixButton(
@@ -199,23 +223,9 @@ internal fun LazyListScope.rearWidgetConfigItems(
                             )
                         }
                     }
-                    MiuixSwitchRow(
-                        title = "Dynamic weather sky",
-                        summary = if (widgets.fullscreenWeatherBg) {
-                            "On · Animated sky behind the Weather widget"
-                        } else {
-                            "Off · Solid background color only"
-                        },
-                        checked = widgets.fullscreenWeatherBg,
-                        onCheckedChange = { on -> updateWidgets { it.copy(fullscreenWeatherBg = on) } },
-                    )
                     MiuixColorRow(
-                        title = "Background color",
-                        summary = if (widgets.fullscreenWeatherBg) {
-                            "Backdrop for non-weather widgets (dims to black in AOD)"
-                        } else {
-                            "Solid backdrop behind all widgets (dims to black in AOD)"
-                        },
+                        title = "Page background color",
+                        summary = "Backdrop for non-weather widgets (dims to black in AOD)",
                         color = widgets.fullscreenBgColor,
                         onClick = {
                             activity.openColorPicker(widgets.fullscreenBgColor) { col ->
@@ -225,7 +235,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                     )
                     MiuixSwitchRow(
                         title = "Preview Always-On look",
-                        summary = "Simulate AOD dimming in the preview above",
+                        summary = "Simulate AOD dimming in the live preview",
                         checked = activity.uiPreviewWidgetsAod.value,
                         onCheckedChange = { on -> activity.setPreviewWidgetsAod(on) },
                     )
@@ -304,6 +314,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
+            WidgetGroupLabel("Layout & behavior")
             MiuixSwitchRow(
                 title = "Only show while charging",
                 summary = "Hide automatically when unplugged",
@@ -321,6 +332,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 selectedIndex = layouts.indexOf(ch.layout).coerceAtLeast(0),
                 onSelect = { idx -> update { it.copy(layout = layouts[idx]) } },
             )
+            WidgetGroupLabel("Visible fields & colors")
             MiuixSwitchWithColorRow(
                 title = "Header title",
                 checked = ch.showTitle,
@@ -476,6 +488,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
+            WidgetGroupLabel("Style & units")
             val layouts = listOf(
                 WeatherWidgetConfig.LAYOUT_XIAOMI,
                 WeatherWidgetConfig.LAYOUT_STANDARD,
@@ -484,17 +497,25 @@ internal fun LazyListScope.rearWidgetConfigItems(
             )
             MiuixPillsRow(
                 label = "Layout",
-                options = listOf("Xiaomi", "Standard", "Compact", "Large °"),
+                options = listOf("Forecast", "Standard", "Compact", "Large °"),
                 selectedIndex = layouts.indexOf(w.layout).coerceAtLeast(0),
                 onSelect = { idx -> update { it.copy(layout = layouts[idx]) } },
             )
             val iconStyles = listOf(WeatherWidgetConfig.ICON_XIAOMI, WeatherWidgetConfig.ICON_MONOCHROME)
             MiuixPillsRow(
                 label = "Weather icon style",
-                options = listOf("Xiaomi HyperOS", "Monochrome"),
+                options = listOf("Color vector", "Monochrome"),
                 selectedIndex = iconStyles.indexOf(w.iconStyle).coerceAtLeast(0),
                 onSelect = { idx -> update { it.copy(iconStyle = iconStyles[idx]) } },
             )
+            val units = listOf("AUTO", "C", "F")
+            MiuixPillsRow(
+                label = "Temperature unit",
+                options = listOf("Auto", "°C", "°F"),
+                selectedIndex = units.indexOf(w.unitOverride).coerceAtLeast(0),
+                onSelect = { idx -> update { it.copy(unitOverride = units[idx]) } },
+            )
+            WidgetGroupLabel("Visible fields & colors")
             if (w.iconStyle == WeatherWidgetConfig.ICON_MONOCHROME) {
                 MiuixSwitchWithColorRow(
                     title = "Weather icon",
@@ -506,18 +527,11 @@ internal fun LazyListScope.rearWidgetConfigItems(
             } else {
                 MiuixSwitchRow(
                     title = "Weather icon",
-                    summary = "Multi-tone HyperOS vector icon",
+                    summary = "Multi-tone vector weather icon",
                     checked = w.showIcon,
                     onCheckedChange = { on -> update { it.copy(showIcon = on) } },
                 )
             }
-            val units = listOf("AUTO", "C", "F")
-            MiuixPillsRow(
-                label = "Temperature unit",
-                options = listOf("Auto", "°C", "°F"),
-                selectedIndex = units.indexOf(w.unitOverride).coerceAtLeast(0),
-                onSelect = { idx -> update { it.copy(unitOverride = units[idx]) } },
-            )
             MiuixSwitchWithColorRow(
                 title = "Temperature",
                 checked = w.showTemp,
@@ -628,6 +642,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
+            WidgetGroupLabel("Primary meters")
             MiuixSwitchWithColorRow(
                 title = "Header title",
                 checked = sys.showTitle,
@@ -770,6 +785,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
+            WidgetGroupLabel("Timer setup")
             MiuixSliderRow(
                 label = "Timer duration",
                 valueText = { v -> "${v.roundToInt()} min" },
@@ -780,6 +796,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 onPreviewChange = { v -> previewUpdate { it.copy(durationMinutes = v.roundToInt().coerceIn(1, 180)) } },
                 onChangeFinished = { v -> update { it.copy(durationMinutes = v.roundToInt().coerceIn(1, 180)) } },
             )
+            WidgetGroupLabel("Visible fields & colors")
             MiuixSwitchWithColorRow(
                 title = "Header title",
                 checked = tm.showTitle,
@@ -907,6 +924,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
             onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
         ) {
+            WidgetGroupLabel("Alignment & text")
             MiuixPillsRow(
                 label = "Text alignment",
                 options = listOf("Left", "Center"),
@@ -1057,6 +1075,40 @@ internal fun LazyListScope.rearWidgetConfigItems(
             }
         }
     }
+
+    item(key = "widget_6_fitness") {
+        val ft = widgets.fitness
+        fun update(transform: (dev.kb896.aiusage.data.FitnessWidgetConfig) -> dev.kb896.aiusage.data.FitnessWidgetConfig) {
+            activity.writeConfig { cur -> cur.copy(widgets = cur.widgets.copy(fitness = transform(cur.widgets.fitness))) }
+        }
+        fun previewUpdate(transform: (dev.kb896.aiusage.data.FitnessWidgetConfig) -> dev.kb896.aiusage.data.FitnessWidgetConfig) {
+            val current = activity.previewConfigForUi()
+            activity.previewConfig(current.copy(widgets = current.widgets.copy(fitness = transform(current.widgets.fitness))))
+        }
+        WidgetConfigurableCard(
+            activity = activity,
+            id = WidgetId.FITNESS,
+            title = "6 · Mi Fitness",
+            summary = if (ft.frame.enabled) "${modeAwarePrefix(widgets, ft.frame)} · Step count, dot-matrix & live clock" else "Off · Step count, activity dot-matrix & live clock",
+            enabled = ft.frame.enabled,
+            frame = ft.frame,
+            defaultFrame = dev.kb896.aiusage.data.FitnessWidgetConfig().frame,
+            widgets = widgets,
+            onToggle = { on ->
+                update { it.copy(frame = it.frame.copy(enabled = on)) }
+                if (on) focusWidgetInPreview(activity, widgets.copy(fitness = ft.copy(frame = ft.frame.copy(enabled = true))), WidgetId.FITNESS)
+            },
+            onFrameCommit = { edit -> update { it.copy(frame = edit(it.frame)) } },
+            onFramePreview = { edit -> previewUpdate { it.copy(frame = edit(it.frame)) } },
+        ) {
+            MiuixPillsRow(
+                label = "Theme color",
+                options = listOf("Amber", "Green", "Purple", "Blue"),
+                selectedIndex = ft.colorPreset.coerceIn(0, 3),
+                onSelect = { idx -> update { it.copy(colorPreset = idx) } },
+            )
+        }
+    }
 }
 
 @Composable
@@ -1101,9 +1153,15 @@ private fun WidgetConfigurableCard(
             exit = shrinkVertically() + fadeOut(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val secondTabLabel = when {
+                    widgets.showBoxes && !widgets.fullscreen -> "Card & position"
+                    widgets.showBoxes -> "Card & scale"
+                    !widgets.fullscreen -> "Layout & position"
+                    else -> "Scale & AOD"
+                }
                 MiuixArrowRow(
-                    title = if (expanded) "Hide options" else "Customize elements & box",
-                    summary = if (expanded) "Tap to collapse" else "Data fields, colors, scale & card style",
+                    title = if (expanded) "Hide options" else "Customize widget",
+                    summary = if (expanded) "Tap to collapse" else "Data fields, colors, scale & layout",
                     onClick = {
                         if (expanded) {
                             activity.uiExpandedWidgetId.value = null
@@ -1122,7 +1180,7 @@ private fun WidgetConfigurableCard(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         MiuixPillsRow(
                             label = "Section",
-                            options = listOf("Elements & colors", "Card & position"),
+                            options = listOf("Elements & colors", secondTabLabel),
                             selectedIndex = activity.uiWidgetSectionTab.value.coerceIn(0, 1),
                             onSelect = { idx -> activity.uiWidgetSectionTab.value = idx },
                         )
@@ -1157,6 +1215,7 @@ private fun WidgetFrameEditor(
     onPreview: ((WidgetFrame) -> WidgetFrame) -> Unit,
 ) {
     if (!fullscreen) {
+        WidgetGroupLabel("Placement & sizing")
         val slotIdx = WIDGET_SLOTS.indexOf(frame.slot).coerceAtLeast(0)
         MiuixArrowRow(
             title = "Widget position",
@@ -1173,9 +1232,11 @@ private fun WidgetFrameEditor(
                 )
             },
         )
+    } else {
+        WidgetGroupLabel("Sizing")
     }
     MiuixSliderRow(
-        label = "Widget scale",
+        label = "Content scale",
         valueText = { v -> "${(v * 100f).roundToInt()}%" },
         value = frame.scale,
         range = 0.75f..1.35f,
@@ -1184,17 +1245,20 @@ private fun WidgetFrameEditor(
         onPreviewChange = { v -> onPreview { it.copy(scale = v) } },
         onChangeFinished = { v -> onCommit { it.copy(scale = v) } },
     )
-    MiuixSliderRow(
-        label = "Padding",
-        valueText = { v -> "${v.roundToInt()} px" },
-        value = frame.padding,
-        range = 6f..24f,
-        isModified = kotlin.math.abs(frame.padding - defaultFrame.padding) > 0.5f,
-        onReset = { onCommit { it.copy(padding = defaultFrame.padding) } },
-        onPreviewChange = { v -> onPreview { it.copy(padding = v) } },
-        onChangeFinished = { v -> onCommit { it.copy(padding = v) } },
-    )
+    if (!fullscreen) {
+        MiuixSliderRow(
+            label = "Padding",
+            valueText = { v -> "${v.roundToInt()} px" },
+            value = frame.padding,
+            range = 6f..24f,
+            isModified = kotlin.math.abs(frame.padding - defaultFrame.padding) > 0.5f,
+            onReset = { onCommit { it.copy(padding = defaultFrame.padding) } },
+            onPreviewChange = { v -> onPreview { it.copy(padding = v) } },
+            onChangeFinished = { v -> onCommit { it.copy(padding = v) } },
+        )
+    }
     if (showBoxes) {
+        WidgetGroupLabel("Card frame")
         val styleIdx = WIDGET_STYLES.indexOf(frame.style).coerceAtLeast(0)
         MiuixPillsRow(
             label = "Card style",
@@ -1214,21 +1278,23 @@ private fun WidgetFrameEditor(
                     onPreviewChange = { v -> onPreview { it.copy(cornerRadius = v) } },
                     onChangeFinished = { v -> onCommit { it.copy(cornerRadius = v) } },
                 )
-                MiuixColorRow(
-                    title = "Card background tint",
-                    color = frame.cardColor,
-                    onClick = { activity.openColorPicker(frame.cardColor) { col -> onCommit { it.copy(cardColor = col) } } },
-                )
-                MiuixSliderRow(
-                    label = "Background opacity",
-                    valueText = { v -> "${(v * 100f).roundToInt()}%" },
-                    value = frame.cardAlpha,
-                    range = 0f..1f,
-                    isModified = kotlin.math.abs(frame.cardAlpha - defaultFrame.cardAlpha) > 0.02f,
-                    onReset = { onCommit { it.copy(cardAlpha = defaultFrame.cardAlpha) } },
-                    onPreviewChange = { v -> onPreview { it.copy(cardAlpha = v) } },
-                    onChangeFinished = { v -> onCommit { it.copy(cardAlpha = v) } },
-                )
+                if (frame.style != WidgetStyle.GLASS) {
+                    MiuixColorRow(
+                        title = "Card background tint",
+                        color = frame.cardColor,
+                        onClick = { activity.openColorPicker(frame.cardColor) { col -> onCommit { it.copy(cardColor = col) } } },
+                    )
+                    MiuixSliderRow(
+                        label = "Background opacity",
+                        valueText = { v -> "${(v * 100f).roundToInt()}%" },
+                        value = frame.cardAlpha,
+                        range = 0f..1f,
+                        isModified = kotlin.math.abs(frame.cardAlpha - defaultFrame.cardAlpha) > 0.02f,
+                        onReset = { onCommit { it.copy(cardAlpha = defaultFrame.cardAlpha) } },
+                        onPreviewChange = { v -> onPreview { it.copy(cardAlpha = v) } },
+                        onChangeFinished = { v -> onCommit { it.copy(cardAlpha = v) } },
+                    )
+                }
                 MiuixSwitchWithColorRow(
                     title = "Card border outline",
                     checked = frame.borderOn,
@@ -1239,11 +1305,25 @@ private fun WidgetFrameEditor(
             }
         }
     }
+    WidgetGroupLabel("Always-On Display")
     MiuixSwitchRow(
         title = "Keep visible in Always-On Display",
         summary = "Stay visible while display dims to AOD",
         checked = frame.showOnAod,
         onCheckedChange = { on -> onCommit { it.copy(showOnAod = on) } },
+    )
+}
+
+@Composable
+private fun WidgetGroupLabel(title: String) {
+    Text(
+        text = title.uppercase(),
+        fontSize = 11.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MiuixTheme.colorScheme.primary,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
     )
 }
 

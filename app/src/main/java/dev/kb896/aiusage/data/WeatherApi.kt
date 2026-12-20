@@ -41,14 +41,59 @@ class WeatherApi(
     private fun nearKm(degrees: Double): String =
         java.math.BigDecimal(degrees).setScale(2, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
 
+    private var cachedReverseKey: String = ""
+    private var cachedReverseCity: String = ""
+    private var cachedIpPlace: Place? = null
+
+    /** Zero-permission coarse city lookup by IP so weather works out-of-the-box before GPS/city is configured. */
+    fun ipLocation(): Place? {
+        cachedIpPlace?.let { return it }
+        if (forecastUrl.host != "api.open-meteo.com") return null
+        val url = "https://get.geojs.io/v1/ip/geo.json".toHttpUrl()
+        val body = get(url) ?: return null
+        return runCatching {
+            val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+            val lat = (obj["latitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return@runCatching null
+            val lon = (obj["longitude"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() ?: return@runCatching null
+            val city = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                .ifBlank { (obj["region"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
+            Place(city, lat, lon).also { cachedIpPlace = it }
+        }.getOrNull()
+    }
+
+    private fun reverseGeocodeCity(latitude: Double, longitude: Double): String {
+        if (forecastUrl.host != "api.open-meteo.com") return ""
+        val key = "${nearKm(latitude)},${nearKm(longitude)}"
+        if (key == cachedReverseKey && cachedReverseCity.isNotBlank()) return cachedReverseCity
+        val url = "https://api.bigdatacloud.net/data/reverse-geocode-client".toHttpUrl().newBuilder()
+            .addQueryParameter("latitude", nearKm(latitude))
+            .addQueryParameter("longitude", nearKm(longitude))
+            .addQueryParameter("localityLanguage", "en")
+            .build()
+        val body = get(url) ?: return ""
+        val city = runCatching {
+            val obj = Json.parseToJsonElement(body) as? JsonObject ?: return@runCatching ""
+            val c = (obj["city"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+            if (c.isNotBlank()) c
+            else (obj["locality"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                .ifBlank { (obj["principalSubdivision"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim() }
+        }.getOrDefault("")
+        if (city.isNotBlank()) {
+            cachedReverseKey = key
+            cachedReverseCity = city
+        }
+        return city
+    }
+
     fun current(latitude: Double, longitude: Double, place: String, nowMs: Long): WeatherReading? {
         val url = forecastUrl.newBuilder()
             .addPathSegments("v1/forecast")
             .addQueryParameter("latitude", nearKm(latitude))
             .addQueryParameter("longitude", nearKm(longitude))
             .addQueryParameter("current", "temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,surface_pressure,weather_code,is_day")
+            .addQueryParameter("hourly", "temperature_2m,weather_code,is_day")
             .addQueryParameter("daily", "temperature_2m_max,temperature_2m_min")
-            .addQueryParameter("forecast_days", "1")
+            .addQueryParameter("forecast_days", "2")
             .addQueryParameter("timezone", "auto")
             .build()
         val body = get(url) ?: return null
@@ -58,6 +103,7 @@ class WeatherApi(
             val t = (cur["temperature_2m"] as? JsonPrimitive)?.floatOrNull ?: return null
             val code = (cur["weather_code"] as? JsonPrimitive)?.intOrNull ?: return null
             val day = ((cur["is_day"] as? JsonPrimitive)?.intOrNull ?: 1) != 0
+            val curTime = (cur["time"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             val feelsLike = (cur["apparent_temperature"] as? JsonPrimitive)?.floatOrNull
             val humidity = (cur["relative_humidity_2m"] as? JsonPrimitive)?.intOrNull
             val wind = (cur["wind_speed_10m"] as? JsonPrimitive)?.floatOrNull
@@ -65,11 +111,36 @@ class WeatherApi(
             val daily = root["daily"] as? JsonObject
             val high = ((daily?.get("temperature_2m_max") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.floatOrNull
             val low = ((daily?.get("temperature_2m_min") as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.floatOrNull
+            val hourlyObj = root["hourly"] as? JsonObject
+            val hTimes = hourlyObj?.get("time") as? JsonArray
+            val hTemps = hourlyObj?.get("temperature_2m") as? JsonArray
+            val hCodes = hourlyObj?.get("weather_code") as? JsonArray
+            val hDays = hourlyObj?.get("is_day") as? JsonArray
+            val hourly = buildList {
+                if (hTimes != null && hTemps != null && hCodes != null) {
+                    val count = minOf(hTimes.size, hTemps.size, hCodes.size)
+                    for (i in 0 until count) {
+                        val ts = (hTimes[i] as? JsonPrimitive)?.contentOrNull ?: continue
+                        if (curTime.isNotEmpty() && ts <= curTime) continue
+                        val ht = (hTemps[i] as? JsonPrimitive)?.floatOrNull ?: continue
+                        val hc = (hCodes[i] as? JsonPrimitive)?.intOrNull ?: code
+                        val hd = ((hDays?.getOrNull(i) as? JsonPrimitive)?.intOrNull ?: if (day) 1 else 0) != 0
+                        val hhmm = ts.substringAfter('T', ts).take(5)
+                        add(HourlyForecast(hhmm, ht, hc, hd))
+                        if (size >= 4) break
+                    }
+                }
+            }
+            val resolvedPlace = if (place.isBlank() || place.equals("Here", ignoreCase = true) || place.equals("Local", ignoreCase = true)) {
+                reverseGeocodeCity(latitude, longitude).ifBlank { place }
+            } else {
+                place
+            }
             WeatherReading(
                 temperatureC = t,
                 code = code,
                 isDay = day,
-                place = place,
+                place = resolvedPlace,
                 fetchedAt = nowMs,
                 highC = high,
                 lowC = low,
@@ -77,6 +148,7 @@ class WeatherApi(
                 humidityPct = humidity,
                 windKmh = wind,
                 pressureHpa = pressure,
+                hourly = hourly,
             )
         } catch (e: Exception) {
             null

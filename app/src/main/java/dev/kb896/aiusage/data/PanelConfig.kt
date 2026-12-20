@@ -192,7 +192,7 @@ data class GlassStyle(
     val refraction: Float = 1f,
     val outline: Float = 1f,
     val outlineColor: Int = 0xFFFFFFFF.toInt(),
-    val opaqueness: Float = 0f,
+    val opaqueness: Float = DEFAULT_OPAQUENESS,
     val opaqueColor: Int = 0xFFFFFFFF.toInt(),
     val dispersion: Float = 1f,
 ) {
@@ -205,7 +205,87 @@ data class GlassStyle(
         const val MAX_ALPHA = 127.5f
         /** The main glass's built-in tint (Glass.TINT, 0x26 white) as an intensity. */
         const val DEFAULT_INTENSITY = 38f / MAX_ALPHA
+        /** Default glass opaqueness across all glass elements (40%). */
+        const val DEFAULT_OPAQUENESS = 0.40f
         val DEFAULT = GlassStyle()
+    }
+}
+
+/**
+ * Per-element glass override. [enabled] toggles glass on/off for that specific element;
+ * when [custom] is true, [style] and [tintStrength] override the global Glass material
+ * for that element alone.
+ */
+@Serializable
+data class GlassElementOverride(
+    val enabled: Boolean = true,
+    val custom: Boolean = false,
+    val style: GlassStyle = GlassStyle.DEFAULT,
+    val tintStrength: Float = PanelConfig.CLOCK_GLASS_TINT,
+) {
+    fun sanitized(): GlassElementOverride = copy(
+        tintStrength = tintStrength.coerceIn(0f, 1f),
+        style = style.copy(
+            intensity = style.intensity.coerceIn(0f, 2f),
+            blur = style.blur.coerceIn(0f, 64f),
+            refraction = style.refraction.coerceIn(0f, 4f),
+            dispersion = style.dispersion.coerceIn(0f, 3f),
+            opaqueness = style.opaqueness.coerceIn(0f, 1f),
+            outline = style.outline.coerceIn(0f, 2f),
+        ),
+    )
+}
+
+/** Stable keys for fine-grained per-element glass toggles and material overrides. */
+object GlassElementKey {
+    const val CLOCK = "clock"
+    const val DATE = "date"
+    const val BATTERY = "battery"
+    const val WEATHER_LINE = "weather_line"
+
+    const val QS_BRIGHTNESS = "qs_brightness"
+    const val QS_AUTO = "qs_auto"
+    const val QS_TILE_0 = "qs_tile_0"
+    const val QS_TILE_1 = "qs_tile_1"
+    const val QS_TILE_2 = "qs_tile_2"
+    const val QS_TILE_3 = "qs_tile_3"
+    const val QS_SHOT = "qs_shot"
+    const val QS_RECORD = "qs_record"
+
+    const val NOTIF_1 = "notif_1"
+    const val NOTIF_2 = "notif_2"
+    const val NOTIF_3 = "notif_3"
+    const val NOTIF_4 = "notif_4"
+    const val NOTIF_CLEAR = "notif_clear"
+    const val NOTIF_BANNER = "notif_banner"
+
+    const val PORTAL_PANEL = "portal_panel"
+    const val PORTAL_FRONT = "portal_front"
+    const val PORTAL_CLOSE = "portal_close"
+    const val PORTAL_SLIDER = "portal_slider"
+
+    const val WIDGETS = "widgets"
+    const val MEDIA_RINGS = "media_rings"
+    const val LOCK_SLIDER = "lock_slider"
+    const val LIVE_ACTIVITIES = "live_activities"
+    const val RECORD_PILL = "record_pill"
+
+    fun qsTile(index: Int): String = when (index) {
+        0 -> QS_TILE_0
+        1 -> QS_TILE_1
+        2 -> QS_TILE_2
+        3 -> QS_TILE_3
+        4 -> QS_SHOT
+        5 -> QS_RECORD
+        else -> QS_TILE_0
+    }
+
+    fun notifSlot(index: Int): String? = when (index) {
+        0 -> NOTIF_1
+        1 -> NOTIF_2
+        2 -> NOTIF_3
+        3 -> NOTIF_4
+        else -> null
     }
 }
 
@@ -486,18 +566,18 @@ data class WeatherWidgetConfig(
     val showTemp: Boolean = true,
     val tempColor: Int = 0xFFFFFFFF.toInt(),
     val showCondition: Boolean = true,
-    val conditionColor: Int = 0xDDF0F4FF.toInt(),
+    val conditionColor: Int = 0xFFFFFFFF.toInt(),
     val showPlace: Boolean = true,
-    val placeColor: Int = 0xAAFFFFFF.toInt(),
+    val placeColor: Int = 0xFFFFFFFF.toInt(),
     val showFreshness: Boolean = false,
     val freshnessColor: Int = 0x99FFFFFF.toInt(),
     val showHighLow: Boolean = true,
-    val highLowColor: Int = 0xE6FFFFFF.toInt(),
-    val showFeelsLike: Boolean = true,
+    val highLowColor: Int = 0xFFFFFFFF.toInt(),
+    val showFeelsLike: Boolean = false,
     val feelsLikeColor: Int = 0xFFBAE6FF.toInt(),
-    val showHumidity: Boolean = true,
+    val showHumidity: Boolean = false,
     val humidityColor: Int = 0xFF8BE8FF.toInt(),
-    val showWind: Boolean = true,
+    val showWind: Boolean = false,
     val windUnit: String = "KMH",
     val windColor: Int = 0xFFB8FFD8.toInt(),
     val showPressure: Boolean = false,
@@ -660,7 +740,19 @@ data class NoteWidgetConfig(
     }
 }
 
-/** Bundle of all 5 rear-screen widgets. */
+/** Mi Fitness step-count widget configuration. */
+@Serializable
+data class FitnessWidgetConfig(
+    val frame: WidgetFrame = WidgetFrame(enabled = false),
+    val colorPreset: Int = 0,
+) {
+    fun sanitized(): FitnessWidgetConfig = copy(
+        frame = frame.sanitized(),
+        colorPreset = colorPreset.coerceIn(0, 3),
+    )
+}
+
+/** Bundle of all rear-screen widgets. */
 @Serializable
 data class WidgetsConfig(
     val fullscreen: Boolean = false,
@@ -668,11 +760,14 @@ data class WidgetsConfig(
     val showBoxes: Boolean = false,
     val fullscreenWeatherBg: Boolean = true,
     val fullscreenBgColor: Int = 0xFF0E121B.toInt(),
+    /** Optional font override applied only to rear widgets; null matches the panel font. */
+    val font: PanelFont? = null,
     val charging: ChargingWidgetConfig = ChargingWidgetConfig(),
     val weather: WeatherWidgetConfig = WeatherWidgetConfig(),
     val system: SystemWidgetConfig = SystemWidgetConfig(),
     val timer: TimerWidgetConfig = TimerWidgetConfig(),
     val note: NoteWidgetConfig = NoteWidgetConfig(),
+    val fitness: FitnessWidgetConfig = FitnessWidgetConfig(),
 ) {
     fun sanitized(): WidgetsConfig = copy(
         charging = charging.sanitized(),
@@ -680,10 +775,12 @@ data class WidgetsConfig(
         system = system.sanitized(),
         timer = timer.sanitized(),
         note = note.sanitized(),
+        fitness = fitness.sanitized(),
     )
 
     fun anyEnabled(): Boolean =
-        charging.frame.enabled || weather.frame.enabled || system.frame.enabled || timer.frame.enabled || note.frame.enabled
+        charging.frame.enabled || weather.frame.enabled || system.frame.enabled ||
+            timer.frame.enabled || note.frame.enabled || fitness.frame.enabled
 }
 
 /**
@@ -839,6 +936,8 @@ data class PanelConfig(
     val alwaysOn: Boolean = false,
     /** Wake straight to the main panel instead of showing the unlock slider after AOD or sleep. */
     val skipWakeSlider: Boolean = false,
+    /** Blur the dimmed background behind the unlock slider on wake (default on). */
+    val wakeSliderBlur: Boolean = true,
     /** Rear screen sleep timeout in seconds ([RearTimeout.OPTIONS]; [RearTimeout.NEVER] stays on). */
     val rearTimeoutSeconds: Int = RearTimeout.DEFAULT_SECONDS,
     /** Pause AOD and shorten rear timeout when battery drops to or below this percent unplugged (0 = off). */
@@ -1070,6 +1169,42 @@ data class PanelConfig(
     val parallaxScroll: Boolean = false,
     /** The back's glass, once chosen in Glass settings; null keeps each piece's built-in tint. */
     val glassStyle: GlassStyle? = null,
+    /** Apply the general Glass effect to the clock (digital figures & analog hands). */
+    val glassOnClock: Boolean = true,
+    /** Apply the general Glass effect to date, battery, and weather info on the clock screen. */
+    val glassOnDateBattery: Boolean = true,
+    /** Apply the general Glass effect to notification shade bubbles and pop-up banners. */
+    val glassOnNotifications: Boolean = true,
+    /** Apply the general Glass effect to Control Center tiles and brightness slider. */
+    val glassOnControlCenter: Boolean = true,
+    /** Apply the general Glass effect to App Drawer buttons and sliders. */
+    val glassOnPortal: Boolean = true,
+    /** Apply the general Glass effect to rear screen glass widgets. */
+    val glassOnWidgets: Boolean = true,
+    /** Apply the general Glass effect to media & usage glass rings. */
+    val glassOnMedia: Boolean = true,
+    /** Apply the general Glass effect to the unlock slider and Live Activities controls. */
+    val glassOnSliders: Boolean = true,
+    /**
+     * When true, glass tiles/cards on blurred overlays (Control Center, Notification Shade, App Portal)
+     * see sharp through the blurred background. When false (default), they refract a softly blurred
+     * backdrop (slightly less blur than the sheet background) while staying visibly glass.
+     */
+    val glassSeeThrough: Boolean = false,
+    /** Fine-grained per-element glass toggles & material overrides keyed by [GlassElementKey]. */
+    val glassElements: Map<String, GlassElementOverride> = emptyMap(),
+    /** Active main screen on the rear clock slot: CLOCK, MI_FITNESS, WEATHER, or MRC:<path>. */
+    val activeMainScreen: String = MAIN_SCREEN_CLOCK,
+    /** Ordered list of main screens reachable by holding the clock and swiping left/right. */
+    val enabledMainScreens: List<String> = DEFAULT_MAIN_SCREENS,
+    val fitnessCalories: Int = 265,
+    val fitnessCaloriesGoal: Int = 400,
+    val fitnessSteps: Int = 6250,
+    val fitnessStepsGoal: Int = 9000,
+    val fitnessStand: Int = 12,
+    val fitnessStandGoal: Int = 30,
+    /** HyperOS Step Count creative clock color preset: 0=Amber, 1=Green, 2=Purple, 3=Blue. */
+    val fitnessColorPreset: Int = 0,
     /** The Shader background's choice: "silk" (the purple wavy default), "bends" (Color Bends), "metal" or "stock". */
     val shader: String = "silk",
     val bends: BendsConfig = BendsConfig(),
@@ -1291,6 +1426,24 @@ data class PanelConfig(
         return grown
     }
 
+    /** Whether glass is active for a specific element [key] within its group toggle [groupEnabled]. */
+    fun isGlassEnabledFor(key: String, groupEnabled: Boolean = true): Boolean {
+        if (!theme.isGlass || !groupEnabled) return false
+        return glassElements[key]?.enabled ?: true
+    }
+
+    /** Resolved [GlassStyle] for a specific element [key] (per-element custom style if active, else global). */
+    fun glassStyleFor(key: String): GlassStyle? {
+        val ov = glassElements[key]
+        return if (ov != null && ov.custom) ov.style else glassStyle
+    }
+
+    /** Resolved glass tint strength (0..1) for a specific element [key]. */
+    fun glassTintFor(key: String): Float {
+        val ov = glassElements[key]
+        return if (ov != null && ov.custom) ov.tintStrength.coerceIn(0f, 1f) else clockGlassTint.coerceIn(0f, 1f)
+    }
+
     /** Return a bounds-clamped copy safe against stale or manually edited JSON configs. */
     fun sanitized(): PanelConfig = copy(
         rearTimeoutSeconds = RearTimeout.sanitize(rearTimeoutSeconds),
@@ -1300,9 +1453,11 @@ data class PanelConfig(
         domeScale = domeScale.coerceIn(DOME_SCALE_MIN, DOME_SCALE_MAX),
         primaryQuickTile = if (primaryQuickTile in QUICK_TILE_MODES) primaryQuickTile else QUICK_TILE_SILENT,
         noticeBannerSeconds = noticeBannerSeconds.coerceIn(2, 30),
+        clockGlassTint = clockGlassTint.coerceIn(0f, 1f),
         widgets = widgets.sanitized(),
         glassStyle = glassStyle?.let { g ->
             g.copy(
+                intensity = g.intensity.coerceIn(0f, 2f),
                 blur = g.blur.coerceIn(0f, 64f),
                 refraction = g.refraction.coerceIn(0f, 4f),
                 dispersion = g.dispersion.coerceIn(0f, 3f),
@@ -1310,9 +1465,20 @@ data class PanelConfig(
                 outline = g.outline.coerceIn(0f, 2f),
             )
         },
+        glassElements = glassElements.mapValues { (_, ov) -> ov.sanitized() },
+        enabledMainScreens = enabledMainScreens
+            .filter { it in DEFAULT_MAIN_SCREENS }
+            .ifEmpty { DEFAULT_MAIN_SCREENS }
+            .distinct(),
+        activeMainScreen = if (activeMainScreen in DEFAULT_MAIN_SCREENS) activeMainScreen else MAIN_SCREEN_CLOCK,
     )
 
     companion object {
+        const val MAIN_SCREEN_CLOCK = "CLOCK"
+        const val MAIN_SCREEN_MI_FITNESS = "MI_FITNESS"
+        const val MAIN_SCREEN_WEATHER = "WEATHER"
+        val DEFAULT_MAIN_SCREENS = listOf(MAIN_SCREEN_CLOCK, MAIN_SCREEN_MI_FITNESS, MAIN_SCREEN_WEATHER)
+
         val DEFAULT = PanelConfig()
 
         /** The clock's glass tint before it could be set: a wash of its colour, not the colour. */

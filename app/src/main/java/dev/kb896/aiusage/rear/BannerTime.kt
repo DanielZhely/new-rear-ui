@@ -8,10 +8,10 @@ import kotlin.math.sqrt
  * ShellNotices' banner thread moves the layer by it.
  */
 object BannerTime {
-    const val IN_MS = 260L
-    const val OUT_MS = 220L
-    /** One notification taking another's place on a banner that is up: the panel's wheel (RearDialView.WHEEL_MS). */
-    const val TURN_MS = 300L
+    const val IN_MS = 210L
+    const val OUT_MS = 180L
+    /** One notification taking another's place on a banner that is up. */
+    const val TURN_MS = 220L
 
     /** How far that change has gone, 0 to 1, [t] after it began: at one pace, as the panel's wheel turns. */
     fun turn(t: Long): Float = (t.toFloat() / TURN_MS).coerceIn(0f, 1f)

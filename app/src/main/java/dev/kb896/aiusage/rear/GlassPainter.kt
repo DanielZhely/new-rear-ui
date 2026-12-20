@@ -26,35 +26,54 @@ import dev.kb896.aiusage.data.GlassStyle
  */
 class GlassPainter {
 
-    /** The root canvas's size this frame: a source that spans it from its origin is root-space. */
+    /** The root canvas's panel-space size & view scale this frame. */
     private var rootWidth = 0
     private var rootHeight = 0
+    private var rootScaleX = 1f
+    private var rootScaleY = 1f
     private var blurRadius = 0f
     private var curveScale = 1f
     private var dispersionScale = 1f
-    private var opaqueAlpha = 0
+    private var opaqueAlpha = Math.round(GlassStyle.DEFAULT_OPAQUENESS * 255f)
     private var opaqueColor = 0xFFFFFFFF.toInt()
+    private var outlineScale = 1f
+    private var outlineColor = Glass.LIGHT_COLOR
 
-    /** Applies the user's [GlassStyle] blur, curve, dispersion, and opaqueness settings for this frame. */
+    /** Applies the user's [GlassStyle] blur, curve, dispersion, opaqueness, and outline settings for this frame. */
     fun configure(style: GlassStyle?) {
-        val nextBlur = style?.blur?.coerceIn(0f, 64f) ?: 0f
-        val nextCurve = style?.refraction?.coerceIn(0f, 4f) ?: 1f
-        val nextDispersion = style?.dispersion?.coerceIn(0f, 3f) ?: 1f
-        if (nextBlur != blurRadius || nextCurve != curveScale || nextDispersion != dispersionScale) {
+        val resolved = style ?: GlassStyle.DEFAULT
+        val nextBlur = resolved.blur.coerceIn(0f, 64f)
+        val nextCurve = resolved.refraction.coerceIn(0f, 4f)
+        val nextDispersion = resolved.dispersion.coerceIn(0f, 3f)
+        val nextOutline = resolved.outline.coerceIn(0f, 2f)
+        val nextOutlineColor = resolved.outlineColor
+        val nextOpaqueAlpha = Math.round(resolved.opaqueness.coerceIn(0f, 1f) * 255f).coerceIn(0, 255)
+        val nextOpaqueColor = resolved.opaqueColor
+        if (nextBlur != blurRadius || nextCurve != curveScale || nextDispersion != dispersionScale ||
+            nextOutline != outlineScale || nextOutlineColor != outlineColor ||
+            nextOpaqueAlpha != opaqueAlpha || nextOpaqueColor != opaqueColor
+        ) {
             blurRadius = nextBlur
             curveScale = nextCurve
             dispersionScale = nextDispersion
+            outlineScale = nextOutline
+            outlineColor = nextOutlineColor
+            opaqueAlpha = nextOpaqueAlpha
+            opaqueColor = nextOpaqueColor
             lensCache.clear()
         }
-        opaqueAlpha = Math.round((style?.opaqueness?.coerceIn(0f, 1f) ?: 0f) * 255f).coerceIn(0, 255)
-        opaqueColor = style?.opaqueColor ?: 0xFFFFFFFF.toInt()
     }
 
-    /** A new frame on a root canvas [width] by [height]: every node in the pool is free again. */
-    fun beginFrame(width: Int, height: Int) {
+    /**
+     * A new frame on a root backdrop of [width] by [height] drawn under a base view scale
+     * ([scaleX], [scaleY]): every node in the pool is free again.
+     */
+    fun beginFrame(width: Int, height: Int, scaleX: Float = 1f, scaleY: Float = 1f) {
         nodesUsed = 0
         rootWidth = width
         rootHeight = height
+        rootScaleX = if (scaleX > 0.0001f) scaleX else 1f
+        rootScaleY = if (scaleY > 0.0001f) scaleY else 1f
     }
 
     /**
@@ -194,7 +213,7 @@ class GlassPainter {
         // No source, or one with nothing recorded in it, is the same case: nothing to bend.
         val recorder = canvas as? RecordingCanvas
         if (recorder == null || source == null || !source.hasDisplayList()) {
-            return drawUnbacked(canvas, rect, radius, tint, shape, rim, rr, light)
+            return drawUnbacked(canvas, rect, radius, tint, shape, rim, held, rr, light)
         }
 
         val paneNode = nextNode()
@@ -204,37 +223,18 @@ class GlassPainter {
         )
         val pane = paneNode.beginRecording()
         try {
-            // The backdrop, shifted so that the pane's top-left is this node's origin —
-            // which is the coordinate space the shader works in.
-            //
-            // WHOSE top-left, though. A pane's rect is in whatever space the canvas is in
-            // when it is drawn, and its source may be in a different one. The overlay
-            // panes are drawn at the top level, so the two agree and this never mattered;
-            // a pane drawn INSIDE a transform does not, and the difference is not subtle.
-            //
-            // An account card is drawn inside the page scroll. Shifted by its local rect,
-            // it samples the ground at the position it WOULD have without the scroll — so
-            // the picture inside the glass travels with the card instead of staying where
-            // the picture is, and the card looks like a photograph pasted into it rather
-            // than a window onto one. It stops being glass the moment anything moves.
-            //
-            // Only for the root-space sources. A local backdrop is recorded in the pane's
-            // own space by definition, and mapping it would break the thing that works.
-            //
-            // ASKED OF THE NODE, not listed by name. This named the two root-space nodes
-            // it knew about, and missed the ones the overlay pass builds: every layer in
-            // that chain covers the whole panel at the origin exactly as the scene does —
-            // see layered — so a pane drawn inside a transform and sampling one of THOSE
-            // had the same frozen backdrop this branch exists to prevent. A node that
-            // spans the panel from its origin is root-space whatever it is called.
             if (!local && rootSpace(source)) {
                 canvas.getMatrix(paneMatrix)
+                // Strip the outer view-to-panel scale ONLY on the scaled root canvas (never on
+                // intermediate panel-space RenderNodes whose dimensions already match rootWidth/Height).
+                val scaledCanvas = canvas.width != rootWidth || canvas.height != rootHeight
+                if (scaledCanvas && (rootScaleX != 1f || rootScaleY != 1f)) {
+                    paneMatrix.postScale(1f / rootScaleX, 1f / rootScaleY)
+                }
                 if (axisAligned(paneMatrix)) {
                     paneMatrix.mapRect(paneAbs, rect)
                     pane.translate(-paneAbs.left, -paneAbs.top)
                 } else if (sourceToPane(paneMatrix, rect, paneSource)) {
-                    // ROTATED (the pill clock's hands): the bounding box would show the panel
-                    // turned with the pane. Undoing the canvas shows what is under it.
                     pane.concat(paneSource)
                 } else {
                     pane.translate(-rect.left, -rect.top)
@@ -247,83 +247,64 @@ class GlassPainter {
             paneNode.endRecording()
         }
 
-        val short = minOf(w, h)
-        // ONE LENS, EVERY PANE — see Glass. Sized as a fraction of the short side and
-        // then capped, because a fraction alone is right for a twenty-unit thumb and a
-        // fisheye on a card six times that.
-        //
-        // THE PLAIN LENS WHEN NOTHING IS BEING SPLIT. The dispersion shader takes seven
-        // samples of the backdrop per pixel and, with the aberration at zero, they all
-        // land on the same coordinate — the same answer for seven times the sampling, on
-        // an always-on display that redraws at 120Hz whenever anything moves.
-
-        // Blur FIRST, then bend. createChainEffect applies its second argument first, so
-        // this reads backwards and is the right way round: bending a sharp backdrop
-        // smears whatever it lands on into a streak, where bending a soft one is a lens.
-        // CLEAR GLASS, NEVER FROSTED. There was a blur under the lens at first, which is
-        // what the reference does to a thumb at REST — and it is the wrong half of that
-        // component to have copied. A blur is what a surface does when you cannot see
-        // through it; this panel's whole appeal is that you can, and the readout bending
-        // through a notification card is worth more than the card looking soft. The
-        // reference itself fades the blur out the moment its thumb is held, which is the
-        // state everything here is drawn in.
-        //
-        // It also costs nothing to remove: the blur was a second full-size pass over
-        // every pane, on a display that redraws at 120Hz while anything is moving.
+        // Drive prism dispersion uniformly from the user's GlassStyle dispersion slider across all panes.
+        val baseAb = if (aberration > 0f) aberration else 0.55f
         val effectiveAberration = when {
-            dispersionScale <= 0.01f -> 0f
-            aberration > 0f -> (aberration * dispersionScale).coerceIn(0f, 3f)
-            dispersionScale > 1.05f -> ((dispersionScale - 1f) * 0.65f).coerceIn(0f, 2f)
-            else -> 0f
+            dispersionScale <= 0.02f -> 0f
+            else -> (baseAb * dispersionScale).coerceIn(0f, 3f)
         }
+        val useLens = refract && curveScale > 0.01f
+        // Always let the AGSL shader handle anti-aliased edge masking for refractive rounded-rect
+        // panes instead of Android's non-anti-aliased hardware canvas.clipPath().
+        val useEdgeMask = useLens
         paneNode.setRenderEffect(
             when {
-                refract && curveScale > 0.01f -> lensFor(w, h, radius, effectiveAberration, rr)
+                useLens -> lensFor(w, h, radius, effectiveAberration, rr, useEdgeMask)
                 blurRadius > 0.5f -> RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
                 else -> null
             },
         )
 
         canvas.save()
-        if (shape != null) {
-            canvas.clipPath(shape)
-        } else {
-            paneClip.rewind()
-            paneClip.addRoundRect(rect, radius, radius, Path.Direction.CW)
-            canvas.clipPath(paneClip)
+        if (!useLens) {
+            if (shape != null) {
+                canvas.clipPath(shape)
+            } else {
+                paneClip.rewind()
+                paneClip.addRoundRect(rect, rr8(rr), Path.Direction.CW)
+                canvas.clipPath(paneClip)
+            }
         }
         recorder.drawRenderNode(paneNode)
 
-        // Body. Glass is not clear, and a wholly clear pane on a panel that is largely
-        // black is an invisible one — this is what a notification's text is read against.
-        // A pane with no body draws none. Thumbs and buttons are held glass — see
-        // Glass.THUMB_TINT — and painting a transparent rectangle over the lens is not
-        // free on a display that redraws at 120Hz.
         if (tint ushr 24 != 0) {
             panePaint.style = Paint.Style.FILL
             panePaint.shader = null
             panePaint.color = tint
-            if (shape != null) canvas.drawPath(shape, panePaint)
-            else canvas.drawRoundRect(rect, radius, radius, panePaint)
+            drawShapeOrRoundRect(canvas, rect, radius, shape, rr)
         }
-        if (opaqueAlpha > 0) {
+        // Refractive panes apply exact opaqueness inside the AGSL shader so refraction & curved
+        // specular bevels stay crisp; only paint the fallback fill when !useLens.
+        if (!useLens && opaqueAlpha > 0) {
             panePaint.style = Paint.Style.FILL
             panePaint.shader = null
             panePaint.color = (opaqueColor and 0x00FFFFFF) or (opaqueAlpha shl 24)
-            if (shape != null) canvas.drawPath(shape, panePaint)
-            else canvas.drawRoundRect(rect, radius, radius, panePaint)
+            drawShapeOrRoundRect(canvas, rect, radius, shape, rr)
         }
         canvas.restore()
+
+        // Refractive panes render their curved optical specular bevel directly inside the AGSL lens
+        // shader (matching the glass clock with zero flat stroked outline). Only draw the fallback
+        // hairline rim when refraction is disabled (e.g., Curve = 0%).
+        if (!useLens && rim && outlineScale > 0.01f) {
+            drawRim(canvas, rect, radius, shape, held, rr, light)
+        }
 
         return true
     }
 
     /**
-     * A pane with no backdrop to sample: body and edge, no lens.
-     *
-     * Returns false only on a canvas that cannot draw the rim's shader at all, which
-     * leaves the caller to paint the element flat — a bar nobody can see is worse than a
-     * bar that is not glass.
+     * A pane with no backdrop to sample: body and dynamic edge rim, no lens.
      */
     private fun drawUnbacked(
         canvas: Canvas,
@@ -332,6 +313,7 @@ class GlassPainter {
         tint: Int,
         shape: Path?,
         rim: Boolean,
+        held: Boolean,
         rr: FloatArray,
         light: Float = Glass.LIGHT_ANGLE,
     ): Boolean {
@@ -340,76 +322,153 @@ class GlassPainter {
             panePaint.shader = null
             panePaint.style = Paint.Style.FILL
             panePaint.color = tint
-            if (shape != null) canvas.drawPath(shape, panePaint)
-            else canvas.drawRoundRect(rect, radius, radius, panePaint)
+            drawShapeOrRoundRect(canvas, rect, radius, shape, rr)
         }
         if (opaqueAlpha > 0) {
             panePaint.shader = null
             panePaint.style = Paint.Style.FILL
             panePaint.color = (opaqueColor and 0x00FFFFFF) or (opaqueAlpha shl 24)
-            if (shape != null) canvas.drawPath(shape, panePaint)
-            else canvas.drawRoundRect(rect, radius, radius, panePaint)
+            drawShapeOrRoundRect(canvas, rect, radius, shape, rr)
+        }
+        if (rim && outlineScale > 0.01f) {
+            drawRim(canvas, rect, radius, shape, held, rr, light)
         }
         return true
     }
 
+    private fun drawShapeOrRoundRect(
+        canvas: Canvas,
+        rect: RectF,
+        radius: Float,
+        shape: Path?,
+        rr: FloatArray,
+    ) {
+        when {
+            shape != null -> canvas.drawPath(shape, panePaint)
+            rr.all { it == radius } -> canvas.drawRoundRect(rect, radius, radius, panePaint)
+            else -> {
+                paneClip.rewind()
+                paneClip.addRoundRect(rect, rr8(rr), Path.Direction.CW)
+                canvas.drawPath(paneClip, panePaint)
+            }
+        }
+    }
+
     /**
-     * The lens for a pane of this shape, built once and kept.
-     *
-     * THIS WAS THE LEAK. RenderEffect.createRuntimeShaderEffect was called per pane per
-     * frame — fifteen panes at up to 120Hz, so getting on for two thousand a second. Each
-     * one is a tiny Java object in front of a large native allocation, which is the worst
-     * shape an object can have: the collector sees almost nothing worth collecting and
-     * lets them accumulate, so the native heap climbed by roughly a hundred megabytes
-     * every fifteen seconds and the phone got hot holding them.
-     *
-     * It was never necessary. Every uniform the lens takes — size, corner radii,
-     * refraction height and amount, aberration — is a function of the pane's SHAPE. None
-     * of them is a function of where it is. A bar's thumb is the same lens at every
-     * reading; it simply gets drawn somewhere else. So one effect per distinct shape is
-     * all this ever needed, and in a steady frame every lookup is a hit.
-     *
-     * Quantised to whole units because a lens a fraction of a unit wider is the same lens
-     * to look at, and because a swelling thumb would otherwise mint a new one per frame
-     * of its own animation — which is the leak again, wearing a hat.
+     * Dynamic bevel/specular rim rendered with AGSL [Glass.ambient] (for held knobs/thumbs)
+     * or [Glass.highlight] (for glass cards, tiles, and notification bubbles).
      */
+    private fun drawRim(
+        canvas: Canvas,
+        rect: RectF,
+        radius: Float,
+        shape: Path?,
+        held: Boolean,
+        rr: FloatArray,
+        light: Float,
+    ) {
+        val w = rect.width()
+        val h = rect.height()
+        if (w < 2f || h < 2f) return
+        val baseWidth = if (held) 0.85f else 1.05f
+        val strokeW = minOf(baseWidth * outlineScale.coerceIn(0.4f, 1.8f), minOf(w, h) * 0.042f).coerceIn(0.6f, 2.0f)
+        val inset = strokeW * 0.5f
+        rimRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        if (rimRect.width() < 1f || rimRect.height() < 1f) return
+
+        val shader = if (held) Glass.ambient else Glass.highlight
+        shader.setFloatUniform("size", w, h)
+        shader.setFloatUniform("cornerRadii", rr[0], rr[1], rr[2], rr[3])
+        shader.setFloatUniform("angle", light)
+        shader.setFloatUniform("falloff", Glass.LIGHT_FALLOFF)
+        // Delicate crystalline specular rim (never a flat painted outline).
+        val rimAlpha = Math.round(0x3A * outlineScale.coerceIn(0f, 2f)).coerceIn(0, 255)
+        val rimCol = (outlineColor and 0x00FFFFFF) or (rimAlpha shl 24)
+        shader.setColorUniform("color", rimCol)
+        rimShift.setTranslate(rect.left, rect.top)
+        shader.setLocalMatrix(rimShift)
+
+        panePaint.style = Paint.Style.STROKE
+        panePaint.strokeWidth = strokeW
+        panePaint.shader = shader
+        panePaint.alpha = if (held) {
+            Math.round(Glass.AMBIENT_ALPHA * 255f).coerceIn(0, 255)
+        } else {
+            255
+        }
+        // Always stroke the anti-aliased inset rounded rect directly (no jagged hardware clipPath).
+        if (rr.all { it == radius }) {
+            val r = (radius - inset).coerceAtLeast(0f)
+            canvas.drawRoundRect(rimRect, r, r, panePaint)
+        } else {
+            paneClip.rewind()
+            for (i in 0..3) {
+                val r = (rr[i] - inset).coerceAtLeast(0f)
+                rimRadii8[i * 2] = r
+                rimRadii8[i * 2 + 1] = r
+            }
+            paneClip.addRoundRect(rimRect, rimRadii8, Path.Direction.CW)
+            canvas.drawPath(paneClip, panePaint)
+        }
+        panePaint.shader = null
+        panePaint.alpha = 255
+    }
+
+    private fun rr8(rr: FloatArray): FloatArray {
+        for (i in 0..3) {
+            paneRadii8[i * 2] = rr[i]
+            paneRadii8[i * 2 + 1] = rr[i]
+        }
+        return paneRadii8
+    }
+
+    private data class LensKey(
+        val w: Int,
+        val h: Int,
+        val r0: Int,
+        val r1: Int,
+        val r2: Int,
+        val r3: Int,
+        val ab: Int,
+        val mask: Boolean,
+    )
+
     private fun lensFor(
         w: Float,
         h: Float,
         radius: Float,
         aberration: Float,
         rr: FloatArray,
+        edgeMask: Boolean,
     ): RenderEffect {
-        // The corners one by one only where they differ from [radius]: one more lens for a pane
-        // whose corner follows the display, the same key as ever for every other.
-        val corners = if (rr.all { it == radius }) 0L else rr.contentHashCode().toLong() shl 48
-        val key = ((Math.round(w).toLong() shl 40) or
-            (Math.round(h).toLong() shl 24) or
-            (Math.round(radius).toLong() shl 8) or
-            Math.round(aberration * 8f).toLong().coerceIn(0L, 255L)) xor corners
+        val key = LensKey(
+            w = Math.round(w),
+            h = Math.round(h),
+            r0 = Math.round(rr[0]),
+            r1 = Math.round(rr[1]),
+            r2 = Math.round(rr[2]),
+            r3 = Math.round(rr[3]),
+            ab = Math.round(aberration * 8f).coerceIn(0, 255),
+            mask = edgeMask,
+        )
         lensCache[key]?.let { return it }
 
         val short = minOf(w, h)
-        // ONE LENS, EVERY PANE — see Glass. Sized as a fraction of the short side and
-        // then capped, because a fraction alone is right for a twenty-unit thumb and a
-        // fisheye on a card six times that.
-        //
-        // THE PLAIN LENS WHEN NOTHING IS BEING SPLIT. The dispersion shader takes seven
-        // samples of the backdrop per pixel and, with the aberration at zero, they all
-        // land on the same coordinate — the same answer for seven times the sampling, on
-        // an always-on display that redraws at 120Hz whenever anything moves.
         val shader = if (aberration > 0f) Glass.dispersion else Glass.refraction
         shader.setFloatUniform("size", w, h)
         shader.setFloatUniform("offset", 0f, 0f)
         shader.setFloatUniform("cornerRadii", rr[0], rr[1], rr[2], rr[3])
-        val hCap = minOf(short * 0.36f, minOf(short * Glass.HEIGHT, Glass.HEIGHT_MAX) * curveScale.coerceIn(0f, 1.8f)).coerceAtLeast(1f)
+        val hCap = minOf(short * 0.46f, minOf(short * Glass.HEIGHT, 34f) * curveScale.coerceIn(0f, 2.5f)).coerceAtLeast(1f)
         shader.setFloatUniform("refractionHeight", hCap)
-        // Negative: the library negates the amount on the way in, and the sign is which
-        // way the backdrop is pushed. Positive here turns a lens into a pinch.
         shader.setFloatUniform(
-            "refractionAmount", -minOf(short * 0.28f, minOf(short * Glass.AMOUNT, Glass.AMOUNT_MAX) * curveScale.coerceIn(0f, 1.6f)),
+            "refractionAmount", -minOf(short * 0.48f, minOf(short * Glass.AMOUNT, 36f) * curveScale.coerceIn(0f, 2.5f)),
         )
         shader.setFloatUniform("depthEffect", Glass.DEPTH)
+        shader.setFloatUniform("edgeMask", if (edgeMask) 1f else 0f)
+        shader.setFloatUniform("outlineStrength", outlineScale)
+        shader.setColorUniform("outlineColor", outlineColor)
+        shader.setFloatUniform("opaqueness", (opaqueAlpha / 255f).coerceIn(0f, 1f))
+        shader.setColorUniform("opaqueColor", (opaqueColor and 0x00FFFFFF) or (0xFF shl 24))
         if (aberration > 0f) shader.setFloatUniform("chromaticAberration", aberration)
 
         val runtime = RenderEffect.createRuntimeShaderEffect(shader, "content")
@@ -421,19 +480,19 @@ class GlassPainter {
         } else {
             runtime
         }
-        // A CEILING, and a blunt one. The panel has a few dozen distinct pane shapes in
-        // normal use; anything past that is a control mid-animation minting shapes it
-        // will not ask for again, and holding those is the same mistake in slow motion.
         if (lensCache.size >= LENS_CACHE_MAX) lensCache.clear()
         lensCache[key] = lens
         return lens
     }
 
-    private val lensCache = HashMap<Long, RenderEffect>()
+    private val lensCache = HashMap<LensKey, RenderEffect>()
 
     private val paneClip = Path()
     private val panePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimShift = Matrix()
+    private val rimRect = RectF()
+    private val paneRadii8 = FloatArray(8)
+    private val rimRadii8 = FloatArray(8)
     private val paneMatrix = Matrix()
     private val paneSource = Matrix()
 

@@ -139,7 +139,7 @@ object SettingsRows {
         val context = parent.context
         swatches.chunked(COLUMNS).forEach { row ->
             val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-            row.forEach { swatch -> line.addView(cell(context, swatch)) }
+            row.forEachIndexed { idx, swatch -> line.addView(cell(context, swatch, isLast = idx == COLUMNS - 1)) }
             // Pad a short last row with empty weight, so three items and four items line
             // up on the same columns instead of the last row stretching to fill.
             repeat(COLUMNS - row.size) {
@@ -149,34 +149,20 @@ object SettingsRows {
         }
     }
 
-    private fun cell(context: Context, swatch: Swatch): View {
+    private fun cell(context: Context, swatch: Swatch, isLast: Boolean = false): View {
         val cell = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(context, 8) }
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = if (isLast) 0 else dp(context, 8)
+            }
         }
-        // Declared as View, not GlassChip: under ORIGINAL this is a plain background-colour
-        // View exactly as before, and the two shapes only meet again at the click listener
-        // below, which branches on the runtime type.
+        val blockH = if (glass(context)) dp(context, 40) else dp(context, 34)
         val block: View = if (glass(context)) {
-            GlassChip(context).apply {
-                colour = swatch.color
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 40))
-            }
+            GlassChip(context).apply { colour = swatch.color }
         } else {
-            View(context).apply {
-                setBackgroundColor(swatch.color)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 34))
-            }
+            View(context).apply { setBackgroundColor(swatch.color) }
         }
-        // Reopen on the CURRENT colour, not the one this row was built with.
-        //
-        // swatch.color is captured when the row is constructed, so passing it meant the
-        // picker always came back with the value from the last rebuild — pick a colour,
-        // reopen, and it offered the previous one as though the change had not happened.
-        // The block's own background is the live value; it is updated on every pick.
         var current = swatch.color
         block.setOnClickListener {
             ColorPickerDialog.show(context, current) { picked ->
@@ -187,7 +173,7 @@ object SettingsRows {
         }
         cell.addView(label(context, swatch.name))
         cell.addView(block, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(context, 40)).apply { topMargin = dp(context, 4) })
+            ViewGroup.LayoutParams.MATCH_PARENT, blockH).apply { topMargin = dp(context, 4) })
         return cell
     }
 

@@ -206,12 +206,25 @@ class MainActivity : ComponentActivity() {
 
     fun loadConfig(): PanelConfig = withResolvedTheme(ConfigStore(this).load())
 
+    private val livePreviewHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastLivePushMs = 0L
+    private var pendingLiveConfig: PanelConfig? = null
+    private val flushLivePreview = Runnable {
+        val cfg = pendingLiveConfig ?: return@Runnable
+        pendingLiveConfig = null
+        lastLivePushMs = android.os.SystemClock.uptimeMillis()
+        graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, cfg, WeatherPoll.latest))
+    }
+
     internal fun writeConfig(edit: (PanelConfig) -> PanelConfig) {
+        livePreviewHandler.removeCallbacks(flushLivePreview)
+        pendingLiveConfig = null
         val store = ConfigStore(this)
         val config = withResolvedTheme(edit(store.load()))
         store.save(config)
         uiPreviewConfigState.value = null
         uiConfigState.value = config
+        lastLivePushMs = android.os.SystemClock.uptimeMillis()
         graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, config, WeatherPoll.latest))
         refreshPreview()
         sendBroadcast(
@@ -244,6 +257,18 @@ class MainActivity : ComponentActivity() {
         val resolved = withResolvedTheme(config)
         uiPreviewConfigState.value = resolved
         previewView?.config = resolved
+        val now = android.os.SystemClock.uptimeMillis()
+        val elapsed = now - lastLivePushMs
+        if (elapsed >= 33L) {
+            livePreviewHandler.removeCallbacks(flushLivePreview)
+            pendingLiveConfig = null
+            lastLivePushMs = now
+            graph.bridge.update(StatePayload.encode(DashboardState.EMPTY, resolved, WeatherPoll.latest))
+        } else {
+            pendingLiveConfig = resolved
+            livePreviewHandler.removeCallbacks(flushLivePreview)
+            livePreviewHandler.postDelayed(flushLivePreview, 33L - elapsed)
+        }
     }
 
     private fun bindPreview() {
@@ -277,19 +302,110 @@ class MainActivity : ComponentActivity() {
         loadPortalPreview(config.portalApps)
     }
 
+    internal val uiPreviewSurface = mutableStateOf(PREVIEW_AUTO)
+    internal val uiPreviewSelector = mutableStateOf(false)
+    private var glassPreviewKey: String? = null
+
     internal fun onTabChanged(tab: Int) {
         currentTab = tab
+        uiPreviewSurface.value = PREVIEW_AUTO
+        if (tab != TAB_GLASS) glassPreviewKey = null
         if (tab != TAB_WIDGETS && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
+        if (tab != TAB_SCREENS && uiPreviewSelector.value) uiPreviewSelector.value = false
         previewView?.let { applyTabToPreview(it, tab) }
     }
 
+    internal fun setPreviewSelector(on: Boolean) {
+        uiPreviewSelector.value = on
+        previewView?.let { applyTabToPreview(it, currentTab) }
+    }
+
+    internal fun openHyperOsSubscreenTools() {
+        val candidates = listOf(
+            "com.xiaomi.subscreencenter",
+            "com.android.thememanager",
+        )
+        for (pkg in candidates) {
+            val launch = packageManager.getLaunchIntentForPackage(pkg)
+            if (launch != null) {
+                runCatching { startActivity(launch) }.onSuccess { return }
+            }
+        }
+        val themeIntent = Intent("miui.intent.action.THEME_MANAGER").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { startActivity(themeIntent) }.isSuccess) return
+        toast("Open Settings → Rear display or Themes app to download more HyperOS rear screens")
+    }
+
+    internal fun setPreviewSurface(surface: Int) {
+        uiPreviewSurface.value = surface
+        previewView?.let { applyTabToPreview(it, currentTab) }
+    }
+
+    internal fun setGlassPreviewTarget(key: String?) {
+        if (glassPreviewKey == key) return
+        glassPreviewKey = key
+        if (currentTab == TAB_GLASS && uiPreviewSurface.value == PREVIEW_AUTO) {
+            previewView?.let { applyTabToPreview(it, currentTab) }
+        }
+    }
+
     private fun applyTabToPreview(preview: PanelPreviewView, tab: Int) {
+        val override = uiPreviewSurface.value
+        if (override != PREVIEW_AUTO) {
+            applyExplicitSurface(preview, override)
+            return
+        }
         when (tab) {
-            TAB_INFO -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
-            TAB_MEDIA -> preview.show(RearDialView.PAGE_MEDIA, aod = false)
-            TAB_AOD -> preview.show(RearDialView.PAGE_NOTICES, aod = preview.config.alwaysOn)
-            TAB_PORTAL -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            TAB_SCREENS -> {
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.selector(uiPreviewSelector.value)
+            }
+            TAB_GLASS -> {
+                preview.selector(false)
+                applyGlassKeyToPreview(preview, glassPreviewKey)
+            }
+            TAB_INFO -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            }
+            TAB_MEDIA -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.portal(false)
+                preview.show(RearDialView.PAGE_MEDIA, aod = false)
+            }
+            TAB_AOD -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = true)
+            }
+            TAB_PORTAL -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.portal(true, guestControls = false)
+            }
             TAB_WIDGETS -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.notice(false)
+                preview.live(false)
+                preview.portal(false)
                 val full = preview.config.widgets.fullscreen
                 if (!full && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
                 preview.show(
@@ -297,12 +413,74 @@ class MainActivity : ComponentActivity() {
                     aod = full && uiPreviewWidgetsAod.value,
                 )
             }
-            else -> preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            else -> {
+                preview.selector(false)
+                preview.controlCenter(false)
+                preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            }
         }
-        preview.portal(tab == TAB_PORTAL)
+    }
+
+    private fun applyExplicitSurface(preview: PanelPreviewView, surface: Int) {
+        preview.selector(false)
+        when (surface) {
+            PREVIEW_CLOCK -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            }
+            PREVIEW_QS -> {
+                preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.controlCenter(true)
+            }
+            PREVIEW_NOTIF -> {
+                preview.controlCenter(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.notice(true)
+            }
+            PREVIEW_MEDIA -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_MEDIA, aod = false)
+            }
+            PREVIEW_APPS -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.portal(true, guestControls = true)
+            }
+            PREVIEW_AOD -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = true)
+            }
+            PREVIEW_WIDGETS -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_WIDGETS_AUTO, aod = false)
+            }
+        }
+    }
+
+    private fun applyGlassKeyToPreview(preview: PanelPreviewView, key: String?) {
+        when {
+            key == null -> {
+                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+            }
+            key.startsWith("qs_") -> applyExplicitSurface(preview, PREVIEW_QS)
+            key.startsWith("notif_") -> applyExplicitSurface(preview, PREVIEW_NOTIF)
+            key.startsWith("portal_") -> applyExplicitSurface(preview, PREVIEW_APPS)
+            key == dev.kb896.aiusage.data.GlassElementKey.WIDGETS -> applyExplicitSurface(preview, PREVIEW_WIDGETS)
+            key == dev.kb896.aiusage.data.GlassElementKey.MEDIA_RINGS -> applyExplicitSurface(preview, PREVIEW_MEDIA)
+            key == dev.kb896.aiusage.data.GlassElementKey.LIVE_ACTIVITIES -> {
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
+                preview.show(RearDialView.PAGE_NOTICES, aod = false)
+                preview.live(true)
+            }
+            else -> applyExplicitSurface(preview, PREVIEW_CLOCK)
+        }
     }
 
     internal fun setPreviewPeek(notice: Boolean, live: Boolean) {
+        if (uiPreviewSurface.value != PREVIEW_AUTO) return
         val preview = previewView ?: return
         preview.live(live)
         preview.notice(notice)
@@ -596,18 +774,59 @@ class MainActivity : ComponentActivity() {
         if (granted) WeatherPoll.nudge()
     }
 
+    private var fontImportForWidgets = false
+
     internal fun openFontPickerPub() {
         val config = ConfigStore(this).load()
         FontPicker.show(
             this, config.theme, config.font,
             onPick = ::setFont,
-            onImport = { pickFont.launch(arrayOf("font/*", "application/*")) },
+            onImport = {
+                fontImportForWidgets = false
+                pickFont.launch(arrayOf("font/*", "application/*"))
+            },
             onRemove = { font ->
-                val wasSet = ConfigStore(this).load().font == font
+                val cur = ConfigStore(this).load()
                 PanelFonts.remove(font)
-                if (wasSet) setFont(null)
+                if (cur.font == font || cur.widgets.font == font) {
+                    writeConfig { c ->
+                        c.copy(
+                            font = if (c.font == font) null else c.font,
+                            widgets = if (c.widgets.font == font) c.widgets.copy(font = null) else c.widgets,
+                        )
+                    }
+                }
                 toast("${font.name} removed")
             },
+        )
+    }
+
+    internal fun openWidgetFontPickerPub() {
+        val config = ConfigStore(this).load()
+        val panelLabel = config.font?.name ?: "Theme default"
+        FontPicker.show(
+            this, config.theme, config.widgets.font,
+            onPick = ::setWidgetFont,
+            onImport = {
+                fontImportForWidgets = true
+                pickFont.launch(arrayOf("font/*", "application/*"))
+            },
+            onRemove = { font ->
+                val cur = ConfigStore(this).load()
+                PanelFonts.remove(font)
+                if (cur.font == font || cur.widgets.font == font) {
+                    writeConfig { c ->
+                        c.copy(
+                            font = if (c.font == font) null else c.font,
+                            widgets = if (c.widgets.font == font) c.widgets.copy(font = null) else c.widgets,
+                        )
+                    }
+                }
+                toast("${font.name} removed")
+            },
+            title = "Widget font",
+            defaultLabel = "Match panel font ($panelLabel)",
+            defaultFaceFont = config.font,
         )
     }
 
@@ -620,12 +839,16 @@ class MainActivity : ComponentActivity() {
             toast("That file is not a font the panel can use")
             return@registerForActivityResult
         }
-        setFont(font)
+        if (fontImportForWidgets) setWidgetFont(font) else setFont(font)
         toast("${font.name} imported")
     }
 
     private fun setFont(font: PanelFont?) {
         writeConfig { it.copy(font = font) }
+    }
+
+    private fun setWidgetFont(font: PanelFont?) {
+        writeConfig { it.copy(widgets = it.widgets.copy(font = font)) }
     }
 
     internal fun pickArtPub() = pickArt.launch("image/*")
@@ -905,11 +1128,22 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAB_GENERAL = 0
-        private const val TAB_INFO = 1
-        private const val TAB_MEDIA = 2
-        private const val TAB_PORTAL = 3
-        private const val TAB_AOD = 4
-        private const val TAB_WIDGETS = 5
+        private const val TAB_SCREENS = 1
+        private const val TAB_GLASS = 2
+        private const val TAB_INFO = 3
+        private const val TAB_MEDIA = 4
+        private const val TAB_PORTAL = 5
+        private const val TAB_AOD = 6
+        private const val TAB_WIDGETS = 7
+
+        internal const val PREVIEW_AUTO = 0
+        internal const val PREVIEW_CLOCK = 1
+        internal const val PREVIEW_QS = 2
+        internal const val PREVIEW_NOTIF = 3
+        internal const val PREVIEW_MEDIA = 4
+        internal const val PREVIEW_APPS = 5
+        internal const val PREVIEW_AOD = 6
+        internal const val PREVIEW_WIDGETS = 7
 
         /**
          * Copy-pasted by the user out of this app, verbatim, onto their Mac's

@@ -58,8 +58,11 @@ class ControlCenterTest {
         assertEquals(ControlCenter.SETTLE_MIN_MS, ControlCenter.settleMs(distance = 100f, speed = 2f))
         assertEquals(ControlCenter.SETTLE_MAX_MS, ControlCenter.settleMs(distance = 200f, speed = 0.01f))
         assertEquals(ControlCenter.SETTLE_MIN_MS, ControlCenter.settleMs(distance = 5f, speed = 3f))
-        // A flick faster than SPEED_MAX goes no faster: 200 at 1.6 a ms (250 ms, clamped to SETTLE_MIN_MS), not at 20.
-        assertEquals(ControlCenter.SETTLE_MIN_MS, ControlCenter.settleMs(distance = 200f, speed = 20f))
+        // A flick faster than SPEED_MAX goes no faster: capped at SPEED_MAX, not at 20.
+        assertEquals(
+            (2f * 200f / ControlCenter.SPEED_MAX).toLong().coerceIn(ControlCenter.SETTLE_MIN_MS, ControlCenter.SETTLE_MAX_MS),
+            ControlCenter.settleMs(distance = 200f, speed = 20f),
+        )
         assertEquals("no speed toward it", ControlCenter.SETTLE_MAX_MS, ControlCenter.settleMs(distance = 100f, speed = 0f))
     }
 

@@ -21,11 +21,12 @@ object Arrival {
     /** The size they grow from into their place. */
     const val GROW_FROM = 0.76f
 
-    /** How far the contents have arrived, 0 to 1, at [progress]. */
-    fun of(progress: Float): Float {
-        val c = ((progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
-        return c * c * (3f - 2f * c)
-    }
+    /**
+     * How far the contents have arrived, 0 to 1, at [progress].
+     * Linear so [Spring.at] drives the entire motion directly without double-easing.
+     */
+    fun of(progress: Float): Float =
+        ((progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
 
     /**
      * How far from their place the contents stand at [progress], for a pull that travels

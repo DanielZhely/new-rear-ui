@@ -2,6 +2,7 @@ package dev.kb896.aiusage.rear
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import dev.kb896.aiusage.data.GlassElementOverride
 import dev.kb896.aiusage.data.GlassStyle
 import dev.kb896.aiusage.data.MaterialYouPalette
 import dev.kb896.aiusage.data.PanelTheme
@@ -32,7 +33,14 @@ import dev.kb896.aiusage.data.PortalGrid
  */
 class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelType.Face) {
 
-    private class Look(val theme: PanelTheme, val style: GlassStyle?, val palette: MaterialYouPalette)
+    private class Look(
+        val theme: PanelTheme,
+        val style: GlassStyle?,
+        val palette: MaterialYouPalette,
+        val seeThrough: Boolean = false,
+        val glassEnabled: Boolean = true,
+        val elements: Map<String, GlassElementOverride> = emptyMap(),
+    )
 
     private data class LayoutKey(val grid: PortalGrid, val count: Int, val pinned: Int, val onTop: Boolean?)
 
@@ -84,7 +92,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** Where the rear's lenses end, in panel units, as this sheet lays itself out (PortalSheet.layout). */
     val lensRight: Float get() = rear.cutoutUnits
 
-    private val overlay = ShellOverlay(layerStack, rear, "portal-sheet", "portal sheet", Drawing(), captureBackdrop = true)
+    private val overlay = ShellOverlay(layerStack, rear, "portal-sheet", "portal sheet", Drawing(), captureBackdrop = true, asyncBackdrop = true)
 
     /**
      * Told how far open the sheet is drawn, 0 to 1 (PortalSheet.progress: scrolled to the
@@ -111,7 +119,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
      */
     fun begin(positionStart: Float = 0f): Boolean {
         position(positionStart)
-        shownAt.snap(minOf(positionStart, 24f), android.os.SystemClock.uptimeMillis())
+        shownAt.snap(positionStart.coerceIn(0f, PortalSheet.REVEALED), android.os.SystemClock.uptimeMillis())
         return overlay.begin()
     }
 
@@ -317,8 +325,11 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         theme: PanelTheme,
         style: GlassStyle?,
         palette: MaterialYouPalette = MaterialYouPalette.DEFAULT,
+        seeThrough: Boolean = false,
+        glassEnabled: Boolean = true,
+        elements: Map<String, GlassElementOverride> = emptyMap(),
     ) {
-        look = Look(theme, style, palette)
+        look = Look(theme, style, palette, seeThrough, glassEnabled, elements)
         overlay.changed()
     }
 
@@ -377,9 +388,15 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
 
         init {
             sheetPainter.aspect = rear.fitY / rear.fitX
-            // No picture of what is under the sheet to measure: clear glass over a middling
-            // ground, or the chosen style.
-            sheetPainter.paneTint = { SheetTint.of(frameLook.theme.isGlass, frameLook.style) }
+            sheetPainter.backdropScaleX = rear.fitX
+            sheetPainter.backdropScaleY = rear.fitY
+            sheetPainter.paneTint = { rect ->
+                val cells = overlay.backdropLuminance
+                val localLum = if (cells != null) {
+                    GlassLuminance.average(cells, rect.left, rect.top, rect.right, rect.bottom, dev.kb896.aiusage.Panel.WIDTH.toFloat(), dev.kb896.aiusage.Panel.HEIGHT.toFloat())
+                } else overlay.backdropMeanLuminance
+                SheetTint.surfaceOf(frameLook.theme.isGlass, frameLook.style, localLum, overlay.backdropMeanLuminance)
+            }
         }
 
         /** The sheet at [at] on its axis (read once per frame, so the blur goes with what is drawn). True: another frame, for the preview. */
@@ -406,7 +423,15 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             sheetPainter.theme = frameLook.theme
             sheetPainter.palette = frameLook.palette
             sheetPainter.glassStyle = frameLook.style
-            sheetPainter.backdrop = overlay.backdropNode
+            sheetPainter.glassEnabled = frameLook.glassEnabled
+            sheetPainter.elementOverrides = frameLook.elements
+            sheetPainter.backdrop = if (frameLook.seeThrough) {
+                overlay.backdropNode ?: overlay.blurredBackdropNode
+            } else {
+                overlay.blurredBackdropNode ?: overlay.backdropNode
+            }
+            sheetPainter.backdropScaleX = rear.fitX
+            sheetPainter.backdropScaleY = rear.fitY
             sheetPainter.face = face
             sheetPainter.dome = domePose.takeIf { domeOn }
             sheetPainter.domeScale = domeScale

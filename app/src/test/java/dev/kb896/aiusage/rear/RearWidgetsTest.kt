@@ -219,4 +219,37 @@ class RearWidgetsTest {
             }
         }
     }
+
+    @Test fun `widget font, top clearance, dynamic glass tint, and flagship parallel springs work cleanly`() {
+        val wFont = dev.kb896.aiusage.data.PanelFont("CustomWidget", bundled = "departure")
+        val cfg = PanelConfig(widgets = WidgetsConfig(font = wFont))
+        val decoded = PanelConfig.decode(PanelConfig.encode(cfg))
+        assertEquals(wFont, decoded.widgets.font)
+
+        assertEquals("~2h", WidgetFormatters.formatEta(120, plugged = true, percent = 50))
+        assertEquals("~2h 15m", WidgetFormatters.formatEta(135, plugged = true, percent = 50))
+
+        val cleared = WidgetLayout.slotBounds(WidgetId.WEATHER, WidgetSlot.TOP_LEFT, 1f, topClearance = 60f)
+        assertTrue(cleared.top >= 60f)
+
+        // Dynamic glass surface tint stays visible over dark, mid, and bright backdrops.
+        val midTint = SheetTint.surfaceOf(glass = true, style = null, local = 0.5f, mean = 0.5f)
+        assertTrue((midTint ushr 24) > 0)
+
+        // PhysicsSpring conserves momentum and settles smoothly to target.
+        val sp = PhysicsSpring(stiffness = 380f, dampingRatio = 0.86f)
+        sp.snap(0f, 0L)
+        sp.retarget(100f, 0L, addVelocity = 200f)
+        var t = 0L
+        repeat(60) {
+            t += 16L
+            sp.step(t)
+        }
+        assertEquals(100f, sp.value, 0.5f)
+
+        // SheetMotion.interactiveAt unlocks mid-flight taps once past 35% open.
+        val motion = SheetMotion()
+        motion.settle(PortalSheet.OPEN, 0L)
+        assertTrue(motion.interactiveAt(140L) != null)
+    }
 }

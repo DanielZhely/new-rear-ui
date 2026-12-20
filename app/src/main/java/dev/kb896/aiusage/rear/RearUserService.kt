@@ -1102,12 +1102,17 @@ class RearUserService : IRearService.Stub {
                 restartGuest(shownPkg, "its size changed on the front")
             }
             sheetLook = Triple(config.theme, config.glassStyle, config.materialYouColors)
-            controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile)
-            notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors)
+            sheetSeeThrough = config.glassSeeThrough
+            sheetGlassEnabled = config.glassOnPortal
+            sheetGlassElements = config.glassElements
+            recordPill.glassEnabled = config.isGlassEnabledFor(dev.kb896.aiusage.data.GlassElementKey.RECORD_PILL)
+            recordPill.glassStyle = config.glassStyleFor(dev.kb896.aiusage.data.GlassElementKey.RECORD_PILL)
+            controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile, glassEnabled = config.glassOnControlCenter, seeThrough = config.glassSeeThrough, elements = config.glassElements)
+            notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors, glassEnabled = config.glassOnNotifications, seeThrough = config.glassSeeThrough, elements = config.glassElements)
             noticesOn = true
             noticesPop = config.noticesOverApps
             notices.bannerHoldMs = BannerTime.holdMs(config.noticeBannerSeconds)
-            shellSheet?.theme(config.theme, config.glassStyle, config.materialYouColors)
+            shellSheet?.theme(config.theme, config.glassStyle, config.materialYouColors, seeThrough = config.glassSeeThrough, glassEnabled = config.glassOnPortal, elements = config.glassElements)
             // Handed on with every payload (the sheet ignores what it has already): a sheet
             // being made between this write and its publication picks it up there.
             val fixedGrid = dev.kb896.aiusage.data.PortalGrid.R3C3
@@ -1463,6 +1468,8 @@ class RearUserService : IRearService.Stub {
                 reveal(cover, pkg, displayId, { stripFor() }) { drawnOn(pkg, task, displayId) }
                 if (guest?.let { it.task == task && it.onTop } == true) chromeShow()
             }
+            // Release launch curtain immediately once the app has drawn — never freeze the user for the 2s trampoline watch!
+            releaseCurtain()
             // A task gone within two seconds of the move was a trampoline the move
             // relaunched (Shazam, measured); once more from the start, then give up.
             if (!surviveWait(movedAt, task)) return@synchronized true
@@ -1772,6 +1779,8 @@ class RearUserService : IRearService.Stub {
                 reveal(cover, pkg, displayId, { stripFor() }) { drawnOn(pkg, task, pd.displayId, area) }
                 if (guest?.let { it.task == task && it.onTop } == true) chromeShow()
             }
+            // Release launch curtain as soon as the app draws on its private display instead of holding through the 2s surviveWait.
+            releaseCurtain()
             if (!surviveWait(startedAt, task)) return true
             if (GuestTask.byId(exec("am stack list"), task)?.display == pd.displayId) {
                 Log.i(TAG, "portal: $pkg is the guest on private display ${pd.displayId}, task $task")
@@ -2757,6 +2766,9 @@ class RearUserService : IRearService.Stub {
     /** The guest as the sheet shows it: null none (no buttons), true on top (Panel), false behind (Resume); with either, the DPI slider. */
     @Volatile private var sheetGuestOnTop: Boolean? = null
     @Volatile private var sheetLook: Triple<dev.kb896.aiusage.data.PanelTheme, dev.kb896.aiusage.data.GlassStyle?, dev.kb896.aiusage.data.MaterialYouPalette>? = null
+    @Volatile private var sheetSeeThrough = false
+    @Volatile private var sheetGlassEnabled = true
+    @Volatile private var sheetGlassElements: Map<String, dev.kb896.aiusage.data.GlassElementOverride> = emptyMap()
 
     private val sheetClock: java.util.concurrent.ScheduledExecutorService by lazy {
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
@@ -2784,9 +2796,12 @@ class RearUserService : IRearService.Stub {
             val s = ShellSheet(rearLayerStack(), geometry, face)
             controlCenter.face(face)
             notices.face(face)
-            s.onProgress = { strip.sheetOpen(it) }
+            s.onProgress = {
+                strip.sheetOpen(it)
+                privateDisplay?.setDepthProgress(it)
+            }
             s.onTick = { now -> tickSheetAnim(now) }
-            sheetLook?.let { (theme, style, palette) -> s.theme(theme, style, palette) }
+            sheetLook?.let { (theme, style, palette) -> s.theme(theme, style, palette, seeThrough = sheetSeeThrough, glassEnabled = sheetGlassEnabled, elements = sheetGlassElements) }
             s.apps(portalApps)
             s.dpiValues(RearDensity.withDefaults(portalDpi))
             s.widthValues(portalWidth)
@@ -3427,9 +3442,9 @@ class RearUserService : IRearService.Stub {
             is EdgeGestures.Action.SlideStart -> if (sheetAlive()) slideStart(a.x, atMs)
             is EdgeGestures.Action.SlideMove -> if (sheetAlive()) slideMove(a.x, atMs)
             is EdgeGestures.Action.SlideEnd -> if (sheetAlive()) slideEnd(a.x, atMs)
-            // The dome, turned any way: only on the open sheet at rest, its apps showing whole.
+            // The dome, turned any way: allowed mid-open once past 35% arrival (flagship parallel interaction).
             is EdgeGestures.Action.RoamStart -> if (sheetAlive()) {
-                val at = motion.settled(atMs)
+                val at = motion.interactiveAt(atMs)
                 setPressed(-1)
                 motion.resume(atMs)
                 domeHeld = at != null && motion.heading && !sheetLocked && PortalSheet.scroll(at) < 0.5f
@@ -3918,6 +3933,7 @@ class RearUserService : IRearService.Stub {
             else -> PortalSheet.keyAt(keypadNow(), x, y, shellSheet?.lensRight ?: geometry.cutoutUnits)
         }.let { if (it < 0) -1 else PortalSheetPainter.PRESS_KEY + it }
         else when (val hit = PortalSheet.hit(layout, x, y, PortalSheet.scroll(at), pager.position(android.os.SystemClock.uptimeMillis()))) {
+            is PortalSheet.Hit.App -> PortalSheetPainter.PRESS_APP + hit.index
             is PortalSheet.Hit.Button -> hit.index
             PortalSheet.Hit.SliderValue -> PortalSheetPainter.PRESS_VALUE
             PortalSheet.Hit.WidthValue -> PortalSheetPainter.PRESS_WIDTH_VALUE
@@ -3954,7 +3970,7 @@ class RearUserService : IRearService.Stub {
      * where it was going. Under [sheetLock].
      */
     private fun tap(x: Float, y: Float, atMs: Long) {
-        val at = motion.settled(atMs)
+        val at = motion.interactiveAt(atMs)
         if (at == null || !motion.heading) { motion.resume(atMs); afterMotion(atMs); return }
         if (sheetLocked) { lockTap(x, y, atMs); return }
         // The lock is still leaving: what is under it is not there to tap yet.
@@ -3964,13 +3980,16 @@ class RearUserService : IRearService.Stub {
         val layout = sheetLayout()
         val stoppedGlide = stoppedGlideOnDown
         stoppedGlideOnDown = false
-        val flat = PortalSheet.hit(layout, x, y, PortalSheet.scroll(at), pager.position(atMs))
+        // Compensate for live arrivalShift so mid-opening taps land on the exact icon under the finger.
+        val liveProgress = PortalSheet.progress(at)
+        val liveY = y - PortalSheet.arrivalShift(liveProgress)
+        val flat = PortalSheet.hit(layout, x, liveY, PortalSheet.scroll(at), pager.position(atMs))
         // On the dome the apps are its tiles, where the grid's cells would have been or not.
-        val onDome = portalDome && PortalSheet.scroll(at) < 0.5f && PortalDome.area(layout).contains(x, y)
+        val onDome = portalDome && PortalSheet.scroll(at) < 0.5f && PortalDome.area(layout).contains(x, liveY)
         if (onDome && (dome.settling || stoppedGlide)) { shellSheet?.domeAt(dome.stop(atMs)); steady(atMs); return }
         // The sheet's own buttons stand over the dome, and are themselves.
         val hit = if (!onDome || flat is PortalSheet.Hit.Button) flat else
-            PortalDome.hit(PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs), portalDomeScale), x, y)?.let { PortalSheet.Hit.App(it) } ?: PortalSheet.Hit.Blank
+            PortalDome.hit(PortalDome.tiles(PortalDome.area(layout), layout.count, dome.pose(atMs), portalDomeScale), x, liveY)?.let { PortalSheet.Hit.App(it) } ?: PortalSheet.Hit.Blank
         when (hit) {
             is PortalSheet.Hit.App -> {
                 // Still gliding: this finger stopped the apps where they are, and opens nothing —
@@ -3984,20 +4003,29 @@ class RearUserService : IRearService.Stub {
                     PortalAction.AppTap.RESUME -> { Log.i(TAG, "portal sheet: $pkg is the guest, behind — Resume"); shutSheet(atMs) { onSheetButton(0, false) } }
                     else -> {
                         if (pkg != null) {
-                            val iconRect = appIconRect(layout, hit.index, PortalSheet.scroll(at), pager.position(atMs), onDome, x, y, atMs)
+                            val iconRect = appIconRect(layout, hit.index, PortalSheet.scroll(at), pager.position(atMs), onDome, x, liveY, atMs)?.apply {
+                                offset(0f, PortalSheet.arrivalShift(liveProgress))
+                            }
                             val targetRect = if (pkg in portalConfined || pkg in letterboxed || defaultKeptRight(pkg)) {
                                 android.graphics.RectF(geometry.cutoutUnits, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
                             } else {
                                 android.graphics.RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
                             }
+                            val startBlur = (ShellOverlay.BLUR_MAX * liveProgress / 200f).coerceIn(0f, 1f)
                             if (iconRect != null) {
-                                runCatching { curtain.riseFromIcon(iconRect, targetRect, apps.icon(hit.index)) }
+                                // Flagship T=0 parallel launch: start expanding icon + launch app immediately while sheet closes in parallel!
+                                runCatching { curtain.riseFromIcon(iconRect, targetRect, apps.icon(hit.index), startBlur = startBlur) }
                                 curtainHeld = true
-                                afterShut = { try { launchGuest(pkg, rearDisplay()) } finally { releaseCurtain() }; Unit }
+                                guarded {
+                                    try { launchGuestNow(pkg, rearDisplay()) } finally { releaseCurtain() }
+                                }.apply { isDaemon = true; name = "portal-parallel-launch"; start() }
                                 sheetDown()
                             } else {
                                 runCatching { curtain.rise() }; curtainHeld = true
-                                shutSheet(atMs) { try { launchGuest(pkg, rearDisplay()) } finally { releaseCurtain() }; Unit }
+                                guarded {
+                                    try { launchGuestNow(pkg, rearDisplay()) } finally { releaseCurtain() }
+                                }.apply { isDaemon = true; name = "portal-parallel-launch"; start() }
+                                sheetDown()
                             }
                         } else {
                             shutSheet(atMs, null)
@@ -4124,10 +4152,10 @@ class RearUserService : IRearService.Stub {
      */
     private fun slideStart(x: Float, atMs: Long) {
         setPressed(-1)
-        val at = motion.settled(atMs)
+        val at = motion.interactiveAt(atMs)
         steady(atMs)
         val layout = sheetLayout()
-        slide = if (at == null || !motion.heading || sheetLocked) PortalSheet.Swipe.NONE else PortalSheet.swipe(layout, touchDownY, PortalSheet.scroll(at))
+        slide = if (at == null || !motion.heading || sheetLocked) PortalSheet.Swipe.NONE else PortalSheet.swipe(layout, touchDownY - PortalSheet.arrivalShift(PortalSheet.progress(at)), PortalSheet.scroll(at))
         // The dome has no pages to slide: a sideways drag on the sheet's own strips moves nothing.
         if (portalDome && slide == PortalSheet.Swipe.PAGES) slide = PortalSheet.Swipe.NONE
         when (slide) {

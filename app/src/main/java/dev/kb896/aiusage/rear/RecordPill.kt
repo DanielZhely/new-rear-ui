@@ -8,6 +8,7 @@ import android.graphics.RectF
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
+import dev.kb896.aiusage.data.GlassStyle
 
 /**
  * The pill that says the back is being recorded: a dark capsule, a red dot pulsing in it and the
@@ -60,6 +61,9 @@ class RecordPill(private val layerStack: Int, private val rear: RearGeometry) {
             SurfaceControl.Transaction().use { t ->
                 skipScreenshot(t, b); skipScreenshot(t, p)
                 t.setPosition(b, x.toFloat(), y.toFloat()).setPosition(p, x.toFloat(), y.toFloat())
+                // Live blurred glass capsule behind the recording pill.
+                ShellOverlay.roundCorners(t, p, h / 2f)
+                ShellOverlay.blurUnder(t, p, (BLUR_UNITS * rear.fitX).toInt())
                 // Faded in by its render thread, from nothing.
                 t.setAlpha(p, 0f)
                 t.setVisibility(b, true).setVisibility(p, true).apply()
@@ -112,13 +116,31 @@ class RecordPill(private val layerStack: Int, private val rear: RearGeometry) {
         }
     }
 
+    /** Synced general glass style (opaqueness & opaque color) for the recording pill. */
+    @Volatile var glassStyle: GlassStyle? = null
+    @Volatile var glassEnabled: Boolean = true
+
     /** Where it stands now, its top left in the rear's pixels. */
     val position: Pair<Int, Int> get() = x to y
 
     private fun render(sc: SurfaceControl) {
         val surface = Surface(sc)
-        val ground = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xD9101014.toInt() }
-        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * rear.fitX; color = 0x40FFFFFF }
+        val ground = Paint(Paint.ANTI_ALIAS_FLAG)
+        val opaqueOverlay = Paint(Paint.ANTI_ALIAS_FLAG)
+        val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.LinearGradient(
+                0f, 0f, w * 0.45f, h.toFloat(),
+                0x36FFFFFF, 0x06FFFFFF, android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
+        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.8f * rear.fitX
+            shader = android.graphics.LinearGradient(
+                0f, 0f, w * 0.65f, h.toFloat(),
+                0x99FFFFFF.toInt(), 0x26FFFFFF, android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
         val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFF3B30.toInt() }
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = h * 0.42f; isFakeBoldText = true }
         val box = RectF()
@@ -140,7 +162,18 @@ class RecordPill(private val layerStack: Int, private val rear: RearGeometry) {
                 try {
                     c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     box.set(1f, 1f, w - 1f, h - 1f)
+                    val gs = glassStyle ?: GlassStyle.DEFAULT
+                    ground.color = if (glassEnabled) 0x5A12141A else 0xEE181B22.toInt()
                     c.drawRoundRect(box, h / 2f, h / 2f, ground)
+                    if (glassEnabled) {
+                        val opqA = Math.round(gs.opaqueness.coerceIn(0f, 1f) * 255f).coerceIn(0, 255)
+                        if (opqA > 0) {
+                            opaqueOverlay.color = (gs.opaqueColor and 0x00FFFFFF) or (opqA shl 24)
+                            c.drawRoundRect(box, h / 2f, h / 2f, opaqueOverlay)
+                        }
+                        c.drawRoundRect(box, h / 2f, h / 2f, sheen)
+                    }
+                    text.color = Color.WHITE
                     c.drawRoundRect(box, h / 2f, h / 2f, rim)
                     // The dot breathes: once a second, from bright to half and back.
                     val now = android.os.SystemClock.uptimeMillis()
@@ -179,6 +212,7 @@ class RecordPill(private val layerStack: Int, private val rear: RearGeometry) {
         const val PILL_W = 200f
         const val PILL_H = 76f
         const val MARGIN = 12f
+        const val BLUR_UNITS = 28f
         /** How far off it a finger still finds it, panel units. */
         const val SLOP = 10f
         const val PULSE_MS = 1_000L

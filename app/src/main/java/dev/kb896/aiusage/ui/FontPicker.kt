@@ -32,6 +32,9 @@ object FontPicker {
         onPick: (PanelFont?) -> Unit,
         onImport: () -> Unit,
         onRemove: (PanelFont) -> Unit,
+        title: String = "Font",
+        defaultLabel: String? = null,
+        defaultFaceFont: PanelFont? = null,
     ) {
         val res = context.resources
         val box = LinearLayout(context).apply {
@@ -95,8 +98,9 @@ object FontPicker {
             }
 
         SettingsRows.navigation(box, "Import a font file", icon = R.drawable.ic_upload) { dialog.dismiss(); onImport() }
-        val own = PanelType.face(res, theme, null)
-        row(if (theme == PanelTheme.ORIGINAL) PanelType.ANDROID_CLOCK_NAME else "Theme default", null, own)
+        val own = PanelType.face(res, theme, defaultFaceFont)
+        val resetName = defaultLabel ?: if (theme == PanelTheme.ORIGINAL) PanelType.ANDROID_CLOCK_NAME else "Theme default"
+        row(resetName, null, own)
         for (font in PanelFonts.bundled) row(font.name, font, PanelType.face(res, theme, font))
         val imported = PanelFonts.imported(context)
         if (imported.isNotEmpty()) {
@@ -111,7 +115,7 @@ object FontPicker {
 
         val scroll = dev.kb896.aiusage.ui.glass.SoftEdgeScrollView(context).apply { addView(box) }
         dialog = Modal.show(Modal.builder(context)
-            .setTitle("Font")
+            .setTitle(title)
             .setView(scroll)
             .setNegativeButton("Close", null))
         // The sheet keeps the height it opened at: the phone's fonts arriving scroll inside

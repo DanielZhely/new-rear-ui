@@ -91,6 +91,18 @@ object StatePayload {
                 weather.humidityPct?.let { put("humidityPct", it) }
                 weather.windKmh?.let { put("windKmh", it) }
                 weather.pressureHpa?.let { put("pressureHpa", it) }
+                if (weather.hourly.isNotEmpty()) {
+                    putJsonArray("hourly") {
+                        for (h in weather.hourly) {
+                            addJsonObject {
+                                put("t", h.hourLabel)
+                                put("c", h.temperatureC)
+                                put("w", h.code)
+                                put("d", h.isDay)
+                            }
+                        }
+                    }
+                }
             }
         }
     }.toString()
@@ -140,6 +152,14 @@ object StatePayload {
                 humidityPct = (w["humidityPct"] as? JsonPrimitive)?.intOrNull,
                 windKmh = (w["windKmh"] as? JsonPrimitive)?.floatOrNull,
                 pressureHpa = (w["pressureHpa"] as? JsonPrimitive)?.intOrNull,
+                hourly = (w["hourly"] as? JsonArray)?.mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val hl = o.str("t") ?: return@mapNotNull null
+                    val ht = (o["c"] as? JsonPrimitive)?.floatOrNull ?: return@mapNotNull null
+                    val hc = (o["w"] as? JsonPrimitive)?.intOrNull ?: code
+                    val hd = (o["d"] as? JsonPrimitive)?.booleanOrNull ?: true
+                    HourlyForecast(hl, ht, hc, hd)
+                } ?: emptyList(),
             )
         }
         PanelPayload(

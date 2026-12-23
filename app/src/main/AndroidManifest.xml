@@ -2,7 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Coarse only: the weather is per city, and a finer fix would name nothing more. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Hardware step counter for the Mi Fitness rear screen & widget. -->
@@ -10,9 +9,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Confirming the device credential before showing an account's name and
-         organisation. Not a hardware requirement: a phone with no lock screen skips the
-         prompt entirely, so this must never gate installation. -->
+    <!-- Confirms the device credential before opening protected app settings. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Pocket mode's way out: a wake-up sensor's event, with both screens off, holds the
@@ -48,7 +45,7 @@
         <meta-data android:name="miui.rear.policy" android:value="1" />
         <!--
           Shizuku's own list of apps (its "Authorized N applications" card) shows only apps
-          that declare this, so without it Magic Rear held the permission but never appeared
+          that declare this, so without it New Rear UI held the permission but never appeared
           there and couldn't be switched off from Shizuku (AuthorizationManager.getPackages,
           Shizuku 13.6.0). The permission itself works either way.
         -->
@@ -75,7 +72,7 @@
         <activity
             android:name=".ui.ShareActivity"
             android:exported="true"
-            android:label="Magic Snap"
+            android:label="Rear Moments"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:excludeFromRecents="true"
             android:noHistory="true">
@@ -151,7 +148,7 @@
         </service>
 
         <service
-            android:name=".service.UsagePollService"
+            android:name=".service.RearPanelService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <!--
@@ -171,13 +168,13 @@
             -->
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Continuously drives an always-on secondary display panel and polls usage limits for it" />
+                android:value="Continuously drives an always-on secondary display panel and updates its weather and widgets" />
         </service>
 
-        <!-- Restarts UsagePollService after a device reboot — see BootReceiver's
+        <!-- Restarts RearPanelService after a device reboot — see BootReceiver's
              KDoc for why this alone does not mean the panel reappears immediately
              (Shizuku itself needs a manual restart on this device). directBootAware
-             left at its default "false": placement needs TokenStore's Keystore
+             left at its default "false": placement needs the panel settings
              access, which needs user-unlocked (credential-encrypted) storage
              anyway, so there is nothing useful this receiver could do before then. -->
         <receiver
@@ -188,6 +185,16 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

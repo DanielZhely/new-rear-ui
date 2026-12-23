@@ -19,7 +19,7 @@ captures/
 *.token.json
 credentials.json
 
-# Working material, all of it kept outside this repo in ~/Personal/ai-usage-companion-notes:
+# Working material, all of it kept outside this repo in ~/Personal/new-rear-ui-notes:
 #
 #   docs/mascot   another artist's SVG artwork, scraped and recoloured. Source material
 #                 for the pixel data in MascotFrames, and not ours to redistribute.

@@ -38,7 +38,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-    <dev.kb896.aiusage.ui.glass.TopFadeScrollView
+    <com.newrearui.launcher.ui.glass.TopFadeScrollView
         android:id="@+id/root_scroll"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -52,7 +52,7 @@
             android:padding="24dp">
 
         <!-- A newer release (UpdateCard): first, right under the preview, over every tab. -->
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_update"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -66,11 +66,11 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <!-- Section: recovery instructions, sliders and text unchanged, only the card
              that groups them is new. -->
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_recovery"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -118,7 +118,7 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <View
             android:id="@+id/rule_1"
@@ -134,7 +134,7 @@
             android:textSize="12sp"
             android:visibility="gone" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_setup"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -146,7 +146,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <!-- The tabs' sections share one frame, so a change of tab can slide the old one
              out and the new one in side by side (MainActivity.showTab). -->
@@ -170,7 +170,7 @@
             android:layout_height="1dp"
             android:layout_marginTop="16dp" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_control"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -178,16 +178,16 @@
 
         <!-- One toggle: Xiaomi's rear-screen app out of the way and the panel up, or back
              and the panel down. Set by MainActivity.refreshControl. -->
-        <dev.kb896.aiusage.ui.glass.GlassButton
+        <com.newrearui.launcher.ui.glass.GlassButton
             android:id="@+id/show_button"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="Show on the back"
             android:textSize="13sp" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_look"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -200,7 +200,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <!--
             ONE SECTION FOR ONE THING. The panel has a single background — a colour, a
@@ -212,7 +212,7 @@
             state that hands the display back to MIUI's SubScreenLauncher. The background
             is not optional; WHICH background it is, is the only question here.
         -->
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_backdrop"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -234,9 +234,9 @@
             android:layout_marginTop="8dp"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_weather"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -249,9 +249,9 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_general"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -264,10 +264,10 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <!-- The people who helped. Last on the screen in a release build. See Credits. -->
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_credits"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -281,7 +281,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         <!--
           Diagnostics slot. Empty here and filled only by the debug variant — the views
@@ -296,7 +296,7 @@
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/tab_usage"
+            android:id="@+id/tab_panel"
             android:visibility="gone"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -317,7 +317,7 @@
             android:text="Panel"
             android:textSize="12sp" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_panel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -350,17 +350,17 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <dev.kb896.aiusage.ui.glass.GlassField
+            <com.newrearui.launcher.ui.glass.GlassField
                 android:id="@+id/settings_title"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:hint="CLAUDE USAGE"
+                android:hint="NEW REAR UI"
                 android:inputType="textCapCharacters"
                 android:maxLines="1"
                 android:textSize="14sp" />
 
-            <dev.kb896.aiusage.ui.glass.GlassChip
+            <com.newrearui.launcher.ui.glass.GlassChip
                 android:id="@+id/settings_title_color"
                 android:layout_width="36dp"
                 android:layout_height="36dp"
@@ -373,7 +373,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        <!-- The bottom artwork, in the usage card with the page's other settings rather than
+        <!-- The bottom artwork, in the metrics card with the page's other settings rather than
              a card of its own. -->
         <LinearLayout
             android:id="@+id/art_rows"
@@ -381,7 +381,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
 
         </LinearLayout>
@@ -402,7 +402,7 @@
             android:text="Clock page"
             android:textSize="12sp" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_clock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -414,7 +414,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         </LinearLayout>
 
@@ -434,7 +434,7 @@
             android:text="Media page"
             android:textSize="12sp" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_media"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -446,7 +446,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         </LinearLayout>
 
@@ -466,7 +466,7 @@
             android:text="Always-on"
             android:textSize="12sp" />
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_aod"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -478,7 +478,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         </LinearLayout>
 
@@ -491,7 +491,7 @@
 
         <!-- The portal's guide (PortalGuideCard): above the settings until it is done. Its gap is below
              it, so the settings start where every other tab's do when it is gone. -->
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_portal_guide"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -505,9 +505,9 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
-        <dev.kb896.aiusage.ui.glass.GlassCard
+        <com.newrearui.launcher.ui.glass.GlassCard
             android:id="@+id/card_portal"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -519,16 +519,16 @@
             android:layout_height="wrap_content"
             android:orientation="vertical" />
 
-        </dev.kb896.aiusage.ui.glass.GlassCard>
+        </com.newrearui.launcher.ui.glass.GlassCard>
 
         </LinearLayout>
 
         </FrameLayout>
 
         </LinearLayout>
-    </dev.kb896.aiusage.ui.glass.TopFadeScrollView>
+    </com.newrearui.launcher.ui.glass.TopFadeScrollView>
 
-    <dev.kb896.aiusage.ui.glass.TopBlurStrip
+    <com.newrearui.launcher.ui.glass.TopBlurStrip
         android:id="@+id/top_blur"
         android:layout_width="match_parent"
         android:layout_height="56dp"
@@ -593,7 +593,7 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <dev.kb896.aiusage.ui.PanelPreviewView
+        <com.newrearui.launcher.ui.PanelPreviewView
             android:id="@+id/panel_preview"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

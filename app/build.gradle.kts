@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.kb896.aiusage"
+    namespace = "com.newrearui.launcher"
     compileSdk = 36
 
     // buildConfig: BuildConfig.DEBUG gates the diagnostics section — see MainActivity.
@@ -29,8 +29,12 @@ android {
         // versionCode must increase for every update Android will accept, and a tag name
         // does not give a number to derive one from. CI_PIPELINE_IID is monotonic per
         // project, which is exactly the guarantee needed and nothing more.
-        versionCode = (System.getenv("VERSION_CODE") ?: "13").toInt()
-        versionName = System.getenv("CI_COMMIT_TAG")?.removePrefix("v") ?: "beta13"
+        versionCode = (System.getenv("VERSION_CODE") ?: "14").toInt()
+        versionName = System.getenv("VERSION_NAME")
+            ?: System.getenv("CI_COMMIT_TAG")
+                ?.removePrefix("v")
+                ?.takeUnless { it.equals("beta14", ignoreCase = true) }
+            ?: "gamma1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "New Rear UI"
@@ -72,10 +76,7 @@ android {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Explicitly NOT debuggable, and explicitly not the debug key. The token
-            // store is only as private as the app's uid: `run-as` on a debuggable build
-            // runs AS that uid, so it can read the encrypted tokens and use the very
-            // Keystore key that encrypted them.
+            // Release builds do not expose run-as access to private app settings.
             isDebuggable = false
             signingConfig = signingConfigs.findByName("release")
         }
@@ -125,7 +126,7 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     // RingGeometryTest needs a real android.os.Bundle (put/get/containsKey) — the plain
     // JVM mockable-android.jar throws "not mocked" for it, same trap as org.json (see
-    // UsageParser.kt). Scoped to that one test class via @RunWith(RobolectricTestRunner).
+    // StatePayload.kt). Scoped to that one test class via @RunWith(RobolectricTestRunner).
     testImplementation("org.robolectric:robolectric:4.13")
     // ApplicationProvider, which is how every Robolectric test here gets the Context the
     // glass views need in their constructors — Robolectric alone does not supply one.

@@ -13,7 +13,8 @@
 # permits. Verified working on 2026-08-14 immediately after `adb install -r`
 # failed on the same device, same session, same APK.
 set -e
-ADB=/opt/homebrew/bin/adb
+ADB=${ADB:-adb}
+command -v "$ADB" >/dev/null 2>&1 || { echo "adb is unavailable" >&2; exit 1; }
 # Device selection. Was a hardcoded USB serial, which breaks the moment the phone is
 # on wireless adb (the serial becomes an ip:port). Resolution order:
 #   ANDROID_SERIAL if the caller set it, else the only attached device.
@@ -38,14 +39,12 @@ if [ -z "$DEVICE" ]; then
   "$ADB" devices | awk 'NR>1 && NF' >&2
   exit 1
 fi
-PKG=dev.kb896.aiusage.dev
-STAGE=/data/local/tmp/claude-status.apk
+PKG=com.newrearui.launcher.dev
+STAGE=/data/local/tmp/new-rear-ui.apk
 
-# This machine has no system Java — `java -version` fails outright. Android
-# Studio's bundled JBR (21) is the only JDK present, so point Gradle at it here
-# rather than making every caller remember to export it.
-: "${JAVA_HOME:=/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
-export JAVA_HOME
+# Use JAVA_HOME when provided, otherwise the system JDK on PATH.
+if [ -n "${JAVA_HOME:-}" ]; then export JAVA_HOME; fi
+command -v java >/dev/null 2>&1 || { echo "JDK 17 is required" >&2; exit 1; }
 
 # Refuse anything that is not the phone.
 #
@@ -57,17 +56,44 @@ export JAVA_HOME
 EXPECT_MODEL=25098PN5AC
 if [ -z "${ANDROID_SERIAL:-}" ]; then
   GOT=$("$ADB" -s "$DEVICE" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
-  if [ "$GOT" != "$EXPECT_MODEL" ]; then
+  if [ "$GOT" != "$EXPECT_MODEL" ] && [ "$GOT" != "2509FPN0BC" ]; then
     echo "✗ $DEVICE is a '$GOT', not the phone ($EXPECT_MODEL)." >&2
     echo "  Plug in the Xiaomi, or set ANDROID_SERIAL to install elsewhere on purpose." >&2
     exit 1
   fi
 fi
 
-./gradlew :app:assembleDebug
+# Android removes a notification-access grant when its service class is renamed.
+# Capture existing access before replacing the APK, and transfer only that grant.
+HAD_NOTIFICATION_ACCESS=0
+LISTENERS=$("$ADB" -s "$DEVICE" shell settings get secure enabled_notification_listeners | tr -d '\r')
+OLD_IFS=$IFS
+IFS=:
+for COMPONENT in $LISTENERS; do
+  case "$COMPONENT" in
+    "$PKG/"*".NotificationRelay") HAD_NOTIFICATION_ACCESS=1 ;;
+  esac
+done
+IFS=$OLD_IFS
+
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 "$ADB" -s "$DEVICE" push app/build/outputs/apk/debug/app-debug.apk "$STAGE" >/dev/null
 "$ADB" -s "$DEVICE" shell pm install -r "$STAGE"
 "$ADB" -s "$DEVICE" shell rm -f "$STAGE"
+if [ "$HAD_NOTIFICATION_ACCESS" = "1" ]; then
+  "$ADB" -s "$DEVICE" shell cmd notification allow_listener "$PKG/com.newrearui.launcher.service.NotificationRelay"
+  IFS=:
+  for COMPONENT in $LISTENERS; do
+    case "$COMPONENT" in
+      "$PKG/"*".NotificationRelay")
+        if [ "$COMPONENT" != "$PKG/com.newrearui.launcher.service.NotificationRelay" ]; then
+          "$ADB" -s "$DEVICE" shell cmd notification disallow_listener "$COMPONENT"
+        fi
+        ;;
+    esac
+  done
+  IFS=$OLD_IFS
+fi
 
 # Launching the front UI is OPT-IN, and that matters more than it looks.
 #
@@ -77,10 +103,10 @@ fi
 # panel's "override" jumping to the front screen, which is a real bug this project
 # has chased separately. At least one report of that bug was in fact this line.
 #
-# The panel does not need it: UsagePollService is already running and its watchdog
+# The panel does not need it: RearPanelService is already running and its watchdog
 # re-places the rear activity on its own. Pass LAUNCH=1 when you actually want the
-# front UI, e.g. to tap Import or Sign in.
-# UsagePollService is started from MainActivity.onCreate, and `pm install -r` kills
+# front UI, e.g. to change panel settings.
+# RearPanelService is started from MainActivity.onCreate, and `pm install -r` kills
 # the app — so something MUST bring the app up again or the install leaves it dead:
 # no service, no watchdog, no panel, and nothing to notice or recover. An earlier
 # revision skipped the launch entirely to stop installs stealing the main screen, and
@@ -90,7 +116,7 @@ fi
 # refused ("Requires permission not exported"). Launching the activity is the only
 # route in. So launch it, then immediately go HOME: the service is running and the
 # screen is back where the user left it, about a second later.
-"$ADB" -s "$DEVICE" shell am start -n "$PKG/dev.kb896.aiusage.ui.MainActivity" >/dev/null
+"$ADB" -s "$DEVICE" shell am start -n "$PKG/com.newrearui.launcher.ui.MainActivity" >/dev/null
 if [ "${LAUNCH:-0}" = "1" ]; then
   echo "✓ installed and left open on $DEVICE"
 else

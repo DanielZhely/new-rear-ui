@@ -23,7 +23,7 @@ object UpdateCard {
         val context = into.context
         into.removeAllViews()
         into.addView(TextView(context).apply {
-            text = "New Rear UI ${release.tag.removePrefix("v")} is out"
+            text = "New Rear UI ${UpdateCheck.displayTag(release.tag).removePrefix("v")} is out"
             com.newrearui.launcher.ui.glass.CardTitle.style(this)
         })
         val notes = UpdateCheck.plain(release.notes).lineSequence().filter { it.isNotBlank() }.take(3).toList()

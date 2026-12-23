@@ -952,6 +952,7 @@ private fun LazyListScope.creditsAndUpdateItems(activity: MainActivity) {
     val release = update.release
     val hasUpdate = release?.let { UpdateCheck.newer(it.tag, UpdateCheck.version(activity)) } == true
     val installedVersion = UpdateCheck.version(activity)
+    val releaseLabel = release?.tag?.let(UpdateCheck::displayTag)
     val statusTitle = when {
         update.checking -> "Checking for updates…"
         update.error != null -> "Couldn't check for updates"
@@ -962,8 +963,8 @@ private fun LazyListScope.creditsAndUpdateItems(activity: MainActivity) {
     val statusDetail = when {
         update.checking -> null
         update.error != null -> update.error
-        hasUpdate -> "Version ${release!!.tag} available. You have $installedVersion."
-        release != null -> "Latest is ${release.tag}. You have $installedVersion."
+        hasUpdate -> "Version $releaseLabel available. You have $installedVersion."
+        release != null -> "Latest is $releaseLabel. You have $installedVersion."
         update.checked -> "No newer version found."
         else -> "Check GitHub Releases for a newer version."
     }
@@ -1147,7 +1148,7 @@ private fun LazyListScope.creditsAndUpdateItems(activity: MainActivity) {
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = "Latest is ${currentRelease.tag}",
+                                        text = "Latest is ${UpdateCheck.displayTag(currentRelease.tag)}",
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.12f))

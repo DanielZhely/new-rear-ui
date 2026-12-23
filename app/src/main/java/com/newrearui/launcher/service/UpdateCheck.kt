@@ -144,6 +144,13 @@ object UpdateCheck {
         )
     }
 
+    /** Maps the transitional `beta14` release tag to `gamma1` for display; leaves all other tags unchanged. */
+    fun displayTag(tag: String): String {
+        val trimmed = tag.trim()
+        val withoutV = trimmed.replaceFirst(Regex("^v", RegexOption.IGNORE_CASE), "")
+        return if (withoutV.equals("beta14", ignoreCase = true)) "gamma1" else trimmed
+    }
+
     /** Compares semver-style versions and release channels (`alpha`, `beta`, and `gamma`-only channel). */
     fun newer(remoteTag: String, local: String): Boolean {
         fun cleanTag(value: String): String =

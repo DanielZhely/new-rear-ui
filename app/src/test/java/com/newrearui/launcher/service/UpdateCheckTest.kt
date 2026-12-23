@@ -41,6 +41,15 @@ class UpdateCheckTest {
     }
 
     @Test
+    fun `displayTag maps transitional beta14 tag to gamma1 and leaves others unchanged`() {
+        assertEquals("gamma1", UpdateCheck.displayTag("beta14"))
+        assertEquals("gamma1", UpdateCheck.displayTag("vBeta14"))
+        assertEquals("gamma2", UpdateCheck.displayTag("gamma2"))
+        assertEquals("Gamma 2", UpdateCheck.displayTag("Gamma 2"))
+        assertEquals("beta13", UpdateCheck.displayTag("beta13"))
+    }
+
+    @Test
     fun `parses the latest GitHub release and rejects links outside this repository`() {
         val release = UpdateCheck.parseRelease(
             """{"tag_name":"beta4","name":"Beta 4","body":"- Fixes","html_url":"https://github.com/DanielZhely/new-rear-ui/releases/tag/beta4"}""",

@@ -278,15 +278,17 @@ class FingerSpeed {
     /** The speed at a lift at [atMs]: none for a finger that stopped before lifting. */
     fun at(atMs: Long): Float = if (atMs - lastAt > STILL_MS) 0f else v
 
-    /** Velocity at lift: zero if the finger paused past [STILL_MS], otherwise incorporating any final move. */
+    /** Velocity at lift: zero if the finger paused past [STILL_MS], ignoring tiny opposite lift wobble. */
     fun release(at: Float, atMs: Long): Float {
         if (atMs - lastAt > STILL_MS) return 0f
-        if (at != last) move(at, atMs)
+        val delta = at - last
+        val oppositeMicroWobble = kotlin.math.abs(delta) < 10f && delta * v < 0f
+        if (at != last && !oppositeMicroWobble) move(at, atMs)
         return v
     }
 
     companion object {
         const val STILL_MS = 80L
-        private const val MIN_SAMPLE_MS = 4L
+        private const val MIN_SAMPLE_MS = 6L
     }
 }

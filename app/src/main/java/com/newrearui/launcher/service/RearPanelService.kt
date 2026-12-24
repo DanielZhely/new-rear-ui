@@ -283,6 +283,7 @@ class RearPanelService : Service() {
             // it comes here: the Shizuku binding lives in this process and the panel's
             // does not.
             addAction(RearActivity.ACTION_OPEN_CAMERA)
+            addAction(RearActivity.ACTION_REFRESH_WEATHER)
             addAction(RearActivity.ACTION_MAIN_SCREEN_SELECTED)
             addAction(ACTION_REFRESH_STEPS)
             addAction(RearActivity.ACTION_AOD_SLEEP)
@@ -611,6 +612,10 @@ class RearPanelService : Service() {
             // position at the exact moment something else is about to cover it.
             if (intent?.action == RearActivity.ACTION_OPEN_CAMERA) {
                 scope.launch(Dispatchers.IO) { Graph.of(this@RearPanelService).bridge.openCamera() }
+                return
+            }
+            if (intent?.action == RearActivity.ACTION_REFRESH_WEATHER) {
+                WeatherPoll.nudge()
                 return
             }
             if (intent?.action == RearActivity.ACTION_MAIN_SCREEN_SELECTED) {

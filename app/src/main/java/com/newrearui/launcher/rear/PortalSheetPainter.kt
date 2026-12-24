@@ -115,6 +115,8 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
 
     /** The names' colour (defaults to crisp white). */
     var ink: Int = 0xFFFFFFFF.toInt()
+    /** Only app labels, never action buttons, PIN keys, hints, or DPI controls. */
+    var appNameInk: Int? = null
 
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val buttonPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -561,7 +563,6 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         val baseProgress = ((g - Arrival.GROW_FROM) / (1f - Arrival.GROW_FROM)).coerceIn(0f, 1f)
         iconPaint.alpha = 255
         val nf = namesFraction(names, android.os.SystemClock.uptimeMillis())
-        val baseTextAlpha = text.alpha
         val first = kotlin.math.floor(page).toInt()
         for (p in first - 1..first + 2) {
             if (p !in 0 until layout.pages) continue
@@ -600,14 +601,17 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                         canvas.drawBitmap(bmp, null, iconRect, iconPaint)
                     }
                     if (nf > 0.02f && i < labels.size) {
-                        val ta = (baseTextAlpha * nf * itemAlpha).toInt().coerceIn(0, 255)
+                        val controlColor = text.color
+                        val labelColor = appNameInk ?: ink
+                        val ta = ((labelColor ushr 24) * nf * itemAlpha).toInt().coerceIn(0, 255)
+                        text.color = labelColor
                         text.alpha = ta
                         if (nf * itemAlpha < 0.99f) {
                             val shA = (((SHADOW ushr 24) and 0xFF) * nf * nf * itemAlpha).toInt().coerceIn(0, 255)
                             text.setShadowLayer(4f, 0f, 1.5f, (SHADOW and 0x00FFFFFF) or (shA shl 24))
                         }
                         canvas.drawText(ellipsizedAppLabel(i, labels, c.width - 8f), c.centerX + dx, PortalSheet.nameBaseline(c) + finalDy, text)
-                        text.alpha = baseTextAlpha
+                        text.color = controlColor
                         if (nf * itemAlpha < 0.99f) text.setShadowLayer(4f, 0f, 1.5f, SHADOW)
                     }
                 }

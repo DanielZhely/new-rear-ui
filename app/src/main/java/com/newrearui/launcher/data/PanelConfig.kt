@@ -467,6 +467,8 @@ data class WidgetFrame(
     val borderColor: Int = 0x55FFFFFF,
     val showOnAod: Boolean = false,
     val padding: Float = 14f,
+    /** Optional per-widget font override; null matches global widget/panel font (or Xiaomi font on Weather). */
+    val font: PanelFont? = null,
 ) {
     fun sanitized(): WidgetFrame = copy(
         scale = scale.coerceFiniteIn(0.75f, 1.35f, 1f),
@@ -558,6 +560,8 @@ data class WeatherWidgetConfig(
     val windColor: Int = 0xFFB8FFD8.toInt(),
     val showPressure: Boolean = false,
     val pressureColor: Int = 0xFFD0C4FF.toInt(),
+    /** Show the ordinary rear camera button centered between the two rear camera lenses. */
+    val showCameraButton: Boolean = false,
 ) {
     fun sanitized(): WeatherWidgetConfig = copy(
         frame = frame.sanitized(),
@@ -765,6 +769,11 @@ data class NoteWidgetConfig(
 data class FitnessWidgetConfig(
     val frame: WidgetFrame = WidgetFrame(enabled = false),
     val colorPreset: Int = 0,
+    val textColor: Int = 0xFFFFFFFF.toInt(),
+    val stepsLabelColor: Int = 0xFFA2938B.toInt(),
+    val showClock: Boolean = true,
+    val showDate: Boolean = true,
+    val showAxisLabels: Boolean = true,
 ) {
     fun sanitized(): FitnessWidgetConfig = copy(
         frame = frame.sanitized(),
@@ -1134,14 +1143,14 @@ data class PanelConfig(
      */
     val clockSeconds: Boolean = true,
     /**
-     * The clock's face: [FACE_DIGITAL], the rolling figures, or [FACE_ANALOG], hands of glass
-     * pills (PillClock). A string, as [weather] is, so the file reads as the setting does; an
-     * unknown value is digital ([analogClock]).
+     * The clock's face: [FACE_DIGITAL], [FACE_DIAL], or one of the HyperOS custom faces.
+     * A string, as [weather] is, so the file reads as the setting does; an unknown value
+     * reads as digital ([analogClock]).
      */
     val clockFace: String = FACE_DIGITAL,
     /**
-     * Always-on's own face, [FACE_DIGITAL] or [FACE_ANALOG]; null until one is picked, which shows
-     * the clock page's ([clockFace]) — the setting offers only the two. Going into always-on and out of it, a different face changes with the
+     * Always-on's own face; null until one is picked, which shows
+     * the clock page's ([clockFace]). Going into always-on and out of it, a different face changes with the
      * gooey morph (ClockGoo). See [aodAnalogClock].
      */
     val aodClockFace: String? = null,
@@ -1172,11 +1181,15 @@ data class PanelConfig(
      * Glass settings' tint is the rest's.
      */
     val clockGlassTint: Float = CLOCK_GLASS_TINT,
+    /** Opacity of the overlapping last 2 minute digits in Glass mode for [FACE_DUAL] (0.05..1.0, default 10%). */
+    val clockDualGlassOpacity: Float = 0.30f,
+    /** Migration guard so earlier Dual defaults reset cleanly to 0.30f once. */
+    val dualGlassOpacityVersion: Int = 3,
     /** Size multiplier for the rear clock across all clock styles (0.65f..2.0f). */
     val clockScale: Float = 1f,
-    /** Horizontal placement offset in dp (-90f..90f) for all clock styles. */
+    /** Horizontal placement offset in dp for all clock styles. */
     val clockOffsetX: Float = 0f,
-    /** Vertical placement offset in dp (-70f..70f) for all clock styles. */
+    /** Vertical placement offset in dp for all clock styles. */
     val clockOffsetY: Float = 0f,
     /** Rotation in degrees (-90f..90f) for all clock styles. */
     val clockRotation: Float = 0f,
@@ -1209,6 +1222,8 @@ data class PanelConfig(
     val infoBatteryColor: Int? = null,
     /** Colour for extras fallback. Defaults to crisp white so rear text stays clear and neutral. */
     val extrasColor: Int = 0xFFFFFFFF.toInt(),
+    /** Optional shared text override, reset to null to restore individual colors. */
+    val fontColor: Int? = null,
     val art: ArtConfig = ArtConfig(),
     /**
      * A picture behind the whole readout, cropped the same way the art is.
@@ -1272,6 +1287,11 @@ data class PanelConfig(
     val fitnessStepBuckets: List<Int> = List(12) { 0 },
     /** Step Count color preset: 0=Amber, 1=Green, 2=Purple, 3=Blue. */
     val fitnessColorPreset: Int = 0,
+    val fitnessMainScreenFont: PanelFont? = null,
+    /** Show the camera launch button between the two rear lenses on the Mi Fitness main screen. */
+    val fitnessMainShowCamera: Boolean = true,
+    /** Show the camera launch button between the two rear lenses on the Weather main screen. */
+    val weatherMainShowCamera: Boolean = true,
     /** The Shader background's choice: "silk" (the purple wavy default), "bends" (Color Bends), "metal" or "stock". */
     val shader: String = "silk",
     val bends: BendsConfig = BendsConfig(),
@@ -1379,25 +1399,28 @@ data class PanelConfig(
 
     /** This account's appearance, or an all-defaults one if it has no entry. */
     /** [clockColor] or the shared extras colour. Same for the two below. */
-    val clockTint: Int get() = clockColor ?: extrasColor
+    /** Shared font color applies to app names, independently of drawer action/control ink. */
+    val portalAppNameColor: Int get() = fontColor ?: portalTextColor
 
-    /** An analog dial face is chosen (`analog` or `dial`); anything else is a digital face. */
-    val analogClock: Boolean get() = clockFace == FACE_ANALOG || clockFace == FACE_DIAL
+    val clockTint: Int get() = fontColor ?: clockColor ?: extrasColor
+
+    /** An analog dial face is chosen (`dial`); anything else is a digital face. */
+    val analogClock: Boolean get() = clockFace == FACE_DIAL
 
     /** The digital clock in twelve hours: as picked, or as the phone tells the time ([phoneIs24h]). */
     fun twelveHour(phoneIs24h: Boolean): Boolean = clock12h ?: !phoneIs24h
 
     /** Always-on shows an analog dial face: its own choice, or the clock page's. */
     val aodAnalogClock: Boolean
-        get() = (aodClockFace ?: clockFace).let { it == FACE_ANALOG || it == FACE_DIAL }
+        get() = (aodClockFace ?: clockFace) == FACE_DIAL
     /** The rings as drawn: what the user set, or the phone's own default while untouched. */
     val effectiveRingLayout: RingLayout get() = if (ringLayout == RingLayout()) RingLayout.forDevice() else ringLayout
-    val batteryTint: Int get() = batteryColor ?: extrasColor
-    val dateTint: Int get() = dateColor ?: extrasColor
-    val weatherTint: Int get() = weatherColor ?: infoDateTint
-    val infoClockTint: Int get() = infoClockColor ?: clockTint
-    val infoDateTint: Int get() = infoDateColor ?: dateTint
-    val infoBatteryTint: Int get() = infoBatteryColor ?: batteryTint
+    val batteryTint: Int get() = fontColor ?: batteryColor ?: extrasColor
+    val dateTint: Int get() = fontColor ?: dateColor ?: extrasColor
+    val weatherTint: Int get() = fontColor ?: weatherColor ?: infoDateTint
+    val infoClockTint: Int get() = fontColor ?: infoClockColor ?: clockTint
+    val infoDateTint: Int get() = fontColor ?: infoDateColor ?: dateTint
+    val infoBatteryTint: Int get() = fontColor ?: infoBatteryColor ?: batteryTint
     /** The clock page's big clock: always there until switched off. */
     val infoClockOn: Boolean get() = infoClock ?: true
     /** The clock page's date line: the Date switch's until set. */
@@ -1408,15 +1431,15 @@ data class PanelConfig(
     val cameraTint: Int get() = cameraColor ?: extrasColor
     val cameraInfoTint: Int get() = cameraInfoColor ?: cameraTint
     val closeInfoTint: Int get() = closeInfoColor ?: closeColor
-    val notificationTint: Int get() = notificationColor ?: extrasColor
-    val notificationBodyTint: Int? get() = notificationBodyColor
-    val mediaTint: Int get() = mediaColor ?: extrasColor
-    val mediaPlaybackTint: Int get() = mediaPlaybackColor ?: mediaTint
-    val mediaVolumeTint: Int get() = mediaVolumeColor ?: mediaTint
-    val mediaButtonsTint: Int get() = mediaButtonsColor ?: mediaTint
-    val mediaArtistTint: Int get() = mediaArtistColor ?: mediaTint
-    val mediaTitleTint: Int get() = mediaTitleColor ?: mediaTint
-    val mediaLyricsTint: Int get() = mediaLyricsColor ?: mediaTitleTint
+    val notificationTint: Int get() = fontColor ?: notificationColor ?: extrasColor
+    val notificationBodyTint: Int? get() = fontColor ?: notificationBodyColor
+    val mediaTint: Int get() = fontColor ?: mediaColor ?: extrasColor
+    val mediaPlaybackTint: Int get() = fontColor ?: mediaPlaybackColor ?: mediaTint
+    val mediaVolumeTint: Int get() = fontColor ?: mediaVolumeColor ?: mediaTint
+    val mediaButtonsTint: Int get() = fontColor ?: mediaButtonsColor ?: mediaTint
+    val mediaArtistTint: Int get() = fontColor ?: mediaArtistColor ?: mediaTint
+    val mediaTitleTint: Int get() = fontColor ?: mediaTitleColor ?: mediaTint
+    val mediaLyricsTint: Int get() = fontColor ?: mediaLyricsColor ?: mediaTitleTint
     val notificationGround: Int get() = notificationBg ?: background
 
     /**
@@ -1436,7 +1459,7 @@ data class PanelConfig(
     fun usedColours(): List<Int> {
         val all = buildList {
             add(background); add(shaderColor); add(shaderColor2)
-            add(titleColor); add(closeColor); add(extrasColor)
+            add(titleColor); add(closeColor); add(extrasColor); fontColor?.let { add(it) }
             add(clockTint); add(batteryTint); add(dateTint); add(infoClockTint); add(infoDateTint); add(infoBatteryTint); add(weatherTint); add(tableTint)
             add(cameraTint); add(cameraInfoTint); add(closeInfoTint); add(notificationTint); notificationBodyTint?.let { add(it) }; add(notificationGround); add(mediaTint); add(portalTextColor); lockTextColor?.let { add(it) }
             if (theme.isMaterialYou) {
@@ -1551,27 +1574,51 @@ data class PanelConfig(
                 com.newrearui.launcher.rear.BannerTime.MAX_SECONDS,
             ),
             clockGlassTint = clockGlassTint.coerceFiniteIn(0f, 1f, CLOCK_GLASS_TINT),
+            clockDualGlassOpacity = if (dualGlassOpacityVersion < 3 &&
+                (kotlin.math.abs(clockDualGlassOpacity - 0.10f) < 0.005f || kotlin.math.abs(clockDualGlassOpacity - 0.20f) < 0.005f || kotlin.math.abs(clockDualGlassOpacity - 0.05f) < 0.005f)
+            ) {
+                0.30f
+            } else {
+                clockDualGlassOpacity.coerceFiniteIn(0.05f, 1.0f, 0.30f)
+            },
+            dualGlassOpacityVersion = 3,
+            clockFace = when (clockFace) {
+                in CLOCK_FACES -> clockFace
+                "analog" -> FACE_DIAL
+                "tall_stack", "poster" -> FACE_DUAL
+                "classic" -> FACE_DIGITAL
+                else -> FACE_DIGITAL
+            },
+            aodClockFace = aodClockFace?.let {
+                when (it) {
+                    in CLOCK_FACES -> it
+                    "analog" -> FACE_DIAL
+                    "tall_stack", "poster" -> FACE_DUAL
+                    "classic" -> FACE_DIGITAL
+                    else -> null
+                }
+            },
             verticalClockX = verticalClockX.coerceFiniteIn(0f, 1f, 0.5f),
-            clockScale = clockScale.coerceFiniteIn(0.65f, 2.0f, 1f),
-            clockOffsetX = clockOffsetX.coerceFiniteIn(-90f, 90f, 0f),
-            clockOffsetY = clockOffsetY.coerceFiniteIn(-70f, 70f, 0f),
-            clockRotation = clockRotation.coerceFiniteIn(-90f, 90f, 0f),
-            dateScale = dateScale.coerceFiniteIn(0.65f, 2.0f, 1f),
-            dateOffsetX = dateOffsetX.coerceFiniteIn(-90f, 90f, 0f),
-            dateOffsetY = dateOffsetY.coerceFiniteIn(-70f, 70f, 0f),
-            dateRotation = dateRotation.coerceFiniteIn(-90f, 90f, 0f),
-            batteryScale = batteryScale.coerceFiniteIn(0.65f, 2.0f, 1f),
-            batteryOffsetX = batteryOffsetX.coerceFiniteIn(-90f, 90f, 0f),
-            batteryOffsetY = batteryOffsetY.coerceFiniteIn(-70f, 70f, 0f),
-            batteryRotation = batteryRotation.coerceFiniteIn(-90f, 90f, 0f),
-            batteryPctScale = batteryPctScale.coerceFiniteIn(0.65f, 2.0f, 1f),
-            batteryPctOffsetX = batteryPctOffsetX.coerceFiniteIn(-60f, 60f, 0f),
-            batteryPctOffsetY = batteryPctOffsetY.coerceFiniteIn(-60f, 60f, 0f),
-            batteryPctRotation = batteryPctRotation.coerceFiniteIn(-90f, 90f, 0f),
-            cameraScale = cameraScale.coerceFiniteIn(0.65f, 2.0f, 1f),
-            cameraOffsetX = cameraOffsetX.coerceFiniteIn(-90f, 90f, 0f),
-            cameraOffsetY = cameraOffsetY.coerceFiniteIn(-70f, 70f, 0f),
-            cameraRotation = cameraRotation.coerceFiniteIn(-90f, 90f, 0f),
+            clockScale = clockScale.coerceFiniteIn(ELEMENT_SCALE_MIN, ELEMENT_SCALE_MAX, 1f),
+            clockOffsetX = clockOffsetX.coerceFiniteIn(CLOCK_OFFSET_X_MIN, CLOCK_OFFSET_X_MAX, 0f),
+            clockOffsetY = clockOffsetY.coerceFiniteIn(CLOCK_OFFSET_Y_MIN, CLOCK_OFFSET_Y_MAX, 0f),
+            clockRotation = clockRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
+            dateScale = dateScale.coerceFiniteIn(ELEMENT_SCALE_MIN, ELEMENT_SCALE_MAX, 1f),
+            dateOffsetX = dateOffsetX.coerceFiniteIn(DATE_OFFSET_X_MIN, DATE_OFFSET_X_MAX, 0f),
+            dateOffsetY = dateOffsetY.coerceFiniteIn(DATE_OFFSET_Y_MIN, DATE_OFFSET_Y_MAX, 0f),
+            dateRotation = dateRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
+            batteryScale = batteryScale.coerceFiniteIn(ELEMENT_SCALE_MIN, ELEMENT_SCALE_MAX, 1f),
+            batteryOffsetX = batteryOffsetX.coerceFiniteIn(BATTERY_OFFSET_X_MIN, BATTERY_OFFSET_X_MAX, 0f),
+            batteryOffsetY = batteryOffsetY.coerceFiniteIn(BATTERY_OFFSET_Y_MIN, BATTERY_OFFSET_Y_MAX, 0f),
+            batteryRotation = batteryRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
+            batteryPctScale = batteryPctScale.coerceFiniteIn(ELEMENT_SCALE_MIN, ELEMENT_SCALE_MAX, 1f),
+            batteryPctOffsetX = batteryPctOffsetX.coerceFiniteIn(BATTERY_PCT_OFFSET_X_MIN, BATTERY_PCT_OFFSET_X_MAX, 0f),
+            batteryPctOffsetY = batteryPctOffsetY.coerceFiniteIn(BATTERY_PCT_OFFSET_Y_MIN, BATTERY_PCT_OFFSET_Y_MAX, 0f),
+            batteryPctRotation = batteryPctRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
+            cameraScale = cameraScale.coerceFiniteIn(ELEMENT_SCALE_MIN, ELEMENT_SCALE_MAX, 1f),
+            cameraOffsetX = cameraOffsetX.coerceFiniteIn(CAMERA_OFFSET_X_MIN, CAMERA_OFFSET_X_MAX, 0f),
+            cameraOffsetY = cameraOffsetY.coerceFiniteIn(CAMERA_OFFSET_Y_MIN, CAMERA_OFFSET_Y_MAX, 0f),
+            cameraRotation = cameraRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
             shaderScale = shaderScale.coerceFiniteIn(0.2f, 4f, 1.3f),
             bends = bends.copy(
                 scale = bends.scale.coerceFiniteIn(0.1f, 4f, 1f),
@@ -1611,6 +1658,33 @@ data class PanelConfig(
     }
 
     companion object {
+        const val PANEL_DP = 450f / 160f
+        const val ELEMENT_SCALE_MIN = 0.65f
+        const val ELEMENT_SCALE_MAX = 2.0f
+        const val ELEMENT_ROTATION_MAX = 90f
+        const val CLOCK_OFFSET_X_MIN = -220f
+        const val CLOCK_OFFSET_X_MAX = 190f
+        const val CLOCK_OFFSET_Y_MIN = -125f
+        const val CLOCK_OFFSET_Y_MAX = 125f
+        const val DATE_OFFSET_X_MIN = -220f
+        const val DATE_OFFSET_X_MAX = 115f
+        const val DATE_OFFSET_Y_MIN = -135f
+        const val DATE_OFFSET_Y_MAX = 190f
+        const val BATTERY_OFFSET_X_MIN = -225f
+        const val BATTERY_OFFSET_X_MAX = 115f
+        const val BATTERY_OFFSET_Y_MIN = -85f
+        const val BATTERY_OFFSET_Y_MAX = 185f
+        const val BATTERY_PCT_OFFSET_X_MIN = -225f
+        const val BATTERY_PCT_OFFSET_X_MAX = 225f
+        const val BATTERY_PCT_OFFSET_Y_MIN = -185f
+        const val BATTERY_PCT_OFFSET_Y_MAX = 185f
+        const val BATTERY_PCT_DEFAULT_BIAS_X_DP = -1f
+        const val BATTERY_PCT_DEFAULT_BIAS_Y_DP = 1f
+        const val CAMERA_OFFSET_X_MIN = -305f
+        const val CAMERA_OFFSET_X_MAX = 15f
+        const val CAMERA_OFFSET_Y_MIN = -180f
+        const val CAMERA_OFFSET_Y_MAX = 20f
+
         const val MAIN_SCREEN_CLOCK = "CLOCK"
         const val MAIN_SCREEN_MI_FITNESS = "MI_FITNESS"
         const val MAIN_SCREEN_WEATHER = "WEATHER"
@@ -1622,30 +1696,24 @@ data class PanelConfig(
         const val CLOCK_GLASS_TINT = 0.35f
 
         const val FACE_DIGITAL = "digital"
-        const val FACE_ANALOG = "analog"
-        const val FACE_CLASSIC = "classic"
         const val FACE_MAGAZINE = "magazine"
         const val FACE_DIAL = "dial"
         const val FACE_BOLD_STACK = "bold_stack"
         const val FACE_CONDENSED = "condensed"
-        const val FACE_TALL_STACK = "tall_stack"
-        const val FACE_POSTER = "poster"
         const val FACE_EASTERN = "eastern"
         const val FACE_SPLIT = "split"
         const val FACE_CORNER = "corner"
+        const val FACE_DUAL = "dual"
         val CLOCK_FACES = listOf(
             FACE_DIGITAL,
-            FACE_ANALOG,
-            FACE_CLASSIC,
             FACE_MAGAZINE,
             FACE_DIAL,
             FACE_BOLD_STACK,
             FACE_CONDENSED,
-            FACE_TALL_STACK,
-            FACE_POSTER,
             FACE_EASTERN,
             FACE_SPLIT,
             FACE_CORNER,
+            FACE_DUAL,
         )
         const val QUICK_TILE_SILENT = "silent"
         const val QUICK_TILE_DND = "dnd"
@@ -1709,6 +1777,7 @@ data class PanelConfig(
                 val decoded = decodeObjectRecoveringFields(fields)
                 decoded.copy(
                     glassAccentVersion = if ("glassAccentVersion" in fields) decoded.glassAccentVersion else 0,
+                    dualGlassOpacityVersion = if ("dualGlassOpacityVersion" in fields) decoded.dualGlassOpacityVersion else 0,
                     theme = if (decoded.theme == PanelTheme.ORIGINAL) PanelTheme.GLASS else decoded.theme,
                     backdropKind = if ("backdropKind" !in fields && decoded.backdrop.imagePath == null &&
                         "shader" !in fields && "video" !in fields
@@ -1743,7 +1812,7 @@ data class PanelConfig(
             is JsonObject -> JsonObject(el.mapValues { (k, v) -> rewriteLegacyColors(v, k) })
             is JsonArray -> JsonArray(el.map { rewriteLegacyColors(it, keyHint) })
             is JsonPrimitive -> {
-                if (isColorFieldKey(keyHint) && !el.isString) {
+                if (keyHint != "fontColor" && isColorFieldKey(keyHint) && !el.isString) {
                     OLD_COLORS[el.content]?.let { JsonPrimitive(it.toInt()) } ?: el
                 } else el
             }

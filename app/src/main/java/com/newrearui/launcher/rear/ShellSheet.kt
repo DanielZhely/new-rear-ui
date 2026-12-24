@@ -85,6 +85,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     @Volatile private var keepRightHidden = false
     @Volatile private var look = Look(PanelTheme.GLASS, null, MaterialYouPalette.DEFAULT)
     @Volatile private var textInk: Int = 0xFFFFFFFF.toInt()
+    @Volatile private var appNameInk: Int = 0xFFFFFFFF.toInt()
     @Volatile private var face: PanelType.Face = face
 
     /** Where the frame being drawn stands, read once per frame ([Drawing.frame]). Render thread only. */
@@ -343,6 +344,12 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         overlay.changed()
     }
 
+    fun appNameColor(color: Int) {
+        if (appNameInk == color) return
+        appNameInk = color
+        overlay.changed()
+    }
+
     /** The panel's face, its weight and size with it (PanelType.face). Takes effect next frame. */
     fun face(f: PanelType.Face) {
         face = f
@@ -436,6 +443,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             sheetPainter.glassEnabled = frameLook.glassEnabled
             sheetPainter.elementOverrides = frameLook.elements
             sheetPainter.ink = textInk
+            sheetPainter.appNameInk = appNameInk
             sheetPainter.backdrop = if (frameLook.seeThrough) {
                 overlay.backdropNode ?: overlay.blurredBackdropNode
             } else {

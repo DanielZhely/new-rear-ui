@@ -73,6 +73,27 @@ object ControlCenter {
         else -> progress(open, dy) >= if (open) CLOSE_THRESHOLD else OPEN_THRESHOLD
     }
 
+    /**
+     * Unified release decision for both opening edge pulls and drags on the open sheet:
+     * rejects small lift-off reversal tremors that contradict substantial drag progress.
+     */
+    fun settleDecision(
+        wasOpen: Boolean,
+        dragDy: Float,
+        progressAt: Float,
+        velocity: Float,
+        lifted: Boolean,
+    ): Boolean {
+        if (!lifted) return wasOpen
+        val allowUpFlick = !(!wasOpen && dragDy > 32f && progressAt >= 0.48f && velocity > -1.0f)
+        val allowDownFlick = !(wasOpen && dragDy < -32f && progressAt <= 0.52f && velocity < 1.0f)
+        return when {
+            velocity > FLING && allowDownFlick -> true
+            velocity < -FLING && allowUpFlick -> false
+            else -> progressAt >= if (wasOpen) CLOSE_THRESHOLD else OPEN_THRESHOLD
+        }
+    }
+
     const val OPEN_THRESHOLD = 0.28f
     private const val CLOSE_THRESHOLD = 0.5f
 

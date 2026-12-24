@@ -27,9 +27,9 @@ class RearWidgetsTest {
     }
 
     @Test fun `forecast hours follow the selected clock format`() {
-        assertEquals("12a", WidgetFormatters.forecastHour("00:00", false))
-        assertEquals("12p", WidgetFormatters.forecastHour("12:00", false))
-        assertEquals("1:30p", WidgetFormatters.forecastHour("13:30", false))
+        assertEquals("12am", WidgetFormatters.forecastHour("00:00", false))
+        assertEquals("12pm", WidgetFormatters.forecastHour("12:00", false))
+        assertEquals("1:30pm", WidgetFormatters.forecastHour("13:30", false))
         assertEquals("13:00", WidgetFormatters.forecastHour("13:00", true))
         assertEquals("--", WidgetFormatters.forecastHour("--", false))
     }

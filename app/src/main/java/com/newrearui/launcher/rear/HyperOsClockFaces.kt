@@ -43,16 +43,14 @@ class HyperOsClockFaces {
     }
 
     fun isCustomFace(faceId: String): Boolean = when (faceId) {
-        PanelConfig.FACE_CLASSIC,
         PanelConfig.FACE_MAGAZINE,
         PanelConfig.FACE_DIAL,
         PanelConfig.FACE_BOLD_STACK,
         PanelConfig.FACE_CONDENSED,
-        PanelConfig.FACE_TALL_STACK,
-        PanelConfig.FACE_POSTER,
         PanelConfig.FACE_EASTERN,
         PanelConfig.FACE_SPLIT,
-        PanelConfig.FACE_CORNER -> true
+        PanelConfig.FACE_CORNER,
+        PanelConfig.FACE_DUAL -> true
         else -> false
     }
 
@@ -72,16 +70,15 @@ class HyperOsClockFaces {
                 out.set(cx - r - 18f, cy - r - 18f, cx + r + 18f, cy + r + 18f)
             }
             PanelConfig.FACE_BOLD_STACK,
-            PanelConfig.FACE_TALL_STACK,
             PanelConfig.FACE_SPLIT -> {
                 val w = min(maxW * 0.72f, 360f)
                 val h = min(maxH * 0.90f, 310f)
                 out.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
             }
             PanelConfig.FACE_CONDENSED,
-            PanelConfig.FACE_POSTER -> {
-                val w = min(maxW * 0.90f, 520f)
-                val h = min(maxH * 0.94f, 330f)
+            PanelConfig.FACE_DUAL -> {
+                val w = min(maxW * 0.92f, 540f)
+                val h = min(maxH * 0.96f, 340f)
                 out.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
             }
             PanelConfig.FACE_EASTERN -> {
@@ -90,8 +87,8 @@ class HyperOsClockFaces {
                 out.set(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
             }
             PanelConfig.FACE_CORNER -> {
-                val w = min(maxW * 0.62f, 310f)
-                val h = min(maxH * 0.82f, 250f)
+                val w = min(maxW * 0.72f, 340f)
+                val h = min(maxH * 0.94f, 295f)
                 val left = area.left + 12f
                 val top = area.top + 8f
                 out.set(left - 12f, top - 10f, min(area.right, left + w), min(area.bottom, top + h))
@@ -126,6 +123,8 @@ class HyperOsClockFaces {
         drawSdf: (Canvas, String, Paint, Float, Float) -> Boolean,
         drawGlassPill: (Canvas, RectF, Float, Int) -> Boolean,
         silhouette: Boolean = false,
+        drawSdfPath: ((Canvas, String, Path, Float, Float, Paint) -> Boolean)? = null,
+        drawDualGlass: ((Canvas, CharArray, FloatArray, Array<Path>, Float, Float, Int, Float) -> Boolean)? = null,
     ) {
         if (alpha <= 0.004f) return
         val baseTp = typeface ?: Typeface.DEFAULT
@@ -155,15 +154,11 @@ class HyperOsClockFaces {
         }
         if (effectiveAlpha <= 0.004f) return
 
-        val layer = if (effectiveAlpha < 0.996f) {
-            canvas.saveLayerAlpha(area.left - 180f, area.top - 180f, area.right + 180f, area.bottom + 180f, (effectiveAlpha * 255f).roundToInt().coerceIn(0, 255))
+        val layer = if (silhouette && effectiveAlpha < 0.996f) {
+            canvas.saveLayerAlpha(area.left - 360f, area.top - 360f, area.right + 360f, area.bottom + 360f, (effectiveAlpha * 255f).roundToInt().coerceIn(0, 255))
         } else -1
         try {
             when (faceId) {
-                PanelConfig.FACE_CLASSIC -> drawClassicEditorial(
-                    canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
-                    secondsAlpha, aodBlend, effectiveGlass, drawSdf, drawGlassPill,
-                )
                 PanelConfig.FACE_MAGAZINE -> drawMagazineClock(
                     canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
                     secondsAlpha, effectiveGlass, drawSdf, drawGlassPill,
@@ -180,13 +175,9 @@ class HyperOsClockFaces {
                     canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
                     secondsAlpha, effectiveGlass, drawSdf, drawGlassPill,
                 )
-                PanelConfig.FACE_TALL_STACK -> drawTallStack(
-                    canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
-                    secondsAlpha, effectiveGlass, drawSdf, drawGlassPill,
-                )
-                PanelConfig.FACE_POSTER -> drawPosterStack(
-                    canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
-                    secondsAlpha, effectiveGlass, drawSdf, drawGlassPill,
+                PanelConfig.FACE_DUAL -> drawDualOverlap(
+                    canvas, now, area, cx, solidInk, accentInk, dimInk, config, twelveHour,
+                    secondsAlpha, aodBlend, effectiveGlass, silhouette, drawSdfPath, drawDualGlass, drawGlassPill,
                 )
                 PanelConfig.FACE_EASTERN -> drawEasternQuad(
                     canvas, now, area, cx, solidInk, accentInk, dimInk, twelveHour,
@@ -206,7 +197,53 @@ class HyperOsClockFaces {
         }
     }
 
+    private fun sdfCenterY(baseline: Float, paint: Paint): Float =
+        baseline + (paint.ascent() + paint.descent()) * 0.5f
+
+    private fun drawAnimatedBadgePill(
+        canvas: Canvas,
+        centerX: Float,
+        centerY: Float,
+        w: Float,
+        h: Float,
+        text: String,
+        textSize: Float,
+        accentInk: Int,
+        textColor: Int,
+        visibility: Float,
+        tintAlphaMax: Int,
+        glassClock: Boolean,
+        drawGlassPill: (Canvas, RectF, Float, Int) -> Boolean,
+        strokeFallbackAlpha: Int = 0,
+    ) {
+        val v = visibility.coerceIn(0f, 1f)
+        if (v <= 0.01f || w < 2f || h < 2f) return
+        val scale = 0.60f + 0.40f * v
+        canvas.save()
+        canvas.scale(scale, scale, centerX, centerY)
+        tmpRect.set(centerX - w * 0.5f, centerY - h * 0.5f, centerX + w * 0.5f, centerY + h * 0.5f)
+        val tint = ColorUtils.setAlphaComponent(accentInk, (tintAlphaMax * v).roundToInt().coerceIn(0, 255))
+        val glassOk = glassClock && drawGlassPill(canvas, tmpRect, h * 0.5f, tint)
+        if (!glassOk) {
+            accentPaint.color = ColorUtils.setAlphaComponent(accentInk, ((tintAlphaMax * 0.78f) * v).roundToInt().coerceIn(0, 255))
+            canvas.drawRoundRect(tmpRect, h * 0.5f, h * 0.5f, accentPaint)
+            if (strokeFallbackAlpha > 0) {
+                strokePaint.strokeWidth = 1.4f
+                strokePaint.color = ColorUtils.setAlphaComponent(accentInk, (strokeFallbackAlpha * v).roundToInt().coerceIn(0, 255))
+                canvas.drawRoundRect(tmpRect, h * 0.5f, h * 0.5f, strokePaint)
+            }
+        }
+        secondaryPaint.typeface = boldTypeface
+        secondaryPaint.textAlign = Paint.Align.CENTER
+        secondaryPaint.textSize = textSize
+        val baseA = (textColor ushr 24).coerceIn(0, 255)
+        secondaryPaint.color = ColorUtils.setAlphaComponent(textColor, (baseA * v).roundToInt().coerceIn(0, 255))
+        canvas.drawText(text, centerX, centerY + textSize * 0.35f, secondaryPaint)
+        canvas.restore()
+    }
+
     private fun resolveAccentColor(config: PanelConfig, solidInk: Int, aodBlend: Float): Int {
+        config.fontColor?.let { return it }
         val raw = when {
             config.theme.isMaterialYou -> config.materialYouColors.primary
             config.theme.isGlass && config.glassWallpaperOpaqueColor != null -> config.glassWallpaperOpaqueColor
@@ -230,116 +267,6 @@ class HyperOsClockFaces {
         val mm = String.format(Locale.US, "%02d", min)
         val amPm = if (twelveHour) if (h24 < 12) "AM" else "PM" else null
         return Triple(hh, mm, String.format(Locale.US, "%02d", sec) + (amPm?.let { " $it" } ?: ""))
-    }
-
-    private fun drawClassicEditorial(
-        canvas: Canvas,
-        now: Calendar,
-        area: RectF,
-        cx: Float,
-        solidInk: Int,
-        accentInk: Int,
-        dimInk: Int,
-        twelveHour: Boolean,
-        secondsAlpha: Float,
-        aodBlend: Float,
-        glassClock: Boolean,
-        drawSdf: (Canvas, String, Paint, Float, Float) -> Boolean,
-        drawGlassPill: (Canvas, RectF, Float, Int) -> Boolean,
-    ) {
-        val h24 = now.get(Calendar.HOUR_OF_DAY)
-        val min = now.get(Calendar.MINUTE)
-        val sec = now.get(Calendar.SECOND)
-        val hStr = if (twelveHour) {
-            val h12 = h24 % 12
-            if (h12 == 0) "12" else h12.toString()
-        } else {
-            String.format(Locale.US, "%02d", h24)
-        }
-        val mainStr = "$hStr:${String.format(Locale.US, "%02d", min)}"
-        val secStr = String.format(Locale.US, "%02d", sec)
-        val amPm = if (twelveHour) if (h24 < 12) "AM" else "PM" else null
-
-        val maxW = area.width().coerceAtLeast(180f)
-        val maxH = area.height().coerceAtLeast(110f)
-        val fontSize = min(132f, maxH * 0.56f).coerceAtLeast(52f)
-
-        primaryPaint.typeface = lightTypeface
-        primaryPaint.textAlign = Paint.Align.LEFT
-        primaryPaint.textSize = fontSize
-        primaryPaint.color = solidInk
-        primaryPaint.letterSpacing = -0.02f
-
-        val mainW = primaryPaint.measureText(mainStr)
-        val secFontSz = fontSize * 0.24f
-        secondaryPaint.typeface = boldTypeface
-        secondaryPaint.textSize = secFontSz
-        secondaryPaint.textAlign = Paint.Align.CENTER
-        val secPillW = if (secondsAlpha > 0.02f) secondaryPaint.measureText("88") + 22f else 0f
-        val amPmW = if (amPm != null) secondaryPaint.measureText("PM") + 10f else 0f
-        val sideW = maxOf(secPillW, amPmW)
-        val gap = if (sideW > 0f) 14f else 0f
-        val totalW = mainW + gap + sideW
-        val scale = if (totalW > maxW * 0.94f) (maxW * 0.94f) / totalW else 1f
-
-        val cy = area.centerY() + 10f
-        canvas.save()
-        canvas.scale(scale, scale, cx, cy)
-
-        // Editorial header rule + weekday tag cleanly above the digits.
-        val dayStr = now.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.LONG, Locale.getDefault())?.uppercase(Locale.getDefault()) ?: ""
-        secondaryPaint.textSize = 15f
-        secondaryPaint.letterSpacing = 0.14f
-        secondaryPaint.color = dimInk
-        val tagW = secondaryPaint.measureText(dayStr)
-        val headerY = cy - fontSize * 0.50f
-        val barHalf = min(mainW * 0.44f, 180f)
-        val sideGap = 14f
-        if (barHalf - tagW * 0.5f - sideGap > 18f) {
-            strokePaint.strokeWidth = 1.6f
-            strokePaint.color = ColorUtils.setAlphaComponent(accentInk, ((160 * (1f - aodBlend * 0.45f)).roundToInt()).coerceIn(60, 220))
-            canvas.drawLine(cx - barHalf, headerY, cx - tagW * 0.5f - sideGap, headerY, strokePaint)
-            canvas.drawLine(cx + tagW * 0.5f + sideGap, headerY, cx + barHalf, headerY, strokePaint)
-        }
-        canvas.drawText(dayStr, cx, headerY + 5.5f, secondaryPaint)
-        secondaryPaint.letterSpacing = 0f
-
-        val mainLeft = cx - totalW * 0.5f
-        primaryPaint.getTextBounds("8", 0, 1, tmpBounds)
-        val midY = cy + 12f
-        val baseline = midY - (tmpBounds.top + tmpBounds.bottom) * 0.5f
-        if (!glassClock || !drawSdf(canvas, mainStr, primaryPaint, mainLeft + mainW, midY)) {
-            canvas.drawText(mainStr, mainLeft, baseline, primaryPaint)
-        }
-
-        if (sideW > 0f) {
-            val rightX = mainLeft + mainW + gap + sideW * 0.5f
-            if (secondsAlpha > 0.02f && secPillW > 0f) {
-                val pillH = secFontSz + 14f
-                val pillCy = if (amPm != null) midY + secFontSz * 0.65f else baseline - pillH * 0.5f
-                tmpRect.set(rightX - secPillW * 0.5f, pillCy - pillH * 0.5f, rightX + secPillW * 0.5f, pillCy + pillH * 0.5f)
-                val pillTint = ColorUtils.setAlphaComponent(accentInk, (58 * secondsAlpha).roundToInt().coerceIn(0, 255))
-                val glassOk = glassClock && drawGlassPill(canvas, tmpRect, pillH * 0.5f, pillTint)
-                if (!glassOk) {
-                    accentPaint.color = ColorUtils.setAlphaComponent(accentInk, (44 * secondsAlpha).roundToInt().coerceIn(0, 255))
-                    canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-                    strokePaint.strokeWidth = 1.4f
-                    strokePaint.color = ColorUtils.setAlphaComponent(accentInk, (125 * secondsAlpha).roundToInt().coerceIn(0, 255))
-                    canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, strokePaint)
-                }
-                secondaryPaint.textSize = secFontSz
-                secondaryPaint.color = ColorUtils.setAlphaComponent(solidInk, (240 * secondsAlpha).roundToInt().coerceIn(0, 255))
-                canvas.drawText(secStr, rightX, pillCy + secFontSz * 0.35f, secondaryPaint)
-            }
-            if (amPm != null) {
-                secondaryPaint.textSize = secFontSz * 0.9f
-                secondaryPaint.color = dimInk
-                val apY = if (secondsAlpha > 0.02f) midY - secFontSz * 0.55f else baseline - fontSize * 0.45f
-                canvas.drawText(amPm, rightX, apY, secondaryPaint)
-            }
-        }
-        primaryPaint.letterSpacing = 0f
-        canvas.restore()
     }
 
     private fun drawMagazineClock(
@@ -375,13 +302,15 @@ class HyperOsClockFaces {
         secondaryPaint.textSize = minSz
         secondaryPaint.color = solidInk
 
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
         val hW = primaryPaint.measureText(hh)
         val mW = secondaryPaint.measureText(mm)
         val accentBarW = 6f
         val barGap = 16f
         val midGap = 14f
-        val secBadgeW = if (secondsAlpha > 0.02f) 42f else 0f
-        val blockW = accentBarW + barGap + hW + midGap + mW + (if (secBadgeW > 0f) 12f + secBadgeW else 0f)
+        val fullSecBadgeW = 42f
+        val secRoom = (12f + fullSecBadgeW) * secVis
+        val blockW = accentBarW + barGap + hW + midGap + mW + secRoom
         val scale = if (blockW > maxW * 0.94f) (maxW * 0.94f) / blockW else 1f
 
         val cy = area.centerY()
@@ -400,7 +329,7 @@ class HyperOsClockFaces {
         primaryPaint.getTextBounds("8", 0, 1, tmpBounds)
         val hMidY = cy - hourSz * 0.04f
         val hBase = hMidY - (tmpBounds.top + tmpBounds.bottom) * 0.5f
-        if (!glassClock || !drawSdf(canvas, hh, primaryPaint, hLeft + hW, hMidY)) {
+        if (!glassClock || !drawSdf(canvas, hh, primaryPaint, hLeft + hW, sdfCenterY(hBase, primaryPaint))) {
             canvas.drawText(hh, hLeft, hBase, primaryPaint)
         }
 
@@ -408,7 +337,7 @@ class HyperOsClockFaces {
         secondaryPaint.getTextBounds("8", 0, 1, tmpBounds)
         val mMidY = cy + hourSz * 0.14f
         val mBase = mMidY - (tmpBounds.top + tmpBounds.bottom) * 0.5f
-        if (!glassClock || !drawSdf(canvas, mm, secondaryPaint, mLeft + mW, mMidY)) {
+        if (!glassClock || !drawSdf(canvas, mm, secondaryPaint, mLeft + mW, sdfCenterY(mBase, secondaryPaint))) {
             canvas.drawText(mm, mLeft, mBase, secondaryPaint)
         }
 
@@ -423,20 +352,13 @@ class HyperOsClockFaces {
             accentPaint.letterSpacing = 0f
         }
 
-        if (secondsAlpha > 0.02f) {
+        if (secVis > 0.01f) {
             val sx = mLeft + mW + 12f
-            val pillH = 30f
-            tmpRect.set(sx, mMidY - pillH * 0.5f, sx + secBadgeW, mMidY + pillH * 0.5f)
-            val tint = ColorUtils.setAlphaComponent(accentInk, (70 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
-            accentPaint.typeface = boldTypeface
-            accentPaint.textAlign = Paint.Align.CENTER
-            accentPaint.textSize = 16f
-            accentPaint.color = ColorUtils.setAlphaComponent(solidInk, (235 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            canvas.drawText(secStr, tmpRect.centerX(), tmpRect.centerY() + 5.5f, accentPaint)
+            drawAnimatedBadgePill(
+                canvas, sx + fullSecBadgeW * 0.5f, mMidY, fullSecBadgeW, 30f, secStr, 16f,
+                accentInk, solidInk, secVis, tintAlphaMax = 70,
+                glassClock = glassClock, drawGlassPill = drawGlassPill,
+            )
         }
 
         canvas.restore()
@@ -519,10 +441,11 @@ class HyperOsClockFaces {
         // Minute hand (slimmer elongated capsule).
         drawDialHand(canvas, cx, cy, minAngle, r * 0.76f, r * 0.15f, 6.2f, solidInk)
 
-        // Sweeping accent second hand when visible & awake.
-        if (secondsAlpha > 0.02f) {
-            val sColor = ColorUtils.setAlphaComponent(accentInk, (255 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            drawDialHand(canvas, cx, cy, secAngle, r * 0.84f, r * 0.22f, 2.8f, sColor)
+        // Sweeping accent second hand smoothly retracts and fades when hidden.
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
+        if (secVis > 0.01f) {
+            val sColor = ColorUtils.setAlphaComponent(accentInk, (255 * secVis).roundToInt().coerceIn(0, 255))
+            drawDialHand(canvas, cx, cy, secAngle, r * 0.84f * secVis, r * 0.22f * secVis, 2.8f, sColor)
         }
 
         // Hub cap.
@@ -579,9 +502,11 @@ class HyperOsClockFaces {
         primaryPaint.textSize = rowSz
         primaryPaint.letterSpacing = -0.03f
 
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
         val topW = primaryPaint.measureText(hh)
         val botW = primaryPaint.measureText(mm)
-        val wide = maxOf(topW, botW) + (if (secondsAlpha > 0.02f || amPm != null) 70f else 0f)
+        val sideReserve = maxOf(70f * secVis, if (amPm != null) 46f else 0f)
+        val wide = maxOf(topW, botW) + sideReserve
         val scale = if (wide > maxW * 0.92f) (maxW * 0.92f) / wide else 1f
 
         val cy = area.centerY()
@@ -597,7 +522,7 @@ class HyperOsClockFaces {
         val topBase = topMidY + halfGlyphH * 0.95f
         primaryPaint.textAlign = Paint.Align.LEFT
         val topLeft = cx - topW * 0.5f
-        if (!glassClock || !drawSdf(canvas, hh, primaryPaint, topLeft + topW, topMidY)) {
+        if (!glassClock || !drawSdf(canvas, hh, primaryPaint, topLeft + topW, sdfCenterY(topBase, primaryPaint))) {
             canvas.drawText(hh, topLeft, topBase, primaryPaint)
         }
 
@@ -606,26 +531,19 @@ class HyperOsClockFaces {
         val botMidY = cy + lineStep * 0.5f
         val botBase = botMidY + halfGlyphH * 0.95f
         val botLeft = cx - botW * 0.5f
-        if (!glassClock || !drawSdf(canvas, mm, primaryPaint, botLeft + botW, botMidY)) {
+        if (!glassClock || !drawSdf(canvas, mm, primaryPaint, botLeft + botW, sdfCenterY(botBase, primaryPaint))) {
             canvas.drawText(mm, botLeft, botBase, primaryPaint)
         }
 
         // Side seconds pill & AM/PM tucked beside the right edge of the stacked minutes.
         val sideX = cx + maxOf(topW, botW) * 0.5f + 16f
-        if (secondsAlpha > 0.02f) {
+        if (secVis > 0.01f) {
             val pillW = 46f
-            val pillH = 28f
-            tmpRect.set(sideX, botMidY - pillH * 0.5f, sideX + pillW, botMidY + pillH * 0.5f)
-            val tint = ColorUtils.setAlphaComponent(accentInk, (72 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.CENTER
-            secondaryPaint.textSize = 15.5f
-            secondaryPaint.color = ColorUtils.setAlphaComponent(solidInk, (240 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            canvas.drawText(secStr, tmpRect.centerX(), tmpRect.centerY() + 5.5f, secondaryPaint)
+            drawAnimatedBadgePill(
+                canvas, sideX + pillW * 0.5f, botMidY, pillW, 28f, secStr, 15.5f,
+                accentInk, solidInk, secVis, tintAlphaMax = 72,
+                glassClock = glassClock, drawGlassPill = drawGlassPill,
+            )
         }
         if (amPm != null) {
             secondaryPaint.typeface = boldTypeface
@@ -679,40 +597,145 @@ class HyperOsClockFaces {
         val fit = minOf(1f, (maxW * 0.90f) / drawnW.coerceAtLeast(1f), (maxH * 0.84f) / drawnH.coerceAtLeast(1f))
         val cy = area.centerY()
 
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
         canvas.save()
         canvas.scale(stretchX * fit, stretchY * fit, cx, cy)
         val baseY = cy - tmpBounds.exactCenterY()
-        if (!glassClock || !drawSdf(canvas, mainStr, primaryPaint, cx + primaryPaint.measureText(mainStr) * 0.5f, cy)) {
+        if (!glassClock || !drawSdf(canvas, mainStr, primaryPaint, cx + primaryPaint.measureText(mainStr) * 0.5f, sdfCenterY(baseY, primaryPaint))) {
             canvas.drawText(mainStr, cx, baseY, primaryPaint)
         }
         canvas.restore()
         primaryPaint.letterSpacing = 0f
 
-        if (secondsAlpha > 0.02f || amPm != null) {
-            val pillW = if (amPm != null && secondsAlpha > 0.02f) 84f else 48f
+        val pillVis = if (amPm != null) 1f else secVis
+        if (pillVis > 0.01f) {
+            val pillW = if (amPm != null) 46f + 38f * secVis else 48f
             val pillH = 26f
             val pillTop = min(area.bottom - pillH - 2f, cy + (drawnH * fit) * 0.5f + 10f)
-            tmpRect.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
-            val tint = ColorUtils.setAlphaComponent(accentInk, 76)
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
             val label = when {
-                secondsAlpha > 0.02f && amPm != null -> "$secStr $amPm"
-                secondsAlpha > 0.02f -> "${secStr}s"
-                else -> amPm.orEmpty()
+                amPm != null && secVis > 0.01f -> "$secStr $amPm"
+                amPm != null -> amPm
+                else -> "${secStr}s"
             }
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.CENTER
-            secondaryPaint.textSize = 14f
-            secondaryPaint.color = ColorUtils.setAlphaComponent(dimInk, 235)
-            canvas.drawText(label, tmpRect.centerX(), tmpRect.centerY() + 5f, secondaryPaint)
+            drawAnimatedBadgePill(
+                canvas, cx, pillTop + pillH * 0.5f, pillW, pillH, label, 14f,
+                accentInk, dimInk, pillVis, tintAlphaMax = 76,
+                glassClock = glassClock, drawGlassPill = drawGlassPill,
+            )
         }
     }
 
-    /** HyperOS Tall Stack ("05 / 36" vertically stretched 2-row numerals, full width). */
-    private fun drawTallStack(
+    private val dualCanonicalW = 100f
+    private val dualCanonicalH = 385f
+    private val dualDigitPaths: Array<Path?> = arrayOfNulls(10)
+
+    private fun dualDigitPath(digitChar: Char): Path {
+        val idx = digitChar - '0'
+        if (idx !in 0..9) return dualDigitPath('0')
+        dualDigitPaths[idx]?.let { return it }
+        val w = dualCanonicalW
+        val h = dualCanonicalH
+        val rOuter = 46f
+        val rInner = 5.5f
+        val p = Path()
+        fun addStadium(left: Float, top: Float, right: Float, bottom: Float, r: Float): Path =
+            Path().apply { addRoundRect(RectF(left, top, right, bottom), r, r, Path.Direction.CW) }
+        fun addRectP(left: Float, top: Float, right: Float, bottom: Float): Path =
+            Path().apply { addRect(left, top, right, bottom, Path.Direction.CW) }
+        fun sub(base: Path, cut: Path) {
+            base.op(cut, Path.Op.DIFFERENCE)
+        }
+        fun uni(base: Path, add: Path) {
+            base.op(add, Path.Op.UNION)
+        }
+        when (idx) {
+            0 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                sub(p, addStadium(44.5f, 44f, 55.5f, h - 44f, rInner))
+            }
+            1 -> {
+                p.set(addRectP(27.5f, 0f, 72.5f, h))
+                val flag = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(72.5f, 0f)
+                    lineTo(72.5f, 42f)
+                    lineTo(27.5f, 62f)
+                    lineTo(0f, 42f)
+                    close()
+                }
+                uni(p, flag)
+                uni(p, addRectP(0f, h - 44f, w, h))
+            }
+            2 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                uni(p, addRectP(50f, h - 44f, w, h))
+                sub(p, addStadium(0f, 44f, 55.5f, 168f, rInner))
+                sub(p, addRectP(0f, 44f, 12f, 168f))
+                sub(p, addStadium(44.5f, 214f, w, h - 44f, rInner))
+                sub(p, addRectP(88f, 214f, w, h - 44f))
+            }
+            3 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                sub(p, addStadium(0f, 44f, 55.5f, 168f, rInner))
+                sub(p, addRectP(0f, 44f, 12f, 168f))
+                sub(p, addRectP(0f, 168f, 26f, 214f))
+                sub(p, addStadium(0f, 214f, 55.5f, h - 44f, rInner))
+                sub(p, addRectP(0f, 214f, 12f, h - 44f))
+            }
+            4 -> {
+                p.set(addRectP(0f, 0f, 44.5f, 214f))
+                uni(p, addRectP(55.5f, 0f, w, h))
+                uni(p, addRectP(0f, 174f, w, 224f))
+                uni(p, addRectP(34f, 210f, w, h))
+                val bevel = Path().apply {
+                    moveTo(0f, 200f)
+                    lineTo(36f, 234f)
+                    lineTo(36f, 200f)
+                    close()
+                }
+                uni(p, bevel)
+            }
+            5 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                uni(p, addRectP(0f, 0f, 50f, 44f))
+                sub(p, addStadium(44.5f, 44f, w, 168f, rInner))
+                sub(p, addRectP(88f, 44f, w, 168f))
+                sub(p, addStadium(0f, 214f, 55.5f, h - 44f, rInner))
+                sub(p, addRectP(0f, 214f, 12f, h - 44f))
+            }
+            6 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                sub(p, addStadium(44.5f, 44f, 55.5f, 162f, rInner))
+                sub(p, addRectP(50f, 132f, w, 180f))
+                sub(p, addStadium(44.5f, 222f, 55.5f, h - 44f, rInner))
+            }
+            7 -> {
+                p.set(addRectP(0f, 0f, w, 46f))
+                uni(p, addRectP(54f, 0f, w, h))
+            }
+            8 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                sub(p, addStadium(44.5f, 44f, 55.5f, 172f, rInner))
+                sub(p, addStadium(44.5f, 213f, 55.5f, h - 44f, rInner))
+            }
+            9 -> {
+                p.set(addStadium(0f, 0f, w, h, rOuter))
+                sub(p, addStadium(44.5f, 44f, 55.5f, 163f, rInner))
+                sub(p, addRectP(0f, 205f, 50f, 253f))
+                sub(p, addStadium(44.5f, 223f, 55.5f, h - 44f, rInner))
+            }
+        }
+        dualDigitPaths[idx] = p
+        return p
+    }
+
+    /**
+     * HyperOS Dual ("1604" full-height modular condensed numerals matching reference screenshot 1:1):
+     * - Normal top/bottom cap shapes with extended vertical middle waist.
+     * - Material / Color: crisp side-by-side layout with dual-color hours vs minutes.
+     * - Glass: overlapping last 2 digits rendered translucent over their left neighbors (default 10%).
+     */
+    private fun drawDualOverlap(
         canvas: Canvas,
         now: Calendar,
         area: RectF,
@@ -720,155 +743,127 @@ class HyperOsClockFaces {
         solidInk: Int,
         accentInk: Int,
         dimInk: Int,
+        config: PanelConfig,
         twelveHour: Boolean,
         secondsAlpha: Float,
+        aodBlend: Float,
         glassClock: Boolean,
-        drawSdf: (Canvas, String, Paint, Float, Float) -> Boolean,
+        silhouette: Boolean,
+        drawSdfPath: ((Canvas, String, Path, Float, Float, Paint) -> Boolean)?,
+        drawDualGlass: ((Canvas, CharArray, FloatArray, Array<Path>, Float, Float, Int, Float) -> Boolean)?,
         drawGlassPill: (Canvas, RectF, Float, Int) -> Boolean,
     ) {
         val (hh, mm, meta) = formattedTimeParts(now, twelveHour)
         val hhPadded = if (hh.length == 1) "0$hh" else hh
         val secStr = meta.substringBefore(" ")
         val amPm = meta.substringAfter(" ", "").takeIf { it.isNotEmpty() }
-
-        val maxW = area.width().coerceAtLeast(160f)
-        val maxH = area.height().coerceAtLeast(130f)
-        val rowSz = min(108f, maxH * 0.34f).coerceAtLeast(42f)
-        val stretchX = 0.96f
-        val stretchY = 1.46f
-        val lineStep = rowSz * 1.18f
-
-        primaryPaint.typeface = lightTypeface
-        primaryPaint.textAlign = Paint.Align.CENTER
-        primaryPaint.textSize = rowSz
-        primaryPaint.letterSpacing = -0.02f
-        primaryPaint.color = solidInk
-        primaryPaint.getTextBounds("05", 0, 2, tmpBounds)
-
-        val topW = primaryPaint.measureText(hhPadded) * stretchX
-        val botW = primaryPaint.measureText(mm) * stretchX
-        val wide = maxOf(topW, botW) + (if (secondsAlpha > 0.02f || amPm != null) 66f else 0f)
-        val totalH = lineStep + tmpBounds.height().coerceAtLeast(1) * stretchY
-        val fit = minOf(1f, (maxW * 0.90f) / wide.coerceAtLeast(1f), (maxH * 0.90f) / totalH.coerceAtLeast(1f))
-        val cy = area.centerY()
-
-        canvas.save()
-        canvas.scale(fit, fit, cx, cy)
-        val halfH = -tmpBounds.exactCenterY()
-        val topMidY = cy - lineStep * 0.5f
-        val botMidY = cy + lineStep * 0.5f
-
-        canvas.save()
-        canvas.scale(stretchX, stretchY, cx, topMidY)
-        if (!glassClock || !drawSdf(canvas, hhPadded, primaryPaint, cx + primaryPaint.measureText(hhPadded) * 0.5f, topMidY)) {
-            canvas.drawText(hhPadded, cx, topMidY + halfH, primaryPaint)
-        }
-        canvas.restore()
-
-        primaryPaint.color = ColorUtils.blendARGB(solidInk, accentInk, 0.25f)
-        canvas.save()
-        canvas.scale(stretchX, stretchY, cx, botMidY)
-        if (!glassClock || !drawSdf(canvas, mm, primaryPaint, cx + primaryPaint.measureText(mm) * 0.5f, botMidY)) {
-            canvas.drawText(mm, cx, botMidY + halfH, primaryPaint)
-        }
-        canvas.restore()
-
-        val sideX = cx + maxOf(topW, botW) * 0.5f + 16f
-        if (secondsAlpha > 0.02f) {
-            val pillW = 44f
-            val pillH = 26f
-            tmpRect.set(sideX, botMidY - pillH * 0.5f, sideX + pillW, botMidY + pillH * 0.5f)
-            val tint = ColorUtils.setAlphaComponent(accentInk, (72 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.CENTER
-            secondaryPaint.textSize = 15f
-            secondaryPaint.color = ColorUtils.setAlphaComponent(solidInk, (240 * secondsAlpha).roundToInt().coerceIn(0, 255))
-            canvas.drawText(secStr, tmpRect.centerX(), tmpRect.centerY() + 5f, secondaryPaint)
-        }
-        if (amPm != null) {
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.LEFT
-            secondaryPaint.textSize = 14.5f
-            secondaryPaint.color = dimInk
-            canvas.drawText(amPm, sideX + 4f, topMidY + 5f, secondaryPaint)
-        }
-
-        primaryPaint.letterSpacing = 0f
-        canvas.restore()
-    }
-
-    /** HyperOS Poster ("0536"): heavy vertically elongated numerals without internal date. */
-    private fun drawPosterStack(
-        canvas: Canvas,
-        now: Calendar,
-        area: RectF,
-        cx: Float,
-        solidInk: Int,
-        accentInk: Int,
-        dimInk: Int,
-        twelveHour: Boolean,
-        secondsAlpha: Float,
-        glassClock: Boolean,
-        drawSdf: (Canvas, String, Paint, Float, Float) -> Boolean,
-        drawGlassPill: (Canvas, RectF, Float, Int) -> Boolean,
-    ) {
-        val (hh, mm, meta) = formattedTimeParts(now, twelveHour)
-        val hhPadded = if (hh.length == 1) "0$hh" else hh
-        val timeStr = "$hhPadded$mm"
-        val secStr = meta.substringBefore(" ")
-        val amPm = meta.substringAfter(" ", "").takeIf { it.isNotEmpty() }
+        val chars = charArrayOf(
+            hhPadded.getOrElse(0) { '0' },
+            hhPadded.getOrElse(1) { '0' },
+            mm.getOrElse(0) { '0' },
+            mm.getOrElse(1) { '0' },
+        )
 
         val maxW = area.width().coerceAtLeast(180f)
-        val maxH = area.height().coerceAtLeast(120f)
-        val sz = min(142f, maxH * 0.48f).coerceAtLeast(48f)
-        val stretchX = 0.94f
-        val stretchY = 1.44f
+        val maxH = area.height().coerceAtLeast(130f)
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
+        val pillVis = if (amPm != null) 1f else secVis
+        val pillReserve = if (pillVis > 0.01f) 32f * pillVis else 0f
+        val availH = (maxH - pillReserve).coerceAtLeast(100f)
 
-        primaryPaint.typeface = boldTypeface
-        primaryPaint.textAlign = Paint.Align.CENTER
-        primaryPaint.textSize = sz
-        primaryPaint.letterSpacing = -0.03f
-        primaryPaint.getTextBounds(timeStr, 0, timeStr.length, tmpBounds)
+        val isGlassLayer = glassClock && !silhouette
+        // Every theme uses separate digit cells, with an additional hour/minute separator.
+        val gap01 = dualCanonicalW * 0.077f
+        val gap12 = dualCanonicalW * 0.231f
+        val gap23 = dualCanonicalW * 0.077f
+        val totalUnitsW = dualCanonicalW * 4f + gap01 + gap12 + gap23
 
-        val blockW = primaryPaint.measureText(timeStr) * stretchX
-        val blockH = tmpBounds.height().coerceAtLeast(1) * stretchY
-        val fit = minOf(1f, (maxW * 0.90f) / blockW.coerceAtLeast(1f), (maxH * 0.84f) / blockH.coerceAtLeast(1f))
-        val cy = area.centerY()
+        val fit = minOf(
+            (maxW * 0.94f) / totalUnitsW.coerceAtLeast(1f),
+            (availH * 0.94f) / dualCanonicalH,
+        )
+        val blockW = totalUnitsW * fit
+        val blockH = dualCanonicalH * fit
+        val blockCy = area.centerY() - pillReserve * 0.36f
+        val startX = cx - blockW * 0.5f
+        val topY = blockCy - blockH * 0.5f
 
+        val xOffsets = floatArrayOf(
+            0f,
+            dualCanonicalW + gap01,
+            dualCanonicalW * 2f + gap01 + gap12,
+            dualCanonicalW * 3f + gap01 + gap12 + gap23,
+        )
+
+        val hasCustomColor = config.fontColor != null || config.infoClockColor != null || config.clockColor != null
+        val hourInk: Int
+        val minInk: Int
+        when {
+            silhouette -> {
+                hourInk = solidInk
+                minInk = solidInk
+            }
+            isGlassLayer -> {
+                hourInk = solidInk
+                minInk = solidInk
+            }
+            config.theme.isMaterialYou -> {
+                val baseHr = if (hasCustomColor) solidInk else ColorUtils.blendARGB(0xFFFFFFFF.toInt(), config.materialYouColors.onPrimaryContainer, 0.24f)
+                val baseMin = config.fontColor ?: ColorUtils.blendARGB(config.materialYouColors.primary or (0xFF shl 24), 0xFFFFFFFF.toInt(), 0.14f)
+                hourInk = baseHr
+                minInk = ColorUtils.blendARGB(baseMin, solidInk, aodBlend * 0.25f)
+            }
+            else -> {
+                hourInk = solidInk
+                minInk = accentInk
+            }
+        }
+
+        val overlapOpq = config.clockDualGlassOpacity.coerceIn(0.05f, 1.0f)
+        val paths = Array(4) { i -> dualDigitPath(chars[i]) }
+
+        primaryPaint.style = Paint.Style.FILL
         canvas.save()
-        canvas.scale(stretchX * fit, stretchY * fit, cx, cy)
-        primaryPaint.color = solidInk
-        val baseY = cy - tmpBounds.exactCenterY()
-        if (!glassClock || !drawSdf(canvas, timeStr, primaryPaint, cx + primaryPaint.measureText(timeStr) * 0.5f, cy)) {
-            canvas.drawText(timeStr, cx, baseY, primaryPaint)
+        canvas.translate(startX, topY)
+        canvas.scale(fit, fit)
+        val renderedDualGlass = isGlassLayer && drawDualGlass != null &&
+            drawDualGlass.invoke(canvas, chars, xOffsets, paths, dualCanonicalW, dualCanonicalH, solidInk, overlapOpq)
+        if (!renderedDualGlass) {
+            val fallbackMinAlpha = if (isGlassLayer) (overlapOpq * 255f).roundToInt().coerceIn(12, 255) else 255
+            for (i in 0 until 4) {
+                val ch = chars[i]
+                val path = paths[i]
+                val col = if (i < 2) hourInk else minInk
+                val a = if (i >= 2 && isGlassLayer) fallbackMinAlpha else 255
+                primaryPaint.color = ColorUtils.setAlphaComponent(col, a)
+                canvas.save()
+                canvas.translate(xOffsets[i], 0f)
+                val usedSdf = glassClock && drawSdfPath != null && drawSdfPath.invoke(
+                    canvas, "dual:$ch", path, dualCanonicalW, dualCanonicalH, primaryPaint,
+                )
+                if (!usedSdf) {
+                    canvas.drawPath(path, primaryPaint)
+                }
+                canvas.restore()
+            }
+            primaryPaint.alpha = 255
         }
         canvas.restore()
-        primaryPaint.letterSpacing = 0f
 
-        if (secondsAlpha > 0.02f || amPm != null) {
-            val pillW = if (amPm != null && secondsAlpha > 0.02f) 84f else 48f
+        if (pillVis > 0.01f) {
+            val pillW = if (amPm != null) 46f + 38f * secVis else 48f
             val pillH = 26f
-            val pillTop = min(area.bottom - pillH - 2f, cy + (blockH * fit) * 0.5f + 10f)
-            tmpRect.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
-            val tint = ColorUtils.setAlphaComponent(accentInk, 76)
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
+            val pillTop = min(area.bottom - pillH - 2f, blockCy + blockH * 0.5f + 6f)
             val tag = when {
-                secondsAlpha > 0.02f && amPm != null -> "$secStr $amPm"
-                secondsAlpha > 0.02f -> "${secStr}s"
-                else -> amPm.orEmpty()
+                amPm != null && secVis > 0.01f -> "$secStr $amPm"
+                amPm != null -> amPm
+                else -> "${secStr}s"
             }
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.CENTER
-            secondaryPaint.textSize = 14.5f
-            secondaryPaint.color = dimInk
-            canvas.drawText(tag, tmpRect.centerX(), tmpRect.centerY() + 5f, secondaryPaint)
+            drawAnimatedBadgePill(
+                canvas, cx, pillTop + pillH * 0.5f, pillW, pillH, tag, 14.5f,
+                accentInk, dimInk, pillVis, tintAlphaMax = 76,
+                glassClock = glassClock, drawGlassPill = drawGlassPill,
+            )
         }
     }
 
@@ -912,10 +907,11 @@ class HyperOsClockFaces {
         val capH = tmpBounds.height().toFloat().coerceAtLeast(digitSz * 0.68f)
         val glyphW = primaryPaint.measureText("0").coerceAtLeast(digitSz * 0.56f)
 
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
         // Separate columns and rows cleanly using measured glyph dimensions so digits never touch or overlap.
         val colSep = glyphW * 0.84f
         val rowStep = capH * 1.18f
-        val spanW = colSep * 2.10f + glyphW + (if (secondsAlpha > 0.02f || amPm != null) 70f else 0f)
+        val spanW = colSep * 2.10f + glyphW + maxOf(70f * secVis, if (amPm != null) 46f else 0f)
         val spanH = rowStep * 1.58f + capH
         val fit = minOf(1f, (maxW * 0.90f) / spanW.coerceAtLeast(1f), (maxH * 0.92f) / spanH.coerceAtLeast(1f))
 
@@ -923,8 +919,9 @@ class HyperOsClockFaces {
         canvas.scale(fit, fit, cx, cy)
 
         fun drawDigit(d: String, px: Float, py: Float) {
-            if (!glassClock || !drawSdf(canvas, d, primaryPaint, px + primaryPaint.measureText(d) * 0.5f, py)) {
-                canvas.drawText(d, px, py + halfH, primaryPaint)
+            val base = py + halfH
+            if (!glassClock || !drawSdf(canvas, d, primaryPaint, px + primaryPaint.measureText(d) * 0.5f, sdfCenterY(base, primaryPaint))) {
+                canvas.drawText(d, px, base, primaryPaint)
             }
         }
 
@@ -937,33 +934,29 @@ class HyperOsClockFaces {
         // Signature warm orange/accent two-dot colon centered between left and right columns.
         val colonColor = if (silhouette) solidInk else ColorUtils.blendARGB(0xFFFF692B.toInt(), accentInk, 0.32f)
         val secVal = now.get(Calendar.SECOND)
-        val colonAlpha = if (secondsAlpha > 0.02f && secVal % 2 == 1) 140 else 255
+        val pulseTarget = if (secVal % 2 == 1) 140f else 255f
+        val colonAlpha = (255f + (pulseTarget - 255f) * secVis).roundToInt().coerceIn(0, 255)
         accentPaint.color = ColorUtils.setAlphaComponent(colonColor, colonAlpha)
         val dotR = digitSz * 0.072f
         val dotX = cx - colSep * 0.08f
-        canvas.drawCircle(dotX, cy - digitSz * 0.04f, dotR, accentPaint)
-        canvas.drawCircle(dotX, cy + digitSz * 0.24f, dotR, accentPaint)
+        canvas.drawCircle(dotX, cy - digitSz * 0.14f, dotR, accentPaint)
+        canvas.drawCircle(dotX, cy + digitSz * 0.14f, dotR, accentPaint)
 
-        if (secondsAlpha > 0.02f || amPm != null) {
+        val pillVis = if (amPm != null) 1f else secVis
+        if (pillVis > 0.01f) {
             val sideX = cx + colSep * 1.48f
-            val pillW = if (amPm != null && secondsAlpha > 0.02f) 76f else 44f
+            val pillW = if (amPm != null) 44f + 32f * secVis else 44f
             val pillH = 26f
-            tmpRect.set(sideX, cy + rowStep * 0.78f - pillH * 0.5f, sideX + pillW, cy + rowStep * 0.78f + pillH * 0.5f)
-            val tint = ColorUtils.setAlphaComponent(colonColor, 76)
-            if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                accentPaint.color = tint
-                canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-            }
             val label = when {
-                secondsAlpha > 0.02f && amPm != null -> "$secStr $amPm"
-                secondsAlpha > 0.02f -> secStr
-                else -> amPm.orEmpty()
+                amPm != null && secVis > 0.01f -> "$secStr $amPm"
+                amPm != null -> amPm
+                else -> secStr
             }
-            secondaryPaint.typeface = boldTypeface
-            secondaryPaint.textAlign = Paint.Align.CENTER
-            secondaryPaint.textSize = 14.5f
-            secondaryPaint.color = dimInk
-            canvas.drawText(label, tmpRect.centerX(), tmpRect.centerY() + 5f, secondaryPaint)
+            drawAnimatedBadgePill(
+                canvas, sideX + pillW * 0.5f, cy + rowStep * 0.78f, pillW, pillH, label, 14.5f,
+                colonColor, dimInk, pillVis, tintAlphaMax = 76,
+                glassClock = glassClock, drawGlassPill = drawGlassPill,
+            )
         }
 
         canvas.restore()
@@ -991,9 +984,10 @@ class HyperOsClockFaces {
 
         val maxW = area.width().coerceAtLeast(180f)
         val maxH = area.height().coerceAtLeast(130f)
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
         val digitSz = min(108f, maxH * 0.34f).coerceAtLeast(42f)
         val gapBand = 50f
-        val fit = min(1f, (maxW * 0.88f) / 340f)
+        val fit = minOf(1f, (maxW * 0.88f) / 340f, (maxH * 0.90f) / (gapBand + digitSz * 1.75f))
         val cy = area.centerY()
 
         primaryPaint.typeface = lightTypeface
@@ -1010,27 +1004,41 @@ class HyperOsClockFaces {
         val topY = cy - gapBand * 0.5f - digitSz * 0.42f
         val botY = cy + gapBand * 0.5f + digitSz * 0.42f
 
-        if (!glassClock || !drawSdf(canvas, hhPadded, primaryPaint, cx + primaryPaint.measureText(hhPadded) * 0.5f, topY)) {
-            canvas.drawText(hhPadded, cx, topY + halfH, primaryPaint)
+        val topBase = topY + halfH
+        val botBase = botY + halfH
+        if (!glassClock || !drawSdf(canvas, hhPadded, primaryPaint, cx + primaryPaint.measureText(hhPadded) * 0.5f, sdfCenterY(topBase, primaryPaint))) {
+            canvas.drawText(hhPadded, cx, topBase, primaryPaint)
         }
-        if (!glassClock || !drawSdf(canvas, mm, primaryPaint, cx + primaryPaint.measureText(mm) * 0.5f, botY)) {
-            canvas.drawText(mm, cx, botY + halfH, primaryPaint)
+        if (!glassClock || !drawSdf(canvas, mm, primaryPaint, cx + primaryPaint.measureText(mm) * 0.5f, sdfCenterY(botBase, primaryPaint))) {
+            canvas.drawText(mm, cx, botBase, primaryPaint)
         }
         primaryPaint.letterSpacing = 0f
 
         val topDate = String.format(Locale.US, "%tB %d", now, now.get(Calendar.DAY_OF_MONTH)).uppercase(Locale.US)
-        val botDay = buildString {
+        val baseDay = buildString {
             append(String.format(Locale.US, "%tA", now).uppercase(Locale.US))
             if (amPm != null) append(" · ").append(amPm)
-            if (secondsAlpha > 0.02f) append(" · ").append(secStr)
         }
+        val secSuffix = " · $secStr"
         secondaryPaint.typeface = boldTypeface
         secondaryPaint.textAlign = Paint.Align.CENTER
         secondaryPaint.textSize = 14.5f
         secondaryPaint.letterSpacing = 0.14f
         secondaryPaint.color = dimInk
         canvas.drawText(topDate, cx, cy - 5f, secondaryPaint)
-        canvas.drawText(botDay, cx, cy + 16f, secondaryPaint)
+        val baseDayW = secondaryPaint.measureText(baseDay)
+        val secSuffixW = secondaryPaint.measureText(secSuffix)
+        val shiftedCx = cx - secSuffixW * 0.5f * secVis
+        canvas.drawText(baseDay, shiftedCx, cy + 16f, secondaryPaint)
+        if (secVis > 0.01f) {
+            val secCx = shiftedCx + baseDayW * 0.5f + secSuffixW * 0.5f
+            val baseA = (dimInk ushr 24).coerceIn(0, 255)
+            secondaryPaint.color = ColorUtils.setAlphaComponent(dimInk, (baseA * secVis).roundToInt().coerceIn(0, 255))
+            canvas.save()
+            canvas.scale(0.65f + 0.35f * secVis, 1f, shiftedCx + baseDayW * 0.5f, cy + 11f)
+            canvas.drawText(secSuffix, secCx, cy + 16f, secondaryPaint)
+            canvas.restore()
+        }
         secondaryPaint.letterSpacing = 0f
 
         canvas.restore()
@@ -1074,40 +1082,39 @@ class HyperOsClockFaces {
         val row2Mid = topMidY + step
         val row3Mid = topMidY + step * 2f
 
-        if (!glassClock || !drawSdf(canvas, timeStr, primaryPaint, leftX + primaryPaint.measureText(timeStr), topMidY)) {
-            canvas.drawText(timeStr, leftX, topMidY + halfH, primaryPaint)
+        val secVis = Tween.easeInOut(secondsAlpha.coerceIn(0f, 1f))
+        val row1Base = topMidY + halfH
+        val row2Base = row2Mid + halfH
+        val row3Base = row3Mid + halfH
+        if (!glassClock || !drawSdf(canvas, timeStr, primaryPaint, leftX + primaryPaint.measureText(timeStr), sdfCenterY(row1Base, primaryPaint))) {
+            canvas.drawText(timeStr, leftX, row1Base, primaryPaint)
         }
         primaryPaint.color = ColorUtils.blendARGB(solidInk, accentInk, 0.22f)
-        if (!glassClock || !drawSdf(canvas, monthStr, primaryPaint, leftX + primaryPaint.measureText(monthStr), row2Mid)) {
-            canvas.drawText(monthStr, leftX, row2Mid + halfH, primaryPaint)
+        if (!glassClock || !drawSdf(canvas, monthStr, primaryPaint, leftX + primaryPaint.measureText(monthStr), sdfCenterY(row2Base, primaryPaint))) {
+            canvas.drawText(monthStr, leftX, row2Base, primaryPaint)
         }
         primaryPaint.color = solidInk
-        if (!glassClock || !drawSdf(canvas, dateStr, primaryPaint, leftX + primaryPaint.measureText(dateStr), row3Mid)) {
-            canvas.drawText(dateStr, leftX, row3Mid + halfH, primaryPaint)
+        if (!glassClock || !drawSdf(canvas, dateStr, primaryPaint, leftX + primaryPaint.measureText(dateStr), sdfCenterY(row3Base, primaryPaint))) {
+            canvas.drawText(dateStr, leftX, row3Base, primaryPaint)
         }
         primaryPaint.letterSpacing = 0f
 
-        if (secondsAlpha > 0.02f || amPm != null) {
+        val pillVis = if (amPm != null) 1f else secVis
+        if (pillVis > 0.01f) {
             val sideX = leftX + primaryPaint.measureText(timeStr) + 14f
             if (sideX + 52f < area.right) {
-                val pillW = if (amPm != null && secondsAlpha > 0.02f) 76f else 44f
+                val pillW = if (amPm != null) 44f + 32f * secVis else 44f
                 val pillH = 24f
-                tmpRect.set(sideX, topMidY - pillH * 0.5f, sideX + pillW, topMidY + pillH * 0.5f)
-                val tint = ColorUtils.setAlphaComponent(accentInk, 72)
-                if (!glassClock || !drawGlassPill(canvas, tmpRect, pillH * 0.5f, tint)) {
-                    accentPaint.color = tint
-                    canvas.drawRoundRect(tmpRect, pillH * 0.5f, pillH * 0.5f, accentPaint)
-                }
                 val tag = when {
-                    secondsAlpha > 0.02f && amPm != null -> "$secStr $amPm"
-                    secondsAlpha > 0.02f -> secStr
-                    else -> amPm.orEmpty()
+                    amPm != null && secVis > 0.01f -> "$secStr $amPm"
+                    amPm != null -> amPm
+                    else -> secStr
                 }
-                secondaryPaint.typeface = boldTypeface
-                secondaryPaint.textAlign = Paint.Align.CENTER
-                secondaryPaint.textSize = 13.5f
-                secondaryPaint.color = dimInk
-                canvas.drawText(tag, tmpRect.centerX(), tmpRect.centerY() + 4.5f, secondaryPaint)
+                drawAnimatedBadgePill(
+                    canvas, sideX + pillW * 0.5f, topMidY, pillW, pillH, tag, 13.5f,
+                    accentInk, dimInk, pillVis, tintAlphaMax = 72,
+                    glassClock = glassClock, drawGlassPill = drawGlassPill,
+                )
             }
         }
     }

@@ -63,6 +63,8 @@ import com.newrearui.launcher.data.RearTimeout
 import com.newrearui.launcher.data.VideoConfig
 import com.newrearui.launcher.rear.GuestWidth
 import com.newrearui.launcher.rear.PanelType
+import com.newrearui.launcher.rear.WidgetId
+import com.newrearui.launcher.rear.WidgetLayout
 import com.newrearui.launcher.rear.Parallax
 import com.newrearui.launcher.rear.RearDensity
 import com.newrearui.launcher.rear.RearGeometry
@@ -126,7 +128,11 @@ sealed class ActiveDialog {
         val onSelect: (Int) -> Unit,
     ) : ActiveDialog()
     data object AppPicker : ActiveDialog()
-    data class FontPicker(val forWidgets: Boolean) : ActiveDialog()
+    data class FontPicker(
+        val forWidgets: Boolean = false,
+        val targetWidget: WidgetId? = null,
+        val forMiFitnessScreen: Boolean = false,
+    ) : ActiveDialog()
     data class CropArtwork(
         val path: String,
         val bitmap: Bitmap,
@@ -289,6 +295,8 @@ fun MiuixDialogHost(activity: MainActivity) {
         is ActiveDialog.FontPicker -> MiuixFontPickerDialog(
             activity = activity,
             forWidgets = dialog.forWidgets,
+            targetWidget = dialog.targetWidget,
+            forMiFitnessScreen = dialog.forMiFitnessScreen,
             onDismiss = dismiss,
         )
         is ActiveDialog.CropArtwork -> MiuixCropArtworkDialog(
@@ -1740,11 +1748,18 @@ private data class FontChoiceItem(
 private fun MiuixFontPickerDialog(
     activity: MainActivity,
     forWidgets: Boolean,
+    targetWidget: WidgetId? = null,
+    forMiFitnessScreen: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val config = activity.uiConfigState.value
     val theme = config.theme
-    val current = if (forWidgets) config.widgets.font else config.font
+    val current = when {
+        forMiFitnessScreen -> config.fitnessMainScreenFont
+        targetWidget != null -> WidgetLayout.frameFor(targetWidget, config.widgets).font
+        forWidgets -> config.widgets.font
+        else -> config.font
+    }
     val res = activity.resources
     val dark = isSystemInDarkTheme()
     val bubbleBg = lerp(MiuixTheme.colorScheme.surfaceContainer, MiuixTheme.colorScheme.secondary, 0.50f)
@@ -1756,15 +1771,21 @@ private fun MiuixFontPickerDialog(
 
     val importedList = remember(config, confirmRemove) { PanelFonts.imported(activity) }
 
-    val staticItems = remember(theme, current, importedList, forWidgets, config.font) {
+    val staticItems = remember(theme, current, importedList, forWidgets, targetWidget, forMiFitnessScreen, config.font, config.widgets.font) {
         val out = mutableListOf<FontChoiceItem>()
-        val ownTp = runCatching { PanelType.face(res, theme, if (forWidgets) config.font else null).typeface(PanelType.MEDIA) }.getOrNull()
-        val defaultName = if (forWidgets) {
-            "Match panel font (${config.font?.name ?: "Theme default"})"
-        } else if (theme == PanelTheme.ORIGINAL) {
-            PanelType.ANDROID_CLOCK_NAME
-        } else {
-            "Theme default"
+        val inheritedFont = when {
+            targetWidget != null -> config.widgets.font ?: config.font
+            forWidgets || forMiFitnessScreen -> config.font
+            else -> null
+        }
+        val ownTp = runCatching { PanelType.face(res, theme, inheritedFont).typeface(PanelType.MEDIA) }.getOrNull()
+        val defaultName = when {
+            forMiFitnessScreen -> "Match panel font (${config.font?.name ?: "Theme default"})"
+            targetWidget == WidgetId.WEATHER -> "Default (Xiaomi / global widget font)"
+            targetWidget != null -> "Match widget font (${(config.widgets.font ?: config.font)?.name ?: "Theme default"})"
+            forWidgets -> "Match panel font (${config.font?.name ?: "Theme default"})"
+            theme == PanelTheme.ORIGINAL -> PanelType.ANDROID_CLOCK_NAME
+            else -> "Theme default"
         }
         out += FontChoiceItem("default", defaultName, null, "Built-in", ownTp)
         for (f in PanelFonts.bundled) {
@@ -1807,12 +1828,22 @@ private fun MiuixFontPickerDialog(
     }
 
     fun select(font: PanelFont?) {
-        if (forWidgets) activity.setWidgetFontPub(font) else activity.setFontPub(font)
+        when {
+            forMiFitnessScreen -> activity.setMiFitnessFontPub(font)
+            forWidgets -> activity.setWidgetFontPub(font, targetWidget)
+            else -> activity.setFontPub(font)
+        }
         onDismiss()
     }
 
+    val dialogTitle = when {
+        forMiFitnessScreen -> "Mi Fitness screen font"
+        targetWidget != null -> "${targetWidget.name.lowercase().replace('_', ' ').replaceFirstChar { it.uppercase() }} font"
+        forWidgets -> "Widget font"
+        else -> "Font"
+    }
     MiuixDialogShell(
-        title = if (forWidgets) "Widget font" else "Font",
+        title = dialogTitle,
         scrollableContent = false,
         onDismiss = onDismiss,
         buttons = {
@@ -1827,7 +1858,7 @@ private fun MiuixFontPickerDialog(
                 .border(1.dp, MiuixTheme.colorScheme.primary.copy(alpha = 0.35f), bubbleShape)
                 .clickable {
                     onDismiss()
-                    activity.importFontPub(forWidgets)
+                    activity.importFontPub(forWidgets, targetWidget, forMiFitnessScreen)
                 }
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

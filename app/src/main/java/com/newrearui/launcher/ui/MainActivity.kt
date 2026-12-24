@@ -257,6 +257,9 @@ class MainActivity : ComponentActivity() {
         }
         uiPreviewConfigState.value = null
         uiConfigState.value = config
+        if (prev.activeMainScreen != config.activeMainScreen && currentTab == TAB_SCREENS) {
+            uiPreviewSurface.value = PREVIEW_AUTO
+        }
         lastLivePushMs = android.os.SystemClock.uptimeMillis()
         graph.bridge.update(StatePayload.encode(PanelState.EMPTY, config, WeatherPoll.latest))
         refreshPreview()
@@ -861,15 +864,24 @@ class MainActivity : ComponentActivity() {
 
     private var fontImportForWidgets = false
 
+    private var pendingImportTargetWidget: WidgetId? = null
+    private var pendingImportForMiFitness = false
+
     internal fun openFontPickerPub() {
         activeDialog.value = ActiveDialog.FontPicker(forWidgets = false)
     }
 
-    internal fun openWidgetFontPickerPub() {
-        activeDialog.value = ActiveDialog.FontPicker(forWidgets = true)
+    internal fun openWidgetFontPickerPub(targetWidget: WidgetId? = null) {
+        activeDialog.value = ActiveDialog.FontPicker(forWidgets = true, targetWidget = targetWidget)
     }
 
-    internal fun importFontPub(forWidgets: Boolean) {
+    internal fun openMiFitnessFontPickerPub() {
+        activeDialog.value = ActiveDialog.FontPicker(forWidgets = false, forMiFitnessScreen = true)
+    }
+
+    internal fun importFontPub(forWidgets: Boolean, targetWidget: WidgetId? = null, forMiFitnessScreen: Boolean = false) {
+        pendingImportTargetWidget = targetWidget
+        pendingImportForMiFitness = forMiFitnessScreen
         if (forWidgets) {
             pickWidgetFont.launch(arrayOf("font/*", "application/*"))
         } else {
@@ -880,16 +892,42 @@ class MainActivity : ComponentActivity() {
 
     internal fun setFontPub(font: PanelFont?) = setFont(font)
 
-    internal fun setWidgetFontPub(font: PanelFont?) = setWidgetFont(font)
+    internal fun setWidgetFontPub(font: PanelFont?, targetWidget: WidgetId? = null) {
+        if (targetWidget == null) {
+            setWidgetFont(font)
+        } else {
+            setSingleWidgetFont(targetWidget, font)
+        }
+    }
+
+    internal fun setMiFitnessFontPub(font: PanelFont?) {
+        writeConfig { c -> c.copy(fitnessMainScreenFont = font) }
+    }
 
     internal fun removeFontPub(font: PanelFont) {
         val cur = ConfigStore(this).load()
         PanelFonts.remove(font)
-        if (PanelFonts.sameChoice(cur.font, font) || PanelFonts.sameChoice(cur.widgets.font, font)) {
+        val clearedWidgets = cur.widgets.let { w ->
+            w.copy(
+                font = if (PanelFonts.sameChoice(w.font, font)) null else w.font,
+                charging = if (PanelFonts.sameChoice(w.charging.frame.font, font)) w.charging.copy(frame = w.charging.frame.copy(font = null)) else w.charging,
+                weather = if (PanelFonts.sameChoice(w.weather.frame.font, font)) w.weather.copy(frame = w.weather.frame.copy(font = null)) else w.weather,
+                clockTimer = if (PanelFonts.sameChoice(w.clockTimer.frame.font, font)) w.clockTimer.copy(frame = w.clockTimer.frame.copy(font = null)) else w.clockTimer,
+                system = if (PanelFonts.sameChoice(w.system.frame.font, font)) w.system.copy(frame = w.system.frame.copy(font = null)) else w.system,
+                timer = if (PanelFonts.sameChoice(w.timer.frame.font, font)) w.timer.copy(frame = w.timer.frame.copy(font = null)) else w.timer,
+                note = if (PanelFonts.sameChoice(w.note.frame.font, font)) w.note.copy(frame = w.note.frame.copy(font = null)) else w.note,
+                fitness = if (PanelFonts.sameChoice(w.fitness.frame.font, font)) w.fitness.copy(frame = w.fitness.frame.copy(font = null)) else w.fitness,
+            )
+        }
+        if (PanelFonts.sameChoice(cur.font, font) ||
+            PanelFonts.sameChoice(cur.fitnessMainScreenFont, font) ||
+            clearedWidgets != cur.widgets
+        ) {
             writeConfig { c ->
                 c.copy(
                     font = if (PanelFonts.sameChoice(c.font, font)) null else c.font,
-                    widgets = if (PanelFonts.sameChoice(c.widgets.font, font)) c.widgets.copy(font = null) else c.widgets,
+                    fitnessMainScreenFont = if (PanelFonts.sameChoice(c.fitnessMainScreenFont, font)) null else c.fitnessMainScreenFont,
+                    widgets = clearedWidgets,
                 )
             }
         }
@@ -900,13 +938,22 @@ class MainActivity : ComponentActivity() {
 
     private fun handlePickedFont(uri: Uri?, forWidgets: Boolean) {
         if (uri == null) return
+        val widgetTarget = pendingImportTargetWidget
+        val fitnessTarget = pendingImportForMiFitness
+        pendingImportTargetWidget = null
+        pendingImportForMiFitness = false
         lifecycleScope.launch {
             val font = PanelFonts.importOffMain(this@MainActivity, uri)
             if (font == null) {
                 toast("That file is not a font the panel can use")
                 return@launch
             }
-            if (forWidgets) setWidgetFont(font) else setFont(font)
+            when {
+                fitnessTarget -> setMiFitnessFontPub(font)
+                widgetTarget != null -> setSingleWidgetFont(widgetTarget, font)
+                forWidgets -> setWidgetFont(font)
+                else -> setFont(font)
+            }
             toast("${font.name} imported")
         }
     }
@@ -925,6 +972,22 @@ class MainActivity : ComponentActivity() {
 
     private fun setWidgetFont(font: PanelFont?) {
         writeConfig { it.copy(widgets = it.widgets.copy(font = font)) }
+    }
+
+    private fun setSingleWidgetFont(targetWidget: WidgetId, font: PanelFont?) {
+        writeConfig { c ->
+            val w = c.widgets
+            val updated = when (targetWidget) {
+                WidgetId.CHARGING -> w.copy(charging = w.charging.copy(frame = w.charging.frame.copy(font = font)))
+                WidgetId.WEATHER -> w.copy(weather = w.weather.copy(frame = w.weather.frame.copy(font = font)))
+                WidgetId.CLOCK_TIMER -> w.copy(clockTimer = w.clockTimer.copy(frame = w.clockTimer.frame.copy(font = font)))
+                WidgetId.SYSTEM -> w.copy(system = w.system.copy(frame = w.system.frame.copy(font = font)))
+                WidgetId.TIMER -> w.copy(timer = w.timer.copy(frame = w.timer.frame.copy(font = font)))
+                WidgetId.NOTE -> w.copy(note = w.note.copy(frame = w.note.frame.copy(font = font)))
+                WidgetId.FITNESS -> w.copy(fitness = w.fitness.copy(frame = w.fitness.frame.copy(font = font)))
+            }
+            c.copy(widgets = updated)
+        }
     }
 
     private var imageImportJob: Job? = null

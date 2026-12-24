@@ -196,7 +196,7 @@ internal fun LazyListScope.rearWidgetConfigItems(
             val panelFontLabel = config.font?.name ?: "Theme default"
             MiuixArrowRow(
                 title = "Widget font",
-                summary = (widgets.font?.name ?: "Match panel font ($panelFontLabel)") + " · Weather uses fixed HyperOS font",
+                summary = widgets.font?.name ?: "Match panel font ($panelFontLabel)",
                 onClick = { activity.openWidgetFontPickerPub() },
             )
             AnimatedVisibility(
@@ -392,6 +392,32 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessStepsGoal = v.roundToInt()) } },
                 onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessStepsGoal = v.roundToInt())) },
             )
+            WidgetGroupLabel("Text & labels")
+            MiuixSwitchRow(
+                title = "Show live clock",
+                checked = ft.showClock,
+                onCheckedChange = { on -> update { it.copy(showClock = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Show day & date",
+                checked = ft.showDate,
+                onCheckedChange = { on -> update { it.copy(showDate = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Show time axis (00:00 · 12:00 · 24:00)",
+                checked = ft.showAxisLabels,
+                onCheckedChange = { on -> update { it.copy(showAxisLabels = on) } },
+            )
+            MiuixColorRow(
+                title = "Primary text color",
+                color = ft.textColor,
+                onClick = { activity.openColorPicker(ft.textColor) { col -> update { it.copy(textColor = col) } } },
+            )
+            MiuixColorRow(
+                title = "Steps label color",
+                color = ft.stepsLabelColor,
+                onClick = { activity.openColorPicker(ft.stepsLabelColor) { col -> update { it.copy(stepsLabelColor = col) } } },
+            )
         }
     }
 
@@ -547,6 +573,12 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 color = w.pressureColor,
                 onCheckedChange = { on -> update { it.copy(showPressure = on) } },
                 onPickColor = { activity.openColorPicker(w.pressureColor) { col -> update { it.copy(pressureColor = col) } } },
+            )
+            MiuixSwitchRow(
+                title = "Camera button between cameras",
+                summary = "Place the camera launch button between the two rear lenses on Weather",
+                checked = w.showCameraButton,
+                onCheckedChange = { on -> update { it.copy(showCameraButton = on) } },
             )
         }
     }
@@ -1384,6 +1416,19 @@ private fun WidgetConfigurableCard(
                     exit = shrinkVertically() + fadeOut(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
+                        val defaultFontLabel = if (id == WidgetId.WEATHER) {
+                            "Default (Xiaomi / global widget font)"
+                        } else {
+                            val gName = activity.uiConfigState.value.widgets.font?.name
+                                ?: activity.uiConfigState.value.font?.name
+                                ?: "Theme default"
+                            "Match global ($gName)"
+                        }
+                        MiuixArrowRow(
+                            title = "Widget text font",
+                            summary = frame.font?.name ?: defaultFontLabel,
+                            onClick = { activity.openWidgetFontPickerPub(id) },
+                        )
                         MiuixPillsRow(
                             label = "Section",
                             options = listOf("Elements & colors", secondTabLabel),

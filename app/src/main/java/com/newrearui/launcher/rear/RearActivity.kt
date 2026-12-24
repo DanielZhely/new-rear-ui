@@ -70,6 +70,7 @@ class RearActivity : Activity() {
          * privileged part happens on the other side.
          */
         const val ACTION_OPEN_CAMERA = "com.newrearui.launcher.OPEN_CAMERA"
+        const val ACTION_REFRESH_WEATHER = "com.newrearui.launcher.REFRESH_WEATHER"
         const val ACTION_MAIN_SCREEN_SELECTED = "com.newrearui.launcher.MAIN_SCREEN_SELECTED"
         const val EXTRA_MAIN_SCREEN = "main_screen"
 
@@ -757,6 +758,9 @@ class RearActivity : Activity() {
         // report a failure on, and the camera either appears or it does not.
         dial.onCameraTap = {
             sendBroadcast(Intent(ACTION_OPEN_CAMERA).setPackage(packageName))
+        }
+        dial.onWeatherRefreshTap = {
+            sendBroadcast(Intent(ACTION_REFRESH_WEATHER).setPackage(packageName))
         }
         dial.onMainScreenSelected = { screenId ->
             sendBroadcast(

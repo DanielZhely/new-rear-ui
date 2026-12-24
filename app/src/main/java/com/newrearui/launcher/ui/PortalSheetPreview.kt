@@ -45,6 +45,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             painter.glassEnabled = value.glassOnPortal
             painter.elementOverrides = value.glassElements
             painter.ink = value.portalTextColor
+            painter.appNameInk = value.portalAppNameColor
             painter.face = PanelType.face(resources, value.theme, value.font)
             painter.domeScale = value.domeScale
             if (domeTurnOff) domePose = com.newrearui.launcher.rear.PortalDome.Pose(0f, 0f)
@@ -89,6 +90,7 @@ internal class PortalSheetPreview(context: Context) : View(context) {
         palette = config.materialYouColors
         glassStyle = config.glassStyle
         ink = config.portalTextColor
+        appNameInk = config.portalAppNameColor
         // As the shell's: no picture behind to react to, so clear glass over a middling ground.
         paneTint = { SheetTint.of(config.theme.isGlass, config.glassStyle) }
     }

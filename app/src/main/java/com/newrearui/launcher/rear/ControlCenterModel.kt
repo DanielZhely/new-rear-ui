@@ -54,9 +54,7 @@ class ControlCenterModel {
 
     private var pulling = false
     private var pullDownY = 0f
-    private var velocity = 0f
-    private var lastY = 0f
-    private var lastAt = 0L
+    private val pullSpeed = FingerSpeed()
 
     // ---- the brightness ----
 
@@ -182,14 +180,14 @@ class ControlCenterModel {
         pullDownY = downY
         dy = y - downY
         chase.snap(dy, atMs)
-        velocity = 0f; lastY = y; lastAt = atMs
+        pullSpeed.start(y, atMs)
         pressed = ControlCenterLayout.NONE
     }
 
     fun movePull(y: Float, atMs: Long) {
         if (!pulling) return
         dy = y - pullDownY
-        track(y, atMs)
+        pullSpeed.move(y, atMs)
     }
 
     /** The pull let go at [y]: open past halfway or on a flick down, else back shut. */
@@ -197,17 +195,12 @@ class ControlCenterModel {
         if (!pulling) return emptyList()
         pulling = false
         dy = y - pullDownY
-        val v = if (atMs - lastAt > ControlCenterFinger.STILL_MS) 0f else velocity
+        val v = pullSpeed.at(atMs)
         val at = (dragBase + (chase.shown.takeIf { !it.isNaN() } ?: dy) / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+        val decisionProgress = ControlCenter.progress(false, dy)
         dragging = false
         dragBase = 0f
-        return settle(ControlCenter.release(false, dy, v), at, v, atMs)
-    }
-
-    private fun track(y: Float, atMs: Long) {
-        val ms = (atMs - lastAt).coerceAtLeast(1L)
-        velocity = 0.6f * ((y - lastY) / ms) + 0.4f * velocity
-        lastY = y; lastAt = atMs
+        return settle(ControlCenter.settleDecision(wasOpen = false, dragDy = dy, progressAt = decisionProgress, velocity = v, lifted = true), at, v, atMs)
     }
 
     /** Go [toOpen] from [at], carrying on at [v] (down positive) if it was moving that way. */
@@ -255,13 +248,13 @@ class ControlCenterModel {
         is ControlCenterFinger.Action.Release -> {
             val shownDy = chase.shown.takeIf { !it.isNaN() } ?: a.dy
             val at = (dragBase + shownDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
-            val toOpen = if (a.lifted) {
-                when {
-                    a.velocity > ControlCenter.FLING -> true
-                    a.velocity < -ControlCenter.FLING -> false
-                    else -> at >= if (open) 0.5f else ControlCenter.OPEN_THRESHOLD
-                }
-            } else open
+            val toOpen = ControlCenter.settleDecision(
+                wasOpen = open,
+                dragDy = a.dy,
+                progressAt = at,
+                velocity = a.velocity,
+                lifted = a.lifted,
+            )
             dragging = false
             dragBase = 0f
             dy = 0f

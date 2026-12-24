@@ -204,6 +204,8 @@ internal class MainScreensRenderer {
         leftInset: Float = 0f,
         topInset: Float = 0f,
         bottomInset: Float = 0f,
+        fitnessCfg: com.newrearui.launcher.data.FitnessWidgetConfig? = null,
+        betweenCamerasBox: PortalSheet.Box? = null,
     ) {
         val w = Panel.WIDTH.toFloat()
         val h = Panel.HEIGHT.toFloat()
@@ -234,7 +236,8 @@ internal class MainScreensRenderer {
 
         val shiftLeft = 9f
         val baseSafeL = maxOf(320f - shiftLeft, Panel.CUTOUT_RIGHT + 8f - shiftLeft)
-        val safeL = maxOf(320f - shiftLeft, Panel.CUTOUT_RIGHT + 8f + leftInset.coerceAtLeast(0f) - shiftLeft)
+        val iconSafeL = if (leftInset > 0f) WidgetLayout.SAFE_LEFT + leftInset + 4f else baseSafeL
+        val safeL = maxOf(baseSafeL, iconSafeL)
         val safeR = w - 24f - shiftLeft
         val baseContentW = (safeR - baseSafeL).coerceAtLeast(120f)
         val targetTop = (24f + topInset.coerceAtLeast(0f)).coerceAtMost(h - 220f)
@@ -266,25 +269,35 @@ internal class MainScreensRenderer {
             boldCached = it
         }
 
-        // 2. Top-left: Weekday + M/d date (bright white matching the step counter).
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.typeface = baseTf
-        textPaint.textSize = 35f
-        textPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(dayStr, drawL, 88f, textPaint)
+        val primaryTextCol = fitnessCfg?.textColor ?: 0xFFFFFFFF.toInt()
+        val stepsLblCol = fitnessCfg?.stepsLabelColor ?: 0xFFA2938B.toInt()
+        val showFitnessDate = fitnessCfg?.showDate ?: true
+        val showFitnessClock = fitnessCfg?.showClock ?: true
+        val showFitnessAxis = fitnessCfg?.showAxisLabels ?: true
 
-        textPaint.textSize = 29f
-        textPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(dateStr, drawL, 134f, textPaint)
+        // 2. Top-left: Weekday + M/d date.
+        if (showFitnessDate) {
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.typeface = baseTf
+            textPaint.textSize = 35f
+            textPaint.color = primaryTextCol
+            canvas.drawText(dayStr, drawL, 88f, textPaint)
 
-        // 3. Top-right: Giant bold clock ("05:36" / "22:45", bright crisp white).
-        textPaint.textAlign = Paint.Align.RIGHT
-        textPaint.typeface = boldTf
-        textPaint.textSize = 124f
-        textPaint.letterSpacing = -0.025f
-        textPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawText(timeStr, drawR, 146f, textPaint)
-        textPaint.letterSpacing = 0f
+            textPaint.textSize = 29f
+            textPaint.color = primaryTextCol
+            canvas.drawText(dateStr, drawL, 134f, textPaint)
+        }
+
+        // 3. Top-right: Giant bold clock ("05:36" / "22:45").
+        if (showFitnessClock) {
+            textPaint.textAlign = Paint.Align.RIGHT
+            textPaint.typeface = boldTf
+            textPaint.textSize = 124f
+            textPaint.letterSpacing = -0.025f
+            textPaint.color = primaryTextCol
+            canvas.drawText(timeStr, drawR, 146f, textPaint)
+            textPaint.letterSpacing = 0f
+        }
 
         // 4. Middle row: Bold step count ("6250 steps") on left + crisp walking figure on right.
         val stepsBaseline = 266f
@@ -292,16 +305,16 @@ internal class MainScreensRenderer {
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.typeface = boldTf
         textPaint.textSize = 78f
-        textPaint.color = 0xFFFFFFFF.toInt()
+        textPaint.color = primaryTextCol
         canvas.drawText(stepsStr, drawL, stepsBaseline, textPaint)
         val stepsW = textPaint.measureText(stepsStr)
 
         textPaint.typeface = baseTf
         textPaint.textSize = 32f
-        textPaint.color = 0xFFA2938B.toInt()
+        textPaint.color = stepsLblCol
         canvas.drawText(" steps", drawL + stepsW + 4f, stepsBaseline - 3f, textPaint)
 
-        drawWalkingIcon(canvas, drawR - 24f, stepsBaseline - 30f, 30f)
+        drawWalkingIcon(canvas, drawR - 24f, stepsBaseline - 30f, 30f, primaryTextCol)
 
         // 5. Bottom 12×4 dot-matrix grid driven by real 2-hour phone step buckets.
         val cols = 12
@@ -361,26 +374,46 @@ internal class MainScreensRenderer {
         }
 
         // 6. Bottom time axis labels: 00:00, 12:00, 24:00 — brighter when activity bars are present.
-        val hasActivityLines = config.fitnessSteps > 0
-        textPaint.typeface = baseTf
-        textPaint.textSize = 27f
-        textPaint.color = if (hasActivityLines) pal.axisActive else pal.axis
-        val axisY = 540f
-        textPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("00:00", drawL, axisY, textPaint)
-        textPaint.textAlign = Paint.Align.CENTER
-        canvas.drawText("12:00", drawL + contentW * 0.5f, axisY, textPaint)
-        textPaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText("24:00", drawR, axisY, textPaint)
+        if (showFitnessAxis) {
+            val hasActivityLines = config.fitnessSteps > 0
+            textPaint.typeface = baseTf
+            textPaint.textSize = 27f
+            textPaint.color = if (hasActivityLines) pal.axisActive else pal.axis
+            val axisY = 540f
+            textPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText("00:00", drawL, axisY, textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText("12:00", drawL + contentW * 0.5f, axisY, textPaint)
+            textPaint.textAlign = Paint.Align.RIGHT
+            canvas.drawText("24:00", drawR, axisY, textPaint)
+        }
 
         canvas.restoreToCount(scaledLayer)
+        if (fitnessCfg == null && config.fitnessMainShowCamera && betweenCamerasBox != null) {
+            val btnVis = alpha * (1f - fadeToBlack.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            if (btnVis > 0.004f) {
+                drawBetweenCamerasShortcut(
+                    canvas = canvas,
+                    box = betweenCamerasBox,
+                    theme = config.theme,
+                    fillColor = Color.argb((255f * btnVis).toInt().coerceIn(0, 255), 0, 0, 0),
+                    strokeColor = Color.argb((122f * btnVis).toInt().coerceIn(0, 255), 255, 255, 255),
+                    strokeWidth = 2.2f,
+                    iconColor = Color.argb((245f * btnVis).toInt().coerceIn(0, 255), 255, 255, 255),
+                    fillPaint = bgPaint,
+                    strokePaint = borderPaint,
+                    iconPaint = textPaint,
+                    ovalRect = rect,
+                )
+            }
+        }
         canvas.restoreToCount(layer)
     }
 
-    /** Crisp white walking person glyph matching HyperOS Step Count creative clock. */
-    private fun drawWalkingIcon(canvas: Canvas, cx: Float, cy: Float, halfH: Float) {
-        bgPaint.color = 0xFFFFFFFF.toInt()
-        ringPaint.color = 0xFFFFFFFF.toInt()
+    /** Crisp walking person glyph matching HyperOS Step Count creative clock. */
+    private fun drawWalkingIcon(canvas: Canvas, cx: Float, cy: Float, halfH: Float, color: Int = 0xFFFFFFFF.toInt()) {
+        bgPaint.color = color
+        ringPaint.color = color
         ringPaint.strokeCap = Paint.Cap.ROUND
         ringPaint.strokeJoin = Paint.Join.ROUND
 
@@ -519,4 +552,49 @@ internal class MainScreensRenderer {
             canvas.drawRoundRect(rect, 3.5f, 3.5f, bgPaint)
         }
     }
+}
+
+/**
+ * Draws the between-cameras camera shortcut button using the exact oval [box] mirrored from
+ * [PortalSheet.lockCloseButton], keeping the camera glyph square and centered inside.
+ */
+internal fun drawBetweenCamerasShortcut(
+    canvas: Canvas,
+    box: PortalSheet.Box,
+    theme: com.newrearui.launcher.data.PanelTheme,
+    fillColor: Int,
+    strokeColor: Int,
+    strokeWidth: Float,
+    iconColor: Int,
+    fillPaint: Paint,
+    strokePaint: Paint? = null,
+    iconPaint: Paint,
+    ovalRect: RectF,
+    iconH: Float = 34f,
+) {
+    ovalRect.set(box.left, box.top, box.right, box.bottom)
+    if (Color.alpha(fillColor) > 0) {
+        fillPaint.style = Paint.Style.FILL
+        fillPaint.shader = null
+        fillPaint.color = fillColor
+        canvas.drawOval(ovalRect, fillPaint)
+    }
+    if (strokeWidth > 0f && Color.alpha(strokeColor) > 0 && strokePaint != null) {
+        val inset = strokeWidth * 0.5f
+        ovalRect.inset(inset, inset)
+        strokePaint.style = Paint.Style.STROKE
+        strokePaint.shader = null
+        strokePaint.strokeWidth = strokeWidth
+        strokePaint.color = strokeColor
+        canvas.drawOval(ovalRect, strokePaint)
+    }
+    val aspect = (box.width / box.height).coerceAtLeast(0.5f)
+    val cx = box.centerX
+    val cy = box.centerY
+    canvas.save()
+    if (abs(aspect - 1f) > 0.002f) {
+        canvas.scale(aspect, 1f, cx, cy)
+    }
+    Glyphs.draw(canvas, PanelIcons.CAMERA, theme, cx - iconH * 0.5f, cy - iconH * 0.5f, iconH, iconColor, iconPaint, smooth = true)
+    canvas.restore()
 }

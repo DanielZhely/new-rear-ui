@@ -316,7 +316,14 @@ fun MiuixSettingsApp(activity: MainActivity) {
                                 creditsAndUpdateItems(activity)
                                 generalTabItems(activity, onOpenGlassTab = { selectedTab = TAB_GLASS })
                             }
-                            TAB_SCREENS -> screensTabItems(activity)
+                            TAB_SCREENS -> screensTabItems(
+                                activity = activity,
+                                onOpenClockTab = { selectedTab = TAB_CLOCK },
+                                onOpenWeatherSettings = {
+                                    pendingScrollKey = "general_weather"
+                                    selectedTab = TAB_GENERAL
+                                },
+                            )
                             TAB_GLASS -> glassTabItems(activity)
                             TAB_CLOCK -> clockTabItems(activity)
                             TAB_MEDIA -> mediaTabItems(activity)
@@ -786,12 +793,12 @@ private fun expectedTabItemKeys(
             )
             if (BuildConfig.DEBUG) add("general_debug")
         }
-        TAB_SCREENS -> listOf("screens_active", "screens_switcher", "screens_behaviour")
+        TAB_SCREENS -> listOf("screens_active", "screens_switcher")
         TAB_GLASS -> if (!config.theme.isGlass) listOf("glass_inactive") else listOf(
             "glass_style", "glass_per_clock_info", "glass_per_cc",
             "glass_per_notifs", "glass_per_portal", "glass_per_other",
         )
-        TAB_CLOCK -> listOf("clock_page", "clock_details")
+        TAB_CLOCK -> listOf("clock_page", "clock_battery", "clock_battery_percent", "clock_date", "clock_details")
         TAB_MEDIA -> buildList {
             add("media_page")
             if (config.showMedia) add("media_colors")
@@ -1461,6 +1468,18 @@ private fun LazyListScope.generalTabItems(
                 title = "Font",
                 summary = fontLabel,
                 onClick = { activity.openFontPickerPub() },
+            )
+            MiuixColorRow(
+                title = "Font color",
+                summary = "Shared color for rear clock and text labels",
+                color = config.fontColor ?: config.extrasColor,
+                isModified = config.fontColor != null,
+                onReset = { activity.writeConfig { it.copy(fontColor = null) } },
+                onClick = {
+                    activity.openColorPicker(config.fontColor ?: config.extrasColor) { color ->
+                        activity.writeConfig { it.copy(fontColor = color) }
+                    }
+                },
             )
         }
     }
@@ -2278,7 +2297,11 @@ internal fun MiuixFitnessColorPresetsRow(
     }
 }
 
-private fun LazyListScope.screensTabItems(activity: MainActivity) {
+private fun LazyListScope.screensTabItems(
+    activity: MainActivity,
+    onOpenClockTab: () -> Unit,
+    onOpenWeatherSettings: () -> Unit,
+) {
     val config = activity.uiConfigState.value
     val allScreens = listOf(
         Triple(PanelConfig.MAIN_SCREEN_CLOCK, "Clock", "Main clock face, glass & wallpaper"),
@@ -2289,8 +2312,8 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
     item(key = "screens_active") {
         val dark = isSystemInDarkTheme()
         val accentBlue = Color(0xFF3482FF)
-        val idleBubbleBg = if (dark) Color(0xFF1F2127) else Color(0xFFF0F2F7)
-        val activeBubbleBg = if (dark) Color(0xFF232B3A) else Color(0xFFE7F0FF)
+        val idleBubbleBg = if (dark) Color(0xFF121215) else Color(0xFFF0F2F7)
+        val activeBubbleBg = if (dark) Color(0xFF121215) else Color(0xFFE7F0FF)
         val bubbleShape = remember { RoundedCornerShape(16.dp) }
         MiuixSectionCard(title = "Active Main Screen") {
             Text(
@@ -2378,105 +2401,111 @@ private fun LazyListScope.screensTabItems(activity: MainActivity) {
     }
 
     item(key = "screens_switcher") {
-        MiuixSectionCard(title = "Switcher Behaviour") {
-            MiuixSwitchRow(
-                title = "Preview screen switcher",
-                summary = "Show the hold-on-clock switcher live above",
-                checked = activity.uiPreviewSelector.value,
-                onCheckedChange = { on -> activity.setPreviewSelector(on) },
-            )
-            for ((id, title, _) in allScreens) {
-                val included = id in config.enabledMainScreens
-                val isClock = id == PanelConfig.MAIN_SCREEN_CLOCK
-                MiuixSwitchRow(
-                    title = "Include $title",
-                    summary = if (isClock) "Default clock screen" else "Available in hold-on-clock carousel",
-                    checked = included,
-                    onCheckedChange = { on ->
-                        activity.writeConfig { cur ->
-                            val next = if (on) {
-                                (cur.enabledMainScreens + id).distinct()
-                            } else {
-                                val filtered = cur.enabledMainScreens.filter { it != id }
-                                if (filtered.isEmpty()) listOf(PanelConfig.MAIN_SCREEN_CLOCK) else filtered
-                            }
-                            val nextActive = if (cur.activeMainScreen in next) cur.activeMainScreen else next.first()
-                            cur.copy(enabledMainScreens = next, activeMainScreen = nextActive)
-                        }
-                    },
+        MiuixSectionCard(title = "Selected Screen Behaviour") {
+            AnimatedVisibility(
+                visible = config.activeMainScreen == PanelConfig.MAIN_SCREEN_CLOCK,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                MiuixArrowRow(
+                    title = "Clock settings",
+                    summary = "Your settings for the clock are here",
+                    onClick = onOpenClockTab,
                 )
             }
-        }
-    }
-
-    item(key = "screens_behaviour") {
-        val clockDisabledReason = clockMainScreenDisabledReason(config)
-        MiuixSectionCard(title = "Screen Behaviour") {
-            MiuixClockStyleRow(
-                label = "Clock style",
-                subtitle = clockDisabledReason,
-                selectedFace = config.clockFace,
-                enabled = clockDisabledReason == null,
-                onSelectFace = { face ->
-                    activity.writeConfig { it.copy(clockFace = face) }
-                },
-            )
-            MiuixFitnessColorPresetsRow(
-                activePreset = config.fitnessColorPreset,
-                onSelectPreset = { idx ->
-                    activity.writeConfig { cur ->
-                        cur.copy(
-                            fitnessColorPreset = idx,
-                            widgets = cur.widgets.copy(fitness = cur.widgets.fitness.copy(colorPreset = idx)),
-                        )
-                    }
-                },
-            )
-            val hasStepPerm = activity.uiHasActivityPermission.value
-            BasicComponent(
-                title = "Mi Fitness step source",
-                summary = if (hasStepPerm) {
-                    "${config.fitnessSteps} steps recorded today by phone sensor"
-                } else {
-                    "Grant physical activity permission to count live phone steps"
-                },
-                onClick = { activity.requestActivityRecognition() },
-                endActions = {
-                    Text(
-                        text = if (hasStepPerm) "Sync" else "Grant",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.primary,
+            AnimatedVisibility(
+                visible = config.activeMainScreen == PanelConfig.MAIN_SCREEN_MI_FITNESS,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    MiuixFitnessColorPresetsRow(
+                        activePreset = config.fitnessColorPreset,
+                        onSelectPreset = { idx ->
+                            activity.writeConfig { cur ->
+                                cur.copy(
+                                    fitnessColorPreset = idx,
+                                    widgets = cur.widgets.copy(fitness = cur.widgets.fitness.copy(colorPreset = idx)),
+                                )
+                            }
+                        },
                     )
-                },
-            )
-            MiuixSliderRow(
-                label = "Mi Fitness daily step goal",
-                valueText = { "${it.roundToInt()} steps" },
-                value = config.fitnessStepsGoal.toFloat(),
-                range = 2000f..20000f,
-                onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessStepsGoal = v.roundToInt()) } },
-                onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessStepsGoal = v.roundToInt())) },
-            )
-            BasicComponent(
-                title = "Weather forecast",
-                summary = when {
-                    config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty() ->
-                        "Auto-detected: ${config.weatherPlaceLabel}"
-                    config.weatherUseDevice -> "Auto-detecting phone location"
-                    config.weatherPlaceLabel.isNotEmpty() -> "City: ${config.weatherPlaceLabel}"
-                    else -> "Using location estimate (configure in General → Weather)"
-                },
-                onClick = { com.newrearui.launcher.service.WeatherPoll.nudge() },
-                endActions = {
-                    Text(
-                        text = "Refresh",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MiuixTheme.colorScheme.primary,
+                    MiuixArrowRow(
+                        title = "Mi Fitness font",
+                        summary = config.fitnessMainScreenFont?.name
+                            ?: "Match panel font (${config.font?.name ?: "Theme default"})",
+                        onClick = { activity.openMiFitnessFontPickerPub() },
                     )
-                },
-            )
+                    val hasStepPerm = activity.uiHasActivityPermission.value
+                    BasicComponent(
+                        title = "Mi Fitness step source",
+                        summary = if (hasStepPerm) {
+                            "${config.fitnessSteps} steps recorded today by phone sensor"
+                        } else {
+                            "Grant physical activity permission to count live phone steps"
+                        },
+                        onClick = { activity.requestActivityRecognition() },
+                        endActions = {
+                            Text(
+                                text = if (hasStepPerm) "Sync" else "Grant",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.primary,
+                            )
+                        },
+                    )
+                    MiuixSliderRow(
+                        label = "Mi Fitness daily step goal",
+                        valueText = { "${it.roundToInt()} steps" },
+                        value = config.fitnessStepsGoal.toFloat(),
+                        range = 2000f..20000f,
+                        onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessStepsGoal = v.roundToInt()) } },
+                        onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessStepsGoal = v.roundToInt())) },
+                    )
+                    MiuixSwitchRow(
+                        title = "Camera button between cameras",
+                        summary = "Place the camera launch button between the two rear lenses on Mi Fitness",
+                        checked = config.fitnessMainShowCamera,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(fitnessMainShowCamera = on) } },
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column {
+                    val tempUnits = listOf(com.newrearui.launcher.data.TemperatureUnit.CELSIUS, com.newrearui.launcher.data.TemperatureUnit.FAHRENHEIT)
+                    MiuixPillsRow(
+                        label = "Temperature unit",
+                        options = listOf("°C", "°F"),
+                        selectedIndex = tempUnits.indexOf(config.temperatureUnit).coerceAtLeast(0),
+                        onSelect = { idx -> activity.writeConfig { it.copy(temperatureUnit = tempUnits[idx]) } },
+                    )
+                    MiuixSwitchRow(
+                        title = "Auto-detect phone location",
+                        summary = if (config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty()) {
+                            "Using ${config.weatherPlaceLabel}"
+                        } else {
+                            "Use coarse phone location when no city is typed"
+                        },
+                        checked = config.weatherUseDevice,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(weatherUseDevice = on) } },
+                    )
+                    MiuixSwitchRow(
+                        title = "Camera button between cameras",
+                        summary = "Place the camera launch button between the two rear lenses on Weather",
+                        checked = config.weatherMainShowCamera,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(weatherMainShowCamera = on) } },
+                    )
+                    MiuixArrowRow(
+                        title = "Weather location & options",
+                        summary = if (config.weatherPlaceLabel.isNotEmpty()) config.weatherPlaceLabel else "Configure city in General → Weather",
+                        onClick = onOpenWeatherSettings,
+                    )
+                }
+            }
         }
     }
 }
@@ -3257,7 +3286,7 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                         label = "Style",
                         selectedFace = config.clockFace,
                         onSelectFace = { face ->
-                            activity.writeConfig { it.copy(clockFace = face) }
+                            activity.writeConfig { it.copy(clockFace = face, aodClockFace = null) }
                         },
                     )
                     AnimatedVisibility(
@@ -3298,6 +3327,24 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                         }
                     }
                     AnimatedVisibility(
+                        visible = config.clockFace == PanelConfig.FACE_DUAL &&
+                            config.theme.isGlass &&
+                            config.isGlassEnabledFor(GlassElementKey.CLOCK, config.glassOnClock),
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        MiuixSliderRow(
+                            label = "Minutes opaqueness",
+                            valueText = { v -> "${(v * 100f).roundToInt()}%" },
+                            value = config.clockDualGlassOpacity,
+                            range = 0.05f..1.0f,
+                            isModified = kotlin.math.abs(config.clockDualGlassOpacity - 0.30f) > 0.01f,
+                            onReset = { activity.writeConfig { it.copy(clockDualGlassOpacity = 0.30f) } },
+                            onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(clockDualGlassOpacity = v)) },
+                            onChangeFinished = { v -> activity.writeConfig { it.copy(clockDualGlassOpacity = v) } },
+                        )
+                    }
+                    AnimatedVisibility(
                         visible = !config.analogClock,
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut(),
@@ -3318,63 +3365,32 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                         activity = activity,
                         sizeLabel = "Clock size",
                         prefix = "",
+                        minOffsetX = PanelConfig.CLOCK_OFFSET_X_MIN,
+                        maxOffsetX = PanelConfig.CLOCK_OFFSET_X_MAX,
+                        minOffsetY = PanelConfig.CLOCK_OFFSET_Y_MIN,
+                        maxOffsetY = PanelConfig.CLOCK_OFFSET_Y_MAX,
                         scale = config.clockScale,
                         offsetX = config.clockOffsetX,
                         offsetY = config.clockOffsetY,
                         rotation = config.clockRotation,
-                        onUpdate = { cfg, s, ox, oy, r ->
-                            cfg.copy(clockScale = s, clockOffsetX = ox, clockOffsetY = oy, clockRotation = r)
-                        },
+                        onUpdateScale = { cfg, s -> cfg.copy(clockScale = s) },
+                        onUpdateOffsetX = { cfg, ox -> cfg.copy(clockOffsetX = ox) },
+                        onUpdateOffsetY = { cfg, oy -> cfg.copy(clockOffsetY = oy) },
+                        onUpdateRotation = { cfg, r -> cfg.copy(clockRotation = r) },
                     )
                 }
             }
         }
     }
 
-    item(key = "clock_details") {
+    item(key = "clock_battery") {
         MiuixSectionCard(
-            title = "Details & shortcuts",
+            title = "Battery icon",
             disabledReason = disabledReason,
             onSwitchToClock = switchToClock,
         ) {
-            AnimatedVisibility(
-                visible = config.clockFace != PanelConfig.FACE_SPLIT && config.clockFace != PanelConfig.FACE_CORNER,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                Column {
-                    MiuixSwitchWithColorRow(
-                        title = "Date",
-                        checked = config.infoDateOn,
-                        color = config.infoDateTint,
-                        onCheckedChange = { on -> activity.writeConfig { it.copy(infoDate = on) } },
-                        onPickColor = {
-                            activity.openColorPicker(config.infoDateTint) { c ->
-                                activity.writeConfig { it.copy(infoDateColor = c) }
-                            }
-                        },
-                    )
-                    AnimatedVisibility(
-                        visible = config.infoDateOn,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        MiuixElementTransformSliders(
-                            activity = activity,
-                            prefix = "Date",
-                            scale = config.dateScale,
-                            offsetX = config.dateOffsetX,
-                            offsetY = config.dateOffsetY,
-                            rotation = config.dateRotation,
-                            onUpdate = { cfg, s, ox, oy, r ->
-                                cfg.copy(dateScale = s, dateOffsetX = ox, dateOffsetY = oy, dateRotation = r)
-                            },
-                        )
-                    }
-                }
-            }
             MiuixSwitchWithColorRow(
-                title = "Battery",
+                title = "Show battery icon",
                 checked = config.infoBatteryOn(noReadout),
                 color = config.infoBatteryTint,
                 onCheckedChange = { on -> activity.writeConfig { it.copy(infoBattery = on) } },
@@ -3389,44 +3405,122 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut(),
             ) {
-                Column {
-                    MiuixSwitchRow(
-                        title = "Percentage outside battery",
-                        checked = config.batteryPercentExternal,
-                        onCheckedChange = { on -> activity.writeConfig { it.copy(batteryPercentExternal = on) } },
-                    )
-                    AnimatedVisibility(
-                        visible = config.batteryPercentExternal,
-                        enter = expandVertically() + fadeIn(),
-                        exit = shrinkVertically() + fadeOut(),
-                    ) {
-                        MiuixElementTransformSliders(
-                            activity = activity,
-                            prefix = "Percentage",
-                            maxOffsetX = 60f,
-                            maxOffsetY = 60f,
-                            scale = config.batteryPctScale,
-                            offsetX = config.batteryPctOffsetX,
-                            offsetY = config.batteryPctOffsetY,
-                            rotation = config.batteryPctRotation,
-                            onUpdate = { cfg, s, ox, oy, r ->
-                                cfg.copy(batteryPctScale = s, batteryPctOffsetX = ox, batteryPctOffsetY = oy, batteryPctRotation = r)
-                            },
-                        )
-                    }
+                MiuixElementTransformSliders(
+                    activity = activity,
+                    prefix = "Battery",
+                    minOffsetX = PanelConfig.BATTERY_OFFSET_X_MIN,
+                    maxOffsetX = PanelConfig.BATTERY_OFFSET_X_MAX,
+                    minOffsetY = PanelConfig.BATTERY_OFFSET_Y_MIN,
+                    maxOffsetY = PanelConfig.BATTERY_OFFSET_Y_MAX,
+                    scale = config.batteryScale,
+                    offsetX = config.batteryOffsetX,
+                    offsetY = config.batteryOffsetY,
+                    rotation = config.batteryRotation,
+                    onUpdateScale = { cfg, s -> cfg.copy(batteryScale = s) },
+                    onUpdateOffsetX = { cfg, ox -> cfg.copy(batteryOffsetX = ox) },
+                    onUpdateOffsetY = { cfg, oy -> cfg.copy(batteryOffsetY = oy) },
+                    onUpdateRotation = { cfg, r -> cfg.copy(batteryRotation = r) },
+                )
+            }
+        }
+    }
+
+    item(key = "clock_battery_percent") {
+        AnimatedVisibility(
+            visible = config.infoBatteryOn(noReadout),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            MiuixSectionCard(
+                title = "Battery percentage",
+                disabledReason = disabledReason,
+                onSwitchToClock = switchToClock,
+            ) {
+                MiuixSwitchRow(
+                    title = "Percentage outside battery",
+                    checked = config.batteryPercentExternal,
+                    onCheckedChange = { on -> activity.writeConfig { it.copy(batteryPercentExternal = on) } },
+                )
+                AnimatedVisibility(
+                    visible = config.batteryPercentExternal,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
                     MiuixElementTransformSliders(
                         activity = activity,
-                        prefix = "Battery",
-                        scale = config.batteryScale,
-                        offsetX = config.batteryOffsetX,
-                        offsetY = config.batteryOffsetY,
-                        rotation = config.batteryRotation,
-                        onUpdate = { cfg, s, ox, oy, r ->
-                            cfg.copy(batteryScale = s, batteryOffsetX = ox, batteryOffsetY = oy, batteryRotation = r)
-                        },
+                        prefix = "Percentage",
+                        minOffsetX = PanelConfig.BATTERY_PCT_OFFSET_X_MIN,
+                        maxOffsetX = PanelConfig.BATTERY_PCT_OFFSET_X_MAX,
+                        minOffsetY = PanelConfig.BATTERY_PCT_OFFSET_Y_MIN,
+                        maxOffsetY = PanelConfig.BATTERY_PCT_OFFSET_Y_MAX,
+                        scale = config.batteryPctScale,
+                        offsetX = config.batteryPctOffsetX,
+                        offsetY = config.batteryPctOffsetY,
+                        rotation = config.batteryPctRotation,
+                        onUpdateScale = { cfg, s -> cfg.copy(batteryPctScale = s) },
+                        onUpdateOffsetX = { cfg, ox -> cfg.copy(batteryPctOffsetX = ox) },
+                        onUpdateOffsetY = { cfg, oy -> cfg.copy(batteryPctOffsetY = oy) },
+                        onUpdateRotation = { cfg, r -> cfg.copy(batteryPctRotation = r) },
                     )
                 }
             }
+        }
+    }
+
+    item(key = "clock_date") {
+        AnimatedVisibility(
+            visible = config.clockFace != PanelConfig.FACE_SPLIT && config.clockFace != PanelConfig.FACE_CORNER,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            MiuixSectionCard(
+                title = "Date",
+                disabledReason = disabledReason,
+                onSwitchToClock = switchToClock,
+            ) {
+                MiuixSwitchWithColorRow(
+                    title = "Show date",
+                    checked = config.infoDateOn,
+                    color = config.infoDateTint,
+                    onCheckedChange = { on -> activity.writeConfig { it.copy(infoDate = on) } },
+                    onPickColor = {
+                        activity.openColorPicker(config.infoDateTint) { c ->
+                            activity.writeConfig { it.copy(infoDateColor = c) }
+                        }
+                    },
+                )
+                AnimatedVisibility(
+                    visible = config.infoDateOn,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    MiuixElementTransformSliders(
+                        activity = activity,
+                        prefix = "Date",
+                        minOffsetX = PanelConfig.DATE_OFFSET_X_MIN,
+                        maxOffsetX = PanelConfig.DATE_OFFSET_X_MAX,
+                        minOffsetY = PanelConfig.DATE_OFFSET_Y_MIN,
+                        maxOffsetY = PanelConfig.DATE_OFFSET_Y_MAX,
+                        scale = config.dateScale,
+                        offsetX = config.dateOffsetX,
+                        offsetY = config.dateOffsetY,
+                        rotation = config.dateRotation,
+                        onUpdateScale = { cfg, s -> cfg.copy(dateScale = s) },
+                        onUpdateOffsetX = { cfg, ox -> cfg.copy(dateOffsetX = ox) },
+                        onUpdateOffsetY = { cfg, oy -> cfg.copy(dateOffsetY = oy) },
+                        onUpdateRotation = { cfg, r -> cfg.copy(dateRotation = r) },
+                    )
+                }
+            }
+        }
+    }
+
+    item(key = "clock_details") {
+        MiuixSectionCard(
+            title = "Camera shortcut",
+            disabledReason = disabledReason,
+            onSwitchToClock = switchToClock,
+        ) {
             MiuixSwitchWithColorRow(
                 title = "Camera launch button",
                 checked = config.showCameraInfo,
@@ -3446,13 +3540,18 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
                 MiuixElementTransformSliders(
                     activity = activity,
                     prefix = "Camera button",
+                    minOffsetX = PanelConfig.CAMERA_OFFSET_X_MIN,
+                    maxOffsetX = PanelConfig.CAMERA_OFFSET_X_MAX,
+                    minOffsetY = PanelConfig.CAMERA_OFFSET_Y_MIN,
+                    maxOffsetY = PanelConfig.CAMERA_OFFSET_Y_MAX,
                     scale = config.cameraScale,
                     offsetX = config.cameraOffsetX,
                     offsetY = config.cameraOffsetY,
                     rotation = config.cameraRotation,
-                    onUpdate = { cfg, s, ox, oy, r ->
-                        cfg.copy(cameraScale = s, cameraOffsetX = ox, cameraOffsetY = oy, cameraRotation = r)
-                    },
+                    onUpdateScale = { cfg, s -> cfg.copy(cameraScale = s) },
+                    onUpdateOffsetX = { cfg, ox -> cfg.copy(cameraOffsetX = ox) },
+                    onUpdateOffsetY = { cfg, oy -> cfg.copy(cameraOffsetY = oy) },
+                    onUpdateRotation = { cfg, r -> cfg.copy(cameraRotation = r) },
                 )
             }
         }
@@ -3464,13 +3563,18 @@ private fun MiuixElementTransformSliders(
     activity: MainActivity,
     prefix: String,
     sizeLabel: String = if (prefix.isEmpty()) "Size" else "$prefix size",
-    maxOffsetX: Float = 90f,
-    maxOffsetY: Float = 70f,
+    minOffsetX: Float,
+    maxOffsetX: Float,
+    minOffsetY: Float,
+    maxOffsetY: Float,
     scale: Float,
     offsetX: Float,
     offsetY: Float,
     rotation: Float,
-    onUpdate: (PanelConfig, Float, Float, Float, Float) -> PanelConfig,
+    onUpdateScale: (PanelConfig, Float) -> PanelConfig,
+    onUpdateOffsetX: (PanelConfig, Float) -> PanelConfig,
+    onUpdateOffsetY: (PanelConfig, Float) -> PanelConfig,
+    onUpdateRotation: (PanelConfig, Float) -> PanelConfig,
 ) {
     val oxLabel = if (prefix.isEmpty()) "Horizontal offset" else "$prefix horizontal offset"
     val oyLabel = if (prefix.isEmpty()) "Vertical offset" else "$prefix vertical offset"
@@ -3479,15 +3583,15 @@ private fun MiuixElementTransformSliders(
         MiuixSliderRow(
             label = sizeLabel,
             valueText = { "${(it * 100f).roundToInt()}%" },
-            value = scale.coerceIn(0.65f, 2.0f),
-            range = 0.65f..2.0f,
+            value = scale.coerceIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX),
+            range = PanelConfig.ELEMENT_SCALE_MIN..PanelConfig.ELEMENT_SCALE_MAX,
             isModified = kotlin.math.abs(scale - 1f) > 0.01f,
-            onReset = { activity.writeConfig { onUpdate(it, 1f, it.let { _ -> offsetX }, offsetY, rotation) } },
+            onReset = { activity.writeConfig { onUpdateScale(it, 1f) } },
             onPreviewChange = { v ->
-                activity.previewConfig(activity.previewConfigForUi().let { onUpdate(it, v, offsetX, offsetY, rotation) })
+                activity.previewConfig(activity.previewConfigForUi().let { onUpdateScale(it, v) })
             },
             onChangeFinished = { v ->
-                activity.writeConfig { onUpdate(it, v, offsetX, offsetY, rotation) }
+                activity.writeConfig { onUpdateScale(it, v) }
             },
         )
         MiuixSliderRow(
@@ -3496,15 +3600,15 @@ private fun MiuixElementTransformSliders(
                 val d = v.roundToInt()
                 if (d == 0) "0 dp" else "${if (d > 0) "+$d" else "$d"} dp"
             },
-            value = offsetX.coerceIn(-maxOffsetX, maxOffsetX),
-            range = -maxOffsetX..maxOffsetX,
+            value = offsetX.coerceIn(minOffsetX, maxOffsetX),
+            range = minOffsetX..maxOffsetX,
             isModified = kotlin.math.abs(offsetX) > 0.5f,
-            onReset = { activity.writeConfig { onUpdate(it, scale, 0f, offsetY, rotation) } },
+            onReset = { activity.writeConfig { onUpdateOffsetX(it, 0f) } },
             onPreviewChange = { v ->
-                activity.previewConfig(activity.previewConfigForUi().let { onUpdate(it, scale, v, offsetY, rotation) })
+                activity.previewConfig(activity.previewConfigForUi().let { onUpdateOffsetX(it, v) })
             },
             onChangeFinished = { v ->
-                activity.writeConfig { onUpdate(it, scale, v, offsetY, rotation) }
+                activity.writeConfig { onUpdateOffsetX(it, v) }
             },
         )
         MiuixSliderRow(
@@ -3513,15 +3617,15 @@ private fun MiuixElementTransformSliders(
                 val d = v.roundToInt()
                 if (d == 0) "0 dp" else "${if (d > 0) "+$d" else "$d"} dp"
             },
-            value = offsetY.coerceIn(-maxOffsetY, maxOffsetY),
-            range = -maxOffsetY..maxOffsetY,
+            value = offsetY.coerceIn(minOffsetY, maxOffsetY),
+            range = minOffsetY..maxOffsetY,
             isModified = kotlin.math.abs(offsetY) > 0.5f,
-            onReset = { activity.writeConfig { onUpdate(it, scale, offsetX, 0f, rotation) } },
+            onReset = { activity.writeConfig { onUpdateOffsetY(it, 0f) } },
             onPreviewChange = { v ->
-                activity.previewConfig(activity.previewConfigForUi().let { onUpdate(it, scale, offsetX, v, rotation) })
+                activity.previewConfig(activity.previewConfigForUi().let { onUpdateOffsetY(it, v) })
             },
             onChangeFinished = { v ->
-                activity.writeConfig { onUpdate(it, scale, offsetX, v, rotation) }
+                activity.writeConfig { onUpdateOffsetY(it, v) }
             },
         )
         MiuixSliderRow(
@@ -3530,15 +3634,15 @@ private fun MiuixElementTransformSliders(
                 val d = v.roundToInt()
                 if (d == 0) "0°" else "${if (d > 0) "+$d" else "$d"}°"
             },
-            value = rotation.coerceIn(-90f, 90f),
-            range = -90f..90f,
+            value = rotation.coerceIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX),
+            range = -PanelConfig.ELEMENT_ROTATION_MAX..PanelConfig.ELEMENT_ROTATION_MAX,
             isModified = kotlin.math.abs(rotation) > 0.5f,
-            onReset = { activity.writeConfig { onUpdate(it, scale, offsetX, offsetY, 0f) } },
+            onReset = { activity.writeConfig { onUpdateRotation(it, 0f) } },
             onPreviewChange = { v ->
-                activity.previewConfig(activity.previewConfigForUi().let { onUpdate(it, scale, offsetX, offsetY, v) })
+                activity.previewConfig(activity.previewConfigForUi().let { onUpdateRotation(it, v) })
             },
             onChangeFinished = { v ->
-                activity.writeConfig { onUpdate(it, scale, offsetX, offsetY, v) }
+                activity.writeConfig { onUpdateRotation(it, v) }
             },
         )
     }
@@ -3961,8 +4065,8 @@ private fun LazyListScope.widgetsTabItems(activity: MainActivity) {
 private val LocalSettingsEnabled = compositionLocalOf { true }
 
 private fun clockMainScreenDisabledReason(config: PanelConfig): String? = when (config.activeMainScreen) {
-    PanelConfig.MAIN_SCREEN_MI_FITNESS -> "Disabled while Mi Fitness is set as main screen"
-    PanelConfig.MAIN_SCREEN_WEATHER -> "Disabled while Weather is set as main screen"
+    PanelConfig.MAIN_SCREEN_MI_FITNESS -> "Disabled while Mi Fitness is main screen"
+    PanelConfig.MAIN_SCREEN_WEATHER -> "Disabled while Weather is main screen"
     else -> null
 }
 
@@ -4028,20 +4132,29 @@ internal fun MiuixSectionCard(
                     .padding(vertical = 4.dp),
             ) {
                 if (disabledReason != null) {
+                    var reasonFontSp by remember(disabledReason) { mutableStateOf(11.6f) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                             .clip(miuixShape(12.dp))
                             .background(MiuixTheme.colorScheme.surfaceContainer.copy(alpha = 0.7f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = disabledReason,
-                            fontSize = 12.5.sp,
+                            fontSize = reasonFontSp.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { result ->
+                                if (result.didOverflowWidth && reasonFontSp > 9.0f) {
+                                    reasonFontSp = (reasonFontSp - 0.4f).coerceAtLeast(9.0f)
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
                         if (onSwitchToClock != null) {
@@ -4052,10 +4165,12 @@ internal fun MiuixSectionCard(
                             ) {
                                 Text(
                                     text = "Use Clock",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     color = MiuixTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 )
                             }
                         }
@@ -4299,17 +4414,14 @@ internal fun MiuixPillsRow(
 
 private val CLOCK_STYLE_OPTIONS = listOf(
     PanelConfig.FACE_DIGITAL to "Digital",
-    PanelConfig.FACE_ANALOG to "Analog",
-    PanelConfig.FACE_CLASSIC to "Classic",
     PanelConfig.FACE_MAGAZINE to "Magazine",
     PanelConfig.FACE_DIAL to "Minimal Dial",
     PanelConfig.FACE_BOLD_STACK to "Bold Stack",
     PanelConfig.FACE_CONDENSED to "Condensed",
-    PanelConfig.FACE_TALL_STACK to "Tall Stack",
-    PanelConfig.FACE_POSTER to "Poster",
     PanelConfig.FACE_EASTERN to "Eastern",
     PanelConfig.FACE_SPLIT to "Split",
     PanelConfig.FACE_CORNER to "Corner",
+    PanelConfig.FACE_DUAL to "Dual",
 )
 
 @Composable

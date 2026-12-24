@@ -1166,6 +1166,7 @@ class RearUserService : IRearService.Stub {
             sheetGlassEnabled = config.glassOnPortal
             sheetGlassElements = config.glassElements
             sheetTextColor = config.portalTextColor
+            sheetAppNameColor = config.portalAppNameColor
             recordPill.glassEnabled = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
             recordPill.glassStyle = config.glassStyleFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
             controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile, glassEnabled = config.glassOnControlCenter, seeThrough = config.glassSeeThrough, elements = config.glassElements)
@@ -1176,6 +1177,7 @@ class RearUserService : IRearService.Stub {
             notices.bannerHoldMs = BannerTime.holdMs(config.noticeBannerSeconds)
             shellSheet?.theme(config.theme, config.glassStyle, config.materialYouColors, seeThrough = config.glassSeeThrough, glassEnabled = config.glassOnPortal, elements = config.glassElements)
             shellSheet?.textColor(config.portalTextColor)
+            shellSheet?.appNameColor(config.portalAppNameColor)
             // Handed on with every payload (the sheet ignores what it has already): a sheet
             // being made between this write and its publication picks it up there.
             val fixedGrid = com.newrearui.launcher.data.PortalGrid.R3C3
@@ -2844,6 +2846,7 @@ class RearUserService : IRearService.Stub {
     @Volatile private var sheetGlassEnabled = true
     @Volatile private var sheetGlassElements: Map<String, com.newrearui.launcher.data.GlassElementOverride> = emptyMap()
     @Volatile private var sheetTextColor: Int = 0xFFFFFFFF.toInt()
+    @Volatile private var sheetAppNameColor: Int = 0xFFFFFFFF.toInt()
 
     private val sheetClock: java.util.concurrent.ScheduledExecutorService by lazy {
         java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
@@ -2878,6 +2881,7 @@ class RearUserService : IRearService.Stub {
             s.onTick = { now -> tickSheetAnim(now) }
             sheetLook?.let { (theme, style, palette) -> s.theme(theme, style, palette, seeThrough = sheetSeeThrough, glassEnabled = sheetGlassEnabled, elements = sheetGlassElements) }
             s.textColor(sheetTextColor)
+            s.appNameColor(sheetAppNameColor)
             s.apps(portalApps)
             s.dpiValues(RearDensity.withDefaults(portalDpi))
             s.widthValues(portalWidth)
@@ -2889,6 +2893,7 @@ class RearUserService : IRearService.Stub {
             s.dome(portalDome)
             s.domeScale(portalDomeScale)
             shellSheet = s
+            s.appNameColor(sheetAppNameColor)
             // Again, now that it is published: a setPortalDpi between the first and here told
             // no sheet. The lock makes this one see that write.
             synchronized(dpiLock) { s.dpiValues(RearDensity.withDefaults(portalDpi)); s.widthValues(portalWidth) }

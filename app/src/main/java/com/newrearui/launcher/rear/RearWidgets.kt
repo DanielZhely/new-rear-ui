@@ -725,7 +725,7 @@ object WidgetFormatters {
         if (is24h) return label
         val hour = label.substringBefore(':').toIntOrNull()?.takeIf { it in 0..23 } ?: return label
         val minutes = label.substringAfter(':', "00")
-        val suffix = if (hour < 12) "a" else "p"
+        val suffix = if (hour < 12) "am" else "pm"
         val time = (hour + 11) % 12 + 1
         return if (minutes == "00") "$time$suffix" else "$time:$minutes$suffix"
     }
@@ -1512,6 +1512,7 @@ class RearWidgetsRenderer(private val context: Context) {
 
     val timerToggleBounds = RectF()
     val timerResetBounds = RectF()
+    val weatherClockPillBounds = RectF()
     val extTimerToggleBounds = RectF()
     val extTimerResetBounds = RectF()
     val extAlarmSnoozeBounds = RectF()
@@ -2045,6 +2046,10 @@ class RearWidgetsRenderer(private val context: Context) {
         carouselFloat: Float,
         screenCornerRadius: Float = 97f,
         allowExternalOverrides: Boolean = true,
+        fitnessTypeface: Typeface? = null,
+        leftInset: Float = 0f,
+        topInset: Float = 0f,
+        bottomInset: Float = 0f,
     ) {
         val baseBg = config.effectiveWidgets.fullscreenBgColor
         val scaledBase = scaleRgb(baseBg, 1f - fadeToBlack.coerceIn(0f, 1f))
@@ -2117,10 +2122,14 @@ class RearWidgetsRenderer(private val context: Context) {
                         fitnessRenderer.drawMiFitnessScreen(
                             canvas = canvas,
                             config = config.copy(fitnessColorPreset = config.effectiveWidgets.fitness.colorPreset),
-                            typeface = null,
+                            typeface = fitnessTypeface,
                             cornerRadius = r,
                             is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
                             fadeToBlack = fadeToBlack,
+                            leftInset = leftInset,
+                            topInset = topInset,
+                            bottomInset = bottomInset,
+                            fitnessCfg = config.effectiveWidgets.fitness,
                         )
                         canvas.restore()
                     }
@@ -2244,23 +2253,30 @@ class RearWidgetsRenderer(private val context: Context) {
         bottomInset: Float = 0f,
         panelAspect: Float = 1f,
         allowExternalOverrides: Boolean = true,
+        faceResolver: ((com.newrearui.launcher.data.PanelFont?) -> PanelType.Face?)? = null,
+        drawWeatherAccessory: ((Canvas, Float, Float, Boolean) -> Unit)? = null,
+        recordTouchBounds: Boolean = true,
+        preserveWeatherPillBounds: Boolean = false,
         drawGlassBackground: (Canvas, RectF, Float, Int, Boolean) -> Boolean,
     ) {
         currentPanelAspect = panelAspect.takeIf { it > 0.05f } ?: 1f
         initPresetFromConfig(config)
-        timerToggleBounds.setEmpty()
-        timerResetBounds.setEmpty()
-        extTimerToggleBounds.setEmpty()
-        extTimerResetBounds.setEmpty()
-        extAlarmSnoozeBounds.setEmpty()
-        extAlarmDismissBounds.setEmpty()
-        localMinusBounds.setEmpty()
-        localPlusBounds.setEmpty()
-        localStartBounds.setEmpty()
-        localPreset1Bounds.setEmpty()
-        localPreset2Bounds.setEmpty()
-        localPreset3Bounds.setEmpty()
-        noteCounterBounds.setEmpty()
+        if (recordTouchBounds) {
+            timerToggleBounds.setEmpty()
+            timerResetBounds.setEmpty()
+            if (!preserveWeatherPillBounds) weatherClockPillBounds.setEmpty()
+            extTimerToggleBounds.setEmpty()
+            extTimerResetBounds.setEmpty()
+            extAlarmSnoozeBounds.setEmpty()
+            extAlarmDismissBounds.setEmpty()
+            localMinusBounds.setEmpty()
+            localPlusBounds.setEmpty()
+            localStartBounds.setEmpty()
+            localPreset1Bounds.setEmpty()
+            localPreset2Bounds.setEmpty()
+            localPreset3Bounds.setEmpty()
+            noteCounterBounds.setEmpty()
+        }
         if (pageAlpha <= 0.004f) return
         val timer = if (allowExternalOverrides) resolvedTimer() else ExternalClockTimer.INACTIVE
         if (allowExternalOverrides) stepTimerTransitions(timer, nowMs)
@@ -2271,7 +2287,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val charge = chargingSnapshot(nowMs)
         val carouselMode = fullscreen && config.effectiveWidgets.fullscreenCarousel
         if (carouselMode) {
-            drawCarouselWidgets(canvas, config, charge, alarm, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, carouselFloat, screenCornerRadius, leftInset, topInset, bottomInset, drawGlassBackground)
+            drawCarouselWidgets(canvas, config, charge, alarm, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, carouselFloat, screenCornerRadius, leftInset, topInset, bottomInset, faceResolver, drawWeatherAccessory, recordTouchBounds, drawGlassBackground)
             return
         }
 
@@ -2281,7 +2297,7 @@ class RearWidgetsRenderer(private val context: Context) {
             if (!alarm.ringing) {
                 drawXiaomiAlarmBackdrop(canvas, 0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), config.theme, config.materialYouColors, false, pageAlpha, aodBlend)
             }
-            drawExternalXiaomiAlarmWidget(canvas, alarm, config.theme, config.materialYouColors, is24h, pageAlpha, aodBlend, heroBox.left + 6f, heroBox.top + 6f, heroBox.right - 6f, heroBox.bottom - 6f, recordTouchBounds = true, drawGlassBackground = drawGlassBackground)
+            drawExternalXiaomiAlarmWidget(canvas, alarm, config.theme, config.materialYouColors, is24h, pageAlpha, aodBlend, heroBox.left + 6f, heroBox.top + 6f, heroBox.right - 6f, heroBox.bottom - 6f, recordTouchBounds = recordTouchBounds, drawGlassBackground = drawGlassBackground)
             return
         }
 
@@ -2300,7 +2316,7 @@ class RearWidgetsRenderer(private val context: Context) {
                 if (alarm.active) {
                     val heroBox = WidgetLayout.carouselHeroBox(WidgetId.CLOCK_TIMER, WidgetFrame(), hasMultiple = false, leftInset, topInset, bottomInset, maximize = true)
                     drawXiaomiAlarmBackdrop(canvas, 0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), config.theme, config.materialYouColors, alarm.ringing, pageAlpha, aodBlend)
-                    drawExternalXiaomiAlarmWidget(canvas, alarm, config.theme, config.materialYouColors, is24h, pageAlpha, aodBlend, heroBox.left + 6f, heroBox.top + 6f, heroBox.right - 6f, heroBox.bottom - 6f, recordTouchBounds = true, drawGlassBackground = drawGlassBackground)
+                    drawExternalXiaomiAlarmWidget(canvas, alarm, config.theme, config.materialYouColors, is24h, pageAlpha, aodBlend, heroBox.left + 6f, heroBox.top + 6f, heroBox.right - 6f, heroBox.bottom - 6f, recordTouchBounds = recordTouchBounds, drawGlassBackground = drawGlassBackground)
                 } else {
                     drawEmptyFullscreenHint(canvas, face, typeface, pageAlpha, aodBlend)
                 }
@@ -2312,7 +2328,10 @@ class RearWidgetsRenderer(private val context: Context) {
 
         for (box in boxes) {
             val baseBox = baseBoxes.firstOrNull { it.id == box.id }
-            drawSingleBox(canvas, box, baseBox, config, charge, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, fullscreen, fahrenheit, recordTouchBounds = true, drawGlassBackground = drawGlassBackground)
+            drawSingleBox(canvas, box, baseBox, config, charge, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, fullscreen, fahrenheit, recordTouchBounds = recordTouchBounds, faceResolver = faceResolver, drawGlassBackground = drawGlassBackground)
+            if (fullscreen && box.id == WidgetId.WEATHER && allowExternalOverrides) {
+                drawWeatherAccessory?.invoke(canvas, 0f, pageAlpha, recordTouchBounds)
+            }
         }
     }
 
@@ -2333,6 +2352,9 @@ class RearWidgetsRenderer(private val context: Context) {
         leftInset: Float,
         topInset: Float,
         bottomInset: Float,
+        faceResolver: ((com.newrearui.launcher.data.PanelFont?) -> PanelType.Face?)? = null,
+        drawWeatherAccessory: ((Canvas, Float, Float, Boolean) -> Unit)? = null,
+        recordTouchBounds: Boolean = true,
         drawGlassBackground: (Canvas, RectF, Float, Int, Boolean) -> Boolean,
     ) {
         val visible = WidgetLayout.visibleIds(config.effectiveWidgets, charge.plugged, timer.active || (config.effectiveWidgets.clockTimer.frame.enabled && timerMorphValue > 0.004f))
@@ -2387,7 +2409,7 @@ class RearWidgetsRenderer(private val context: Context) {
                     t = heroBox.top + 6f,
                     r = heroBox.right - 6f,
                     b = heroBox.bottom - 6f,
-                    recordTouchBounds = abs(delta) < 0.25f,
+                    recordTouchBounds = recordTouchBounds && abs(delta) < 0.25f,
                     drawGlassBackground = drawGlassBackground,
                 )
             } else {
@@ -2399,7 +2421,14 @@ class RearWidgetsRenderer(private val context: Context) {
                 } else {
                     heroBox
                 }
-                drawSingleBox(canvas, heroBox, baseHeroBox, config, charge, timer, face, typeface, weather, slotAlpha, aodBlend, nowMs, true, fahrenheit, recordTouchBounds = abs(delta) < 0.25f, drawGlassBackground = drawGlassBackground)
+                val activeSlot = recordTouchBounds && abs(delta) < 0.25f
+                drawSingleBox(canvas, heroBox, baseHeroBox, config, charge, timer, face, typeface, weather, slotAlpha, aodBlend, nowMs, true, fahrenheit, recordTouchBounds = activeSlot, faceResolver = faceResolver, drawGlassBackground = drawGlassBackground)
+                if (idOrAlarm == WidgetId.WEATHER) {
+                    drawWeatherAccessory?.invoke(canvas, slideX, slotAlpha, activeSlot)
+                }
+                if (activeSlot && slideX != 0f && !weatherClockPillBounds.isEmpty) {
+                    weatherClockPillBounds.offset(slideX, 0f)
+                }
             }
             canvas.restore()
         }
@@ -2556,6 +2585,7 @@ class RearWidgetsRenderer(private val context: Context) {
         fullscreen: Boolean,
         fahrenheit: Boolean,
         recordTouchBounds: Boolean,
+        faceResolver: ((com.newrearui.launcher.data.PanelFont?) -> PanelType.Face?)? = null,
         drawGlassBackground: (Canvas, RectF, Float, Int, Boolean) -> Boolean,
     ) {
         val isExtXiaomiTimer = box.id == WidgetId.CLOCK_TIMER && (extTimer.active || timerMorphValue > 0.004f)
@@ -2707,33 +2737,35 @@ class RearWidgetsRenderer(private val context: Context) {
             drawScale = contentScale
             squeezeSaved = -1
         }
+        val widgetFace = frame.font?.let { faceResolver?.invoke(it) } ?: face
+        val widgetTypeface = widgetFace?.typeface(PanelType.BODY) ?: typeface
         try {
             when (box.id) {
                 WidgetId.CHARGING -> drawChargingWidget(
-                    canvas, config.effectiveWidgets.charging, charge, face, typeface, fahrenheit,
+                    canvas, config.effectiveWidgets.charging, charge, widgetFace, widgetTypeface, fahrenheit,
                     alpha, drawScale, drawL, drawT, drawR, drawB, nowMs,
                 )
                 WidgetId.WEATHER -> drawWeatherWidget(
-                    canvas, config.effectiveWidgets.weather, weather, config.theme, face, typeface, fahrenheit,
+                    canvas, config.effectiveWidgets.weather, weather, config.theme, widgetFace, widgetTypeface, fahrenheit,
                     !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
-                    alpha, drawScale, drawL, drawT, drawR, drawB,
+                    alpha, drawScale, drawL, drawT, drawR, drawB, recordTouchBounds,
                 )
                 WidgetId.SYSTEM -> drawSystemWidget(
-                    canvas, config.effectiveWidgets.system, systemSnapshot(nowMs), charge.healthLabel, face, typeface,
+                    canvas, config.effectiveWidgets.system, systemSnapshot(nowMs), charge.healthLabel, widgetFace, widgetTypeface,
                     alpha, drawScale, drawL, drawT, drawR, drawB,
                 )
                 WidgetId.TIMER -> drawTimerWidget(
-                    canvas, config.effectiveWidgets.timer, config.theme, face, typeface,
+                    canvas, config.effectiveWidgets.timer, config.theme, widgetFace, widgetTypeface,
                     !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
                     alpha, drawScale, drawL, drawT, drawR, drawB, nowMs, recordTouchBounds,
                 )
                 WidgetId.CLOCK_TIMER -> drawUnifiedClockTimerWidget(
                     canvas, extTimer, config.effectiveWidgets.clockTimer, config.theme, config.materialYouColors,
-                    face, typeface, alpha, aodBlend, contentScale, nowMs, innerL, innerT, innerR, innerB,
+                    widgetFace, widgetTypeface, alpha, aodBlend, contentScale, nowMs, innerL, innerT, innerR, innerB,
                     recordTouchBounds, drawGlassBackground,
                 )
                 WidgetId.NOTE -> drawNoteWidget(
-                    canvas, config.effectiveWidgets.note, config.theme, face, typeface,
+                    canvas, config.effectiveWidgets.note, config.theme, widgetFace, widgetTypeface,
                     alpha, drawScale, drawL, drawT, drawR, drawB, nowMs, recordTouchBounds,
                 )
                 WidgetId.FITNESS -> {
@@ -2753,11 +2785,12 @@ class RearWidgetsRenderer(private val context: Context) {
                         fitnessRenderer.drawMiFitnessScreen(
                             canvas = canvas,
                             config = config.copy(fitnessColorPreset = config.effectiveWidgets.fitness.colorPreset),
-                            typeface = typeface,
+                            typeface = widgetTypeface,
                             cornerRadius = (frame.cornerRadius / fit).coerceAtLeast(16f),
                             alpha = alpha,
                             fadeToBlack = aodBlend,
                             is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                            fitnessCfg = config.effectiveWidgets.fitness,
                         )
                         canvas.restore()
                     }
@@ -2779,6 +2812,8 @@ class RearWidgetsRenderer(private val context: Context) {
                     mapSqueeze(timerResetBounds)
                 } else if (box.id == WidgetId.NOTE) {
                     mapSqueeze(noteCounterBounds)
+                } else if (box.id == WidgetId.WEATHER) {
+                    mapSqueeze(weatherClockPillBounds)
                 }
             }
         } finally {
@@ -3138,7 +3173,7 @@ class RearWidgetsRenderer(private val context: Context) {
         minSize: Float = 9.5f,
     ): MetricPlan {
         if (items.isEmpty() || maxWidth <= 20f || maxHeight <= 8f) return MetricPlan.EMPTY
-        val itemGap = 10f
+        val itemGap = 16f
         val clampedDesired = desiredSize.coerceAtLeast(minSize)
         var sz = clampedDesired
 
@@ -3216,7 +3251,7 @@ class RearWidgetsRenderer(private val context: Context) {
             } else {
                 val maxTextBudget = (w - minGap * (k - 1)).coerceAtLeast(20f)
                 val fits = row.totalTextWidth <= maxTextBudget
-                val gap = if (fits) (if (centered) minOf(18f, (w - row.totalTextWidth) / (k - 1)) else (w - row.totalTextWidth) / (k - 1)) else minGap
+                val gap = if (fits) (if (centered) minOf(22f, (w - row.totalTextWidth) / (k - 1)) else (w - row.totalTextWidth) / (k - 1)) else minGap
                 var curX = if (centered && fits) (l + r - (row.totalTextWidth + gap * (k - 1))) * 0.5f else l
                 row.items.forEachIndexed { colIdx, item ->
                     val cellMax = if (fits) {
@@ -3254,9 +3289,10 @@ class RearWidgetsRenderer(private val context: Context) {
         t: Float,
         r: Float,
         b: Float,
+        recordTouchBounds: Boolean = false,
     ) {
         val prevForceWeather = forceWeatherMiSans
-        forceWeatherMiSans = (cfg.layout == WeatherWidgetConfig.LAYOUT_XIAOMI)
+        forceWeatherMiSans = (cfg.layout == WeatherWidgetConfig.LAYOUT_XIAOMI && cfg.frame.font == null)
         try {
         val isSample = reading == null
         val sample = reading ?: WeatherReading(21.5f, 1, true, "Sample", 0L, 25f, 15f, 22f, 54, 12f, 1015)
@@ -3332,6 +3368,9 @@ class RearWidgetsRenderer(private val context: Context) {
                 val tw = textPaint.measureText(pillText)
                 pillW = (tw + pillH * 1.05f).coerceAtMost(wide * 0.44f)
                 rectTmp.set(r - pillW, curY, r, curY + pillH)
+                if (recordTouchBounds) {
+                    weatherClockPillBounds.set(r - pillW - 44f, (curY - 38f).coerceAtLeast(0f), r + 36f, curY + pillH + 40f)
+                }
                 barPaint.color = withAlpha(0xFFFFFFFF.toInt(), alpha * 0.22f)
                 canvas.drawRoundRect(rectTmp, pillH * 0.5f, pillH * 0.5f, barPaint)
                 textPaint.textAlign = Paint.Align.CENTER
@@ -3511,7 +3550,7 @@ class RearWidgetsRenderer(private val context: Context) {
 
             if (xPlan.totalHeight > 0f) {
                 applyFont(face, typeface, bold = false)
-                drawMetricPlan(canvas, xPlan, l, r, b - xPlan.totalHeight, alpha)
+                drawMetricPlan(canvas, xPlan, l, r, b - xPlan.totalHeight, alpha, centered = true)
             }
             return
         }

@@ -143,7 +143,7 @@ class ControlCenterPainter(
         corner: Float, buttonGround: () -> Int, cellGround: Int,
         gravityX: Float = 0f, gravityY: Float = 0f,
     ) {
-        val arrival = Arrival.of(progress)
+        val arrival = Tween.easeInOut(Arrival.of(progress))
         if (arrival <= 0.004f) return
         val layer = if (arrival < 0.996f) canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (255 * arrival).toInt()) else -1
         // Each piece grows about its own middle — see ControlCenterLayout.grown — not the lot from one point.

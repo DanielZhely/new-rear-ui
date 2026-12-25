@@ -556,13 +556,30 @@ class PanelPreviewView @JvmOverloads constructor(
     }
 
     /**
-     * Draws the two physical rear camera lenses from the Xiaomi 17 Pro / 17 Pro Max
-     * cutouts in the front preview window at [PanelGeometry] coordinates.
+     * Draws the two physical rear camera lenses in the front preview window at
+     * [PanelGeometry] coordinates, matching the detected Xiaomi rear-screen model
+     * (Xiaomi 18 Pro Max uses its dedicated lens artwork; 17 Pro / 17 Pro Max keep
+     * the existing lenses).
      */
     private inner class CameraLensesOverlay(context: Context) : android.view.View(context) {
         private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
-        private val topBitmap = android.graphics.BitmapFactory.decodeResource(resources, R.drawable.lens_top)
-        private val bottomBitmap = android.graphics.BitmapFactory.decodeResource(resources, R.drawable.lens_bottom)
+        private val lensSet = com.newrearui.launcher.data.XiaomiDevice.previewLensSet()
+        private val topBitmap = android.graphics.BitmapFactory.decodeResource(
+            resources,
+            when (lensSet) {
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO -> R.drawable.lens_17p_top
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_18_PRO_MAX -> R.drawable.lens_18pm_top
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO_MAX -> R.drawable.lens_top
+            },
+        )
+        private val bottomBitmap = android.graphics.BitmapFactory.decodeResource(
+            resources,
+            when (lensSet) {
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO -> R.drawable.lens_17p_bottom
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_18_PRO_MAX -> R.drawable.lens_18pm_bottom
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO_MAX -> R.drawable.lens_bottom
+            },
+        )
         private val dst = android.graphics.RectF()
 
         override fun onDraw(canvas: android.graphics.Canvas) {

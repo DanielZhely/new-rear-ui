@@ -75,6 +75,12 @@ internal class PanelPager(
     /** The page nearest to where the panel currently sits. */
     val page: Int get() = Math.round(offset / span).coerceIn(0, pages - 1)
 
+    /** Destination page while settling, or the nearest page at rest/drag. */
+    val targetPage: Int get() = Math.round((if (settling) to else offset) / span).coerceIn(0, pages - 1)
+
+    /** Signed finger velocity (units/ms) from the active drag or most recent release. */
+    val dragVelocity: Float get() = velocity
+
     /** Whether there is anywhere to scroll to. */
     fun enabled(): Boolean = pages > 1
 

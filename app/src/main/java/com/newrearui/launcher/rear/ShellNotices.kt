@@ -374,6 +374,7 @@ class ShellNotices(
         private var clear: NoticeShade.Clear? = null
         private var empty = false
         private var moving = false
+        private var frameMotion = 0f
         private var sideOffsetX = 0f
         private var sideAlpha = 1f
         private var sideSliding = false
@@ -384,7 +385,8 @@ class ShellNotices(
             rows = model.rows(now, visibleOnly = true)
             clear = model.clear(now)
             empty = model.showsEmpty()
-            moving = model.moving(now) || (clear?.alpha ?: 1f) < 1f
+            frameMotion = model.motionProgress(now)
+            moving = model.moving(now) || model.isMotionAnimating() || (clear?.alpha ?: 1f) < 1f
             sideOffsetX = model.sideOffsetX(now)
             sideAlpha = model.sideAlpha(now)
             sideSliding = model.isSideAnimating(now)
@@ -418,8 +420,10 @@ class ShellNotices(
                     card.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, lookFor(GlassElementKey.notifSlot(i)).style)
                 }
                 clearCard.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, l.style)
-                // Interactive from the start of the pull, with smoothstep arrival.
-                val arrive = if (sideSliding) 1f else Arrival.of(progress)
+                // Interactive 1:1 under the finger, velocity-driven spring with subtle elastic breath on release.
+                val motionP = if (sideSliding) 1f else frameMotion
+                val arriveAlpha = if (sideSliding) 1f else Tween.easeInOut(Arrival.of(motionP))
+                val arriveMotion = if (sideSliding) 1f else Arrival.motion(motionP)
                 val left = rear.cutoutUnits + NoticeShade.MARGIN
                 val right = NoticeShade.RIGHT
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
@@ -432,13 +436,13 @@ class ShellNotices(
                     if (f !== emptyFace) { f.set(emptyPaint, PanelType.BODY); emptyFace = f }
                     emptyPaint.textSize = 30f * f.scale
                     emptyPaint.color = RearThemeLook.noticeText(look.theme, look.palette, look.text)
-                    emptyPaint.alpha = (180 * arrive).toInt()
+                    emptyPaint.alpha = (180 * arriveAlpha).toInt()
                     val cx = (geometry().cutoutUnits + com.newrearui.launcher.Panel.WIDTH) / 2f
                     val fm = emptyPaint.fontMetrics
                     val cy = com.newrearui.launcher.Panel.HEIGHT / 2f - (fm.ascent + fm.descent) / 2f
                     canvas.save()
-                    val emptyScale = 0.86f + 0.14f * arrive
-                    canvas.translate(0f, -(1f - arrive) * 120f)
+                    val emptyScale = (0.88f + 0.12f * arriveMotion).coerceIn(0.84f, 1.035f)
+                    canvas.translate(0f, -(1f - arriveMotion) * 120f)
                     canvas.scale(emptyScale, emptyScale, cx, cy)
                     canvas.drawText("No notifications", cx, cy, emptyPaint)
                     canvas.restore()
@@ -446,19 +450,24 @@ class ShellNotices(
                 for (r in rows) {
                     val idx = r.index
                     val card = cards[idx.coerceAtMost(cards.lastIndex)]
-                    val cardArrive = if (sideSliding) 1f else {
-                        val delay = (idx.coerceAtMost(4)) * 0.03f
-                        ((progress - Arrival.FADE_FROM - delay) / (1f - Arrival.FADE_FROM - delay)).coerceIn(0f, 1f)
+                    val delay = (idx.coerceAtMost(4)) * 0.03f
+                    val denom = (1f - Arrival.FADE_FROM - delay).coerceAtLeast(0.05f)
+                    val rawCard = (motionP - Arrival.FADE_FROM - delay) / denom
+                    val cardAlphaRaw = if (sideSliding) 1f else rawCard.coerceIn(0f, 1f)
+                    val cardMotion = if (sideSliding) 1f else when {
+                        rawCard <= 0f -> 0f
+                        rawCard <= 1f -> rawCard
+                        else -> 1f + 0.16f * kotlin.math.tanh(((rawCard - 1f) / 0.22f).toDouble()).toFloat()
                     }
-                    val alpha = cardArrive * r.alpha
+                    val alpha = Tween.easeInOut(cardAlphaRaw) * r.alpha
                     if (alpha <= 0.004f || r.height < 1f) continue
-                    val cardYOffset = -(1f - cardArrive) * 180f
+                    val cardYOffset = -(1f - cardMotion) * 168f
                     val drawTop = r.top + cardYOffset
                     if (drawTop > com.newrearui.launcher.Panel.HEIGHT || drawTop + r.height < 0f) continue
                     canvas.save()
                     // Whole as it goes, not squashed: its place closes under it while it fades.
                     canvas.translate(r.dx, drawTop)
-                    val s = 0.84f + 0.16f * cardArrive
+                    val s = if (cardMotion <= 1f) 0.88f + 0.12f * cardMotion else 1f + (cardMotion - 1f) * 0.24f
                     canvas.scale(s, s, (left + right) / 2f, NoticeShade.ROW_H / 2f)
                     rect.set(left, 0f, right, NoticeShade.ROW_H)
                     val rowLook = lookFor(GlassElementKey.notifSlot(idx))
@@ -466,7 +475,7 @@ class ShellNotices(
                     canvas.restore()
                 }
                 clear?.let { c ->
-                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arrive), lookFor(GlassElementKey.NOTIF_CLEAR))
+                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arriveAlpha), lookFor(GlassElementKey.NOTIF_CLEAR))
                 }
                 canvas.restoreToCount(alphaLayer)
                 moving || sideSliding

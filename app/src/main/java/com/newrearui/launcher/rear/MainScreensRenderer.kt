@@ -206,6 +206,8 @@ internal class MainScreensRenderer {
         bottomInset: Float = 0f,
         fitnessCfg: com.newrearui.launcher.data.FitnessWidgetConfig? = null,
         betweenCamerasBox: PortalSheet.Box? = null,
+        drawBackground: Boolean = true,
+        contentAlpha: Float = 1f,
     ) {
         val w = Panel.WIDTH.toFloat()
         val h = Panel.HEIGHT.toFloat()
@@ -213,26 +215,39 @@ internal class MainScreensRenderer {
         val bgAlpha = (1f - fadeToBlack.coerceIn(0f, 1f))
         val layer = if (alpha < 0.996f) canvas.saveLayerAlpha(0f, 0f, w, h, (255 * alpha).toInt().coerceIn(0, 255)) else canvas.save()
         rect.set(0f, 0f, w, h)
-        clipPath.rewind()
-        clipPath.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
-        canvas.clipPath(clipPath)
+        if (cornerRadius > 0.5f) {
+            clipPath.rewind()
+            clipPath.addRoundRect(rect, cornerRadius, cornerRadius, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+        }
 
         // 1. Background: pure OLED black base + colored glow that fades cleanly to black in AOD.
-        bgPaint.shader = null
-        bgPaint.color = 0xFF000000.toInt()
-        canvas.drawRect(rect, bgPaint)
-        if (bgAlpha > 0.004f) {
-            val midC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgMid), Color.green(pal.bgMid), Color.blue(pal.bgMid))
-            val rightC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgRight), Color.green(pal.bgRight), Color.blue(pal.bgRight))
-            bgPaint.shader = LinearGradient(
-                Panel.CUTOUT_RIGHT * 0.40f, 0f, w, h * 0.28f,
-                intArrayOf(0x00000000, midC, rightC),
-                floatArrayOf(0f, 0.44f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRect(rect, bgPaint)
+        if (drawBackground) {
             bgPaint.shader = null
+            bgPaint.color = 0xFF000000.toInt()
+            canvas.drawRect(rect, bgPaint)
+            if (bgAlpha > 0.004f) {
+                val midC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgMid), Color.green(pal.bgMid), Color.blue(pal.bgMid))
+                val rightC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgRight), Color.green(pal.bgRight), Color.blue(pal.bgRight))
+                bgPaint.shader = LinearGradient(
+                    Panel.CUTOUT_RIGHT * 0.40f, 0f, w, h * 0.28f,
+                    intArrayOf(0x00000000, midC, rightC),
+                    floatArrayOf(0f, 0.44f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(rect, bgPaint)
+                bgPaint.shader = null
+            }
         }
+
+        val effContentAlpha = contentAlpha.coerceIn(0f, 1f)
+        if (effContentAlpha <= 0.004f) {
+            canvas.restoreToCount(layer)
+            return
+        }
+        val contentLayer = if (effContentAlpha < 0.996f) {
+            canvas.saveLayerAlpha(0f, 0f, w, h, (255 * effContentAlpha).toInt().coerceIn(0, 255))
+        } else -1
 
         val shiftLeft = 9f
         val baseSafeL = maxOf(320f - shiftLeft, Panel.CUTOUT_RIGHT + 8f - shiftLeft)
@@ -327,7 +342,7 @@ internal class MainScreensRenderer {
         val rowStep = (gridBottom - gridTop - dotD) / (rows - 1).toFloat()
 
         // Background dots dim slightly in AOD so active bars pop cleanly on pure black.
-        val dotAlpha = (0.45f + 0.55f * bgAlpha)
+        val dotAlpha = if (drawBackground) (0.45f + 0.55f * bgAlpha) else (0.58f + 0.42f * bgAlpha)
         bgPaint.color = Color.argb((255 * dotAlpha).toInt().coerceIn(0, 255), Color.red(pal.dotOff), Color.green(pal.dotOff), Color.blue(pal.dotOff))
         for (c in 0 until cols) {
             val cx = drawL + dotR + c * colStep
@@ -407,6 +422,7 @@ internal class MainScreensRenderer {
                 )
             }
         }
+        if (contentLayer >= 0) canvas.restoreToCount(contentLayer)
         canvas.restoreToCount(layer)
     }
 

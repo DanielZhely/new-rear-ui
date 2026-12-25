@@ -393,16 +393,12 @@ class RearDialView(context: Context) : View(context) {
         return PortalSheet.lockCloseButton(rearDisplayGeometry.cutoutUnits, aspect)
     }
 
-    private fun drawWeatherMainScreen(
-        canvas: Canvas,
-        fadeToBlack: Float = 0f,
-        leftInset: Float = 0f,
-        topInset: Float = 0f,
-        bottomInset: Float = 0f,
-        recordTouchBounds: Boolean = true,
-        betweenCamBox: PortalSheet.Box = betweenCamerasLockBox(),
-    ) {
-        val weatherOnlyConfig = config.copy(
+    private var cachedWeatherOnlySrc: PanelConfig? = null
+    private var cachedWeatherOnlyVal: PanelConfig? = null
+
+    private fun weatherMainOnlyConfig(): PanelConfig {
+        cachedWeatherOnlyVal?.takeIf { cachedWeatherOnlySrc === config }?.let { return it }
+        val built = config.copy(
             // This renders the main screen itself, rather than its duplicate drawer card.
             activeMainScreen = PanelConfig.MAIN_SCREEN_CLOCK,
             widgets = config.effectiveWidgets.copy(
@@ -418,9 +414,19 @@ class RearDialView(context: Context) : View(context) {
                 fitness = config.effectiveWidgets.fitness.copy(frame = config.effectiveWidgets.fitness.frame.copy(enabled = false)),
             ),
         )
+        cachedWeatherOnlySrc = config
+        cachedWeatherOnlyVal = built
+        return built
+    }
+
+    private fun drawWeatherMainScreenBackdrop(
+        canvas: Canvas,
+        fadeToBlack: Float = 0f,
+        cornerRadius: Float = cornerRadius(),
+    ) {
         widgetsRenderer.drawFullscreenPageBackdrop(
             canvas = canvas,
-            config = weatherOnlyConfig,
+            config = weatherMainOnlyConfig(),
             reading = shownWeather(),
             topOffset = 0f,
             panelW = Panel.WIDTH.toFloat(),
@@ -428,16 +434,49 @@ class RearDialView(context: Context) : View(context) {
             fadeToBlack = fadeToBlack,
             nowMs = frameNowMs,
             carouselFloat = 0f,
-            screenCornerRadius = cornerRadius(),
+            screenCornerRadius = cornerRadius,
             allowExternalOverrides = false,
+            drawWeatherSky = true,
         )
+    }
+
+    private fun drawWeatherMainScreen(
+        canvas: Canvas,
+        fadeToBlack: Float = 0f,
+        leftInset: Float = 0f,
+        topInset: Float = 0f,
+        bottomInset: Float = 0f,
+        recordTouchBounds: Boolean = true,
+        betweenCamBox: PortalSheet.Box = betweenCamerasLockBox(),
+        drawBackground: Boolean = true,
+        contentAlpha: Float = 1f,
+    ) {
+        val weatherOnlyConfig = weatherMainOnlyConfig()
+        if (drawBackground) {
+            widgetsRenderer.drawFullscreenPageBackdrop(
+                canvas = canvas,
+                config = weatherOnlyConfig,
+                reading = shownWeather(),
+                topOffset = 0f,
+                panelW = Panel.WIDTH.toFloat(),
+                panelH = Panel.HEIGHT.toFloat(),
+                fadeToBlack = fadeToBlack,
+                nowMs = frameNowMs,
+                carouselFloat = 0f,
+                screenCornerRadius = cornerRadius(),
+                allowExternalOverrides = false,
+                drawWeatherSky = true,
+            )
+        }
+        val effAlpha = contentAlpha.coerceIn(0f, 1f)
+        if (effAlpha <= 0.004f) return
         val widgetsFace = resolveWidgetFaceFor(config.effectiveWidgets.weather.frame.font)
         widgetsRenderer.draw(
             canvas = canvas,
             config = weatherOnlyConfig,
             typeface = widgetsFace.typeface(PanelType.BODY),
             weather = shownWeather(),
-            pageAlpha = 1f,
+            pageAlpha = effAlpha,
             aodBlend = fadeToBlack,
             nowMs = frameNowMs,
             fullscreen = true,
@@ -453,7 +492,7 @@ class RearDialView(context: Context) : View(context) {
             recordTouchBounds = recordTouchBounds,
         ) { _, _, _, _, _ -> false }
         if (config.weatherMainShowCamera) {
-            val camAlpha = (1f - fadeToBlack.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            val camAlpha = ((1f - fadeToBlack.coerceIn(0f, 1f)) * effAlpha).coerceIn(0f, 1f)
             if (camAlpha > 0.004f) {
                 drawWeatherPillCameraButton(canvas, betweenCamBox, alpha = camAlpha)
             }
@@ -489,9 +528,11 @@ class RearDialView(context: Context) : View(context) {
         recordTouchBounds: Boolean = true,
         hitOffsetX: Float = 0f,
         hitOffsetY: Float = 0f,
+        drawBackground: Boolean = true,
+        contentAlpha: Float = 1f,
     ) {
         val tf = extrasDate.typeface ?: label.typeface
-        val is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context))
+        val is24h = !config.twelveHour(isPhone24h())
         val (contentLeft, topEdge, bottomEdge) = resolvedAodEdges()
         val leftInset = (contentLeft - WidgetLayout.SAFE_LEFT).coerceAtLeast(0f)
         val topBase = if (screenId == PanelConfig.MAIN_SCREEN_MI_FITNESS) 24f else WidgetLayout.SAFE_TOP
@@ -521,9 +562,11 @@ class RearDialView(context: Context) : View(context) {
                     topInset = topInset,
                     bottomInset = bottomInset,
                     betweenCamerasBox = betweenCamBox,
+                    drawBackground = drawBackground,
+                    contentAlpha = contentAlpha,
                 )
                 if (recordTouchBounds) {
-                    val camVisible = config.fitnessMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
+                    val camVisible = contentAlpha > 0.5f && config.fitnessMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
                     weatherCameraButton = if (camVisible) {
                         android.graphics.RectF(
                             betweenCamBox.left + hitOffsetX,
@@ -543,9 +586,11 @@ class RearDialView(context: Context) : View(context) {
                     bottomInset = bottomInset,
                     recordTouchBounds = recordTouchBounds,
                     betweenCamBox = betweenCamBox,
+                    drawBackground = drawBackground,
+                    contentAlpha = contentAlpha,
                 )
                 if (recordTouchBounds) {
-                    val camVisible = config.weatherMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
+                    val camVisible = contentAlpha > 0.5f && config.weatherMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
                     weatherCameraButton = if (camVisible) {
                         android.graphics.RectF(
                             betweenCamBox.left + hitOffsetX,
@@ -598,6 +643,118 @@ class RearDialView(context: Context) : View(context) {
     private var widgetsDy = 0f
     private var widgetsFullscreenPresence = 0f
     private var widgetsFullscreenDy = 0f
+    private var widgetsMainTextKeepNow = 1f
+    private var widgetsBlurNow = 0f
+    private val widgetsMotionSpring = PhysicsSpring(stiffness = 380f, dampingRatio = 0.80f, restEpsilon = 0.0008f)
+    private val widgetsBackdropSpring = PhysicsSpring(stiffness = 310f, dampingRatio = 0.96f, restEpsilon = 0.0008f)
+    private var widgetsSpringsPrimed = false
+    private var widgetsWasDragging = false
+    private var last24hCheckMs = Long.MIN_VALUE
+    private var cachedPhone24h = true
+    private fun isPhone24h(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - last24hCheckMs > 5_000L || last24hCheckMs == Long.MIN_VALUE) {
+            last24hCheckMs = now
+            cachedPhone24h = android.text.format.DateFormat.is24HourFormat(context)
+        }
+        return cachedPhone24h
+    }
+    private val widgetsBgNode = android.graphics.RenderNode("widgets-bg")
+    private val widgetsBgBlurEffects = arrayOfNulls<android.graphics.RenderEffect>(WIDGETS_BG_BLUR_STEPS + 1)
+    private val widgetsBgDimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var widgetsBgCacheKey: Long = Long.MIN_VALUE
+    private var widgetsBgCachedScale = 1f
+
+    private fun isActiveMainBackgroundAnimated(): Boolean = when {
+        !renderingStaticClockPreview && !previewForceClock && config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER -> true
+        !renderingStaticClockPreview && !previewForceClock && config.activeMainScreen == PanelConfig.MAIN_SCREEN_MI_FITNESS -> false
+        else -> config.effectiveBackdrop == com.newrearui.launcher.data.BackdropKind.SHADER ||
+            config.effectiveBackdrop == com.newrearui.launcher.data.BackdropKind.VIDEO ||
+            weatherReady ||
+            config.parallaxTilt
+    }
+
+    /** Draw ONLY the active main screen's background (Clock wallpaper, Weather sky, or Mi Fitness gradient) without text/UI. */
+    private fun drawActiveMainScreenBackground(canvas: Canvas, fadeToBlack: Float) {
+        when {
+            !renderingStaticClockPreview && !previewForceClock && config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER -> {
+                drawWeatherMainScreenBackdrop(canvas, fadeToBlack = fadeToBlack, cornerRadius = 0f)
+            }
+            !renderingStaticClockPreview && !previewForceClock && config.activeMainScreen == PanelConfig.MAIN_SCREEN_MI_FITNESS -> {
+                mainScreensRenderer.drawMiFitnessScreen(
+                    canvas = canvas,
+                    config = config,
+                    typeface = null,
+                    cornerRadius = 0f,
+                    fadeToBlack = fadeToBlack,
+                    drawBackground = true,
+                    contentAlpha = 0f,
+                )
+            }
+            else -> {
+                drawWeatheredGround(canvas)
+            }
+        }
+    }
+
+    /**
+     * Live GPU Gaussian-blurred + slightly darkened backdrop for the fullscreen Widgets page.
+     * Downscales the offscreen blur target (1/4 res for >=8px blur, 1/2 res below) and pre-caches
+     * discrete RenderEffects by 0.5px steps so pulls & widget swipes stay locked at 60/120fps.
+     */
+    private fun drawWidgetsBlurredBackground(canvas: Canvas, progress: Float, fadeToBlack: Float) {
+        val p = progress.coerceIn(0f, 1f)
+        if (fadeToBlack >= 0.996f) {
+            canvas.drawColor(0xFF000000.toInt())
+            return
+        }
+        val eased = Tween.easeInOut(p)
+        val blurRadius = WIDGETS_BG_BLUR * eased
+        val blurStep = if (blurRadius > 0.5f) Math.round(blurRadius * 2f).coerceIn(1, WIDGETS_BG_BLUR_STEPS) else 0
+        val dimAlpha = (WIDGETS_BG_DIM * eased * (1f - fadeToBlack) * 255f).toInt().coerceIn(0, 255)
+        val recorder = canvas as? android.graphics.RecordingCanvas
+        if (recorder != null && blurStep > 0) {
+            val downScale = if (blurRadius >= 8f) 0.25f else 0.5f
+            val bw = Math.ceil((Panel.WIDTH * downScale).toDouble()).toInt().coerceAtLeast(1)
+            val bh = Math.ceil((Panel.HEIGHT * downScale).toDouble()).toInt().coerceAtLeast(1)
+            val cacheKey = (config.hashCode().toLong() shl 24) xor
+                (blurStep.toLong() shl 12) xor
+                Math.round(fadeToBlack * 255f).toLong()
+            val mustRecord = isActiveMainBackgroundAnimated() ||
+                !widgetsBgNode.hasDisplayList() ||
+                widgetsBgCacheKey != cacheKey ||
+                widgetsBgCachedScale != downScale
+            if (mustRecord) {
+                widgetsBgNode.setPosition(0, 0, bw, bh)
+                val bgInto = widgetsBgNode.beginRecording(bw, bh)
+                try {
+                    bgInto.scale(downScale, downScale)
+                    drawActiveMainScreenBackground(bgInto, fadeToBlack)
+                } finally {
+                    widgetsBgNode.endRecording()
+                }
+                val effect = widgetsBgBlurEffects[blurStep] ?: run {
+                    val r = (blurStep * 0.5f) * downScale
+                    android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+                        .also { widgetsBgBlurEffects[blurStep] = it }
+                }
+                widgetsBgNode.setRenderEffect(effect)
+                widgetsBgCacheKey = cacheKey
+                widgetsBgCachedScale = downScale
+            }
+            val inv = 1f / downScale
+            recorder.save()
+            recorder.scale(inv, inv)
+            recorder.drawRenderNode(widgetsBgNode)
+            recorder.restore()
+        } else {
+            drawActiveMainScreenBackground(canvas, fadeToBlack)
+        }
+        if (dimAlpha > 0) {
+            widgetsBgDimPaint.color = dimAlpha shl 24
+            canvas.drawRect(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), widgetsBgDimPaint)
+        }
+    }
     private var widgetsPageWasWanted = false
     private val widgetsSolidBgPaint = Paint()
     private var widgetCarouselTarget = 0
@@ -5294,7 +5451,7 @@ class RearDialView(context: Context) : View(context) {
         clockOverride()?.let { (h, m, _) -> now.set(java.util.Calendar.HOUR_OF_DAY, h); now.set(java.util.Calendar.MINUTE, m) }
         val time = ClockFigures.of(
             now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), 0,
-            twelve = config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+            twelve = config.twelveHour(isPhone24h()),
         )
         val figures = time.figures.take(5)
         val keepPaint = extras
@@ -5823,10 +5980,11 @@ class RearDialView(context: Context) : View(context) {
         // THE CONTROL CENTRE, over the panel blurred behind it. The panel is recorded into
         // a node of its own and drawn through a blur that deepens as the centre comes down;
         // a canvas that cannot hold a node (a software one) gets the centre without the blur.
-        val cc = controlCenterProgress()
+        val ccNow = SystemClock.uptimeMillis()
+        val cc = controlCenterProgress(ccNow)
         if (cc > 0.001f || ccSideAt != 0L) {
             val dimCc = if (ccSideAt != 0L && !ccSideIn) {
-                (1f - (frameNowMs - ccSideAt).toFloat() / ControlCenterModel.SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
+                (1f - (ccNow - ccSideAt).toFloat() / ControlCenterModel.SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
             } else cc
             ccDim.color = ((CC_DIM * dimCc * 255).toInt().coerceIn(0, 255)) shl 24
             val recorder = canvas as? android.graphics.RecordingCanvas
@@ -5891,7 +6049,7 @@ class RearDialView(context: Context) : View(context) {
                 drawPageAndSnap(canvas)
                 canvas.drawRect(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), ccDim)
             }
-            drawControlCenter(canvas, cc, blurred = recorder != null)
+            drawControlCenter(canvas, controlCenterMotionProgress(ccNow), blurred = recorder != null)
             return
         }
         val chAlpha = chargeAlphaNow()
@@ -6120,6 +6278,9 @@ class RearDialView(context: Context) : View(context) {
             drawMainScreenSelector(canvas, openP)
         }
         drawRearToast(canvas)
+        // drawFrame resets animating at the start of the panel picture; the control
+        // centre's settle is drawn after that, so restore its next-frame request here.
+        if (controlCenterAnimating(frameNowMs)) animating = true
         // Recording a clock preview can reset the scene's animation flag.
         if (selectorOpenAt != 0L || (selectorOpen && selectorAt != 0L)) animating = true
     }
@@ -6645,16 +6806,31 @@ class RearDialView(context: Context) : View(context) {
 
     private fun resolveWidgetFace(): PanelType.Face = resolveWidgetFaceFor(null)
 
+    private fun widgetPullAlpha(p: Float): Float =
+        Tween.easeInOut(((p - 0.10f) / 0.80f).coerceIn(0f, 1f))
+
+    private fun widgetPullLift(p: Float): Float =
+        (1f - p) * 184f
+
+    private fun widgetPullScale(p: Float): Float =
+        (0.90f + 0.10f * p).coerceIn(0.86f, 1.035f)
+
     private fun drawRearWidgets(canvas: Canvas) {
         val fullscreen = config.effectiveWidgets.fullscreen
         val presence = if (fullscreen) widgetsFullscreenPresence else widgetsNoticing
         if (presence <= 0.004f) return
         val nonFullscreenFade = if (!fullscreen) (1f - wakeBlackoutAlpha(frameNowMs)).coerceIn(0f, 1f) else 1f
         if (!fullscreen && nonFullscreenFade <= 0.004f) return
+        val fullscreenAlpha = if (fullscreen) widgetPullAlpha(presence) else presence * nonFullscreenFade
+        if (fullscreenAlpha <= 0.004f) return
         canvas.save()
         val tx = if (fullscreen) 0f else widgetsDx
-        val ty = if (fullscreen) widgetsFullscreenDy else widgetsDy
+        val ty = if (fullscreen) widgetPullLift(presence) else widgetsDy
         canvas.translate(tx, ty)
+        if (fullscreen && kotlin.math.abs(presence - 1f) > 0.0005f) {
+            val s = widgetPullScale(presence)
+            canvas.scale(s, s, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * 0.5f, Panel.HEIGHT * 0.5f)
+        }
         val activeCarousel = if (fullscreen && config.effectiveWidgets.fullscreenCarousel) {
             currentWidgetCarousel(frameNowMs)
         } else 0f
@@ -6665,7 +6841,7 @@ class RearDialView(context: Context) : View(context) {
             config = config,
             typeface = extrasDate.typeface ?: label.typeface,
             weather = shownWeather(),
-            pageAlpha = if (fullscreen) 1f else presence * nonFullscreenFade,
+            pageAlpha = fullscreenAlpha,
             aodBlend = backdropFade(frameNowMs),
             nowMs = frameNowMs,
             fullscreen = fullscreen,
@@ -6728,36 +6904,22 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun drawOverlayGroup(group: Int, canvas: Canvas) {
-        val fullscreenWipeTop = if (wantsFullscreenWidgetsPage() && widgetsFullscreenPresence > 0.004f) {
-            widgetsFullscreenDy.coerceIn(0f, Panel.HEIGHT.toFloat())
-        } else Panel.HEIGHT.toFloat()
-        val clipToAboveFullscreen = (group == GROUP_RINGS || group == GROUP_OVER || group == GROUP_BUTTONS) &&
-            fullscreenWipeTop < Panel.HEIGHT.toFloat() - 0.5f
-        if (clipToAboveFullscreen) {
-            if (fullscreenWipeTop <= 0.5f) return
-            canvas.save()
-            canvas.clipRect(0f, 0f, Panel.WIDTH.toFloat(), fullscreenWipeTop)
-        }
-        try {
-            when (group) {
-                GROUP_RINGS -> swept(canvas) { drawPendingRings(it) }
-                GROUP_OVER -> swept(canvas) { drawPendingOver(it) }
-                GROUP_BUTTONS -> swept(canvas) { drawPendingButtons(it) }
-                GROUP_WIDGETS -> swept(canvas) { drawRearWidgets(it) }
-                GROUP_LOCK -> {
-                    drawAodVeil(canvas)
-                    if (!wakeBlackout) {
-                        drawNoticeGlow(canvas)
-                        drawAodBadges(canvas)
-                    }
-                    drawLockOverlay(canvas)
-                    if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
+        when (group) {
+            GROUP_RINGS -> swept(canvas) { drawPendingRings(it) }
+            GROUP_OVER -> swept(canvas) { drawPendingOver(it) }
+            GROUP_BUTTONS -> swept(canvas) { drawPendingButtons(it) }
+            GROUP_WIDGETS -> swept(canvas) { drawRearWidgets(it) }
+            GROUP_LOCK -> {
+                drawAodVeil(canvas)
+                if (!wakeBlackout) {
+                    drawNoticeGlow(canvas)
+                    drawAodBadges(canvas)
                 }
-                GROUP_NOTICE -> drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
-                else -> drawCharge(canvas)
+                drawLockOverlay(canvas)
+                if (wakeBlackoutAlpha(frameNowMs) <= 0f) drawAodSliderVeil(canvas)
             }
-        } finally {
-            if (clipToAboveFullscreen) canvas.restore()
+            GROUP_NOTICE -> drawNotice(canvas, noticeSlideHeld, SystemClock.elapsedRealtime())
+            else -> drawCharge(canvas)
         }
     }
 
@@ -7558,11 +7720,13 @@ class RearDialView(context: Context) : View(context) {
         // buys nothing except while the sweep is carving a hole this one has to fill.
         // ORIGINAL has no groundNode at all, so this IS its ground — and therefore the
         // only place its weather can go.
+        val preWidgetsPull = wantsFullscreenWidgetsPage() && !renderingStaticClockPreview && !previewForceClock &&
+            !liveOverlayActive && pager.offset > clockPage * Panel.HEIGHT.toFloat() + 0.5f
         if (!config.theme.isGlass && groundApart && front == null) {
             // ORIGINAL's page recorded without its ground, as GLASS's is: the ground stays
             // where it is under the page as that slides (drawPanelPicture).
         } else if (!config.theme.isGlass || front != null) {
-            if (opaqueMainScreen) canvas.drawColor(0xFF000000.toInt())
+            if (opaqueMainScreen || preWidgetsPull) canvas.drawColor(0xFF000000.toInt())
             else drawWeatheredGround(canvas)
         } else if (!groundApart) {
             // Not with the ground apart: the page is then recorded with nothing under it, its
@@ -7791,7 +7955,33 @@ class RearDialView(context: Context) : View(context) {
         lastDriftDy = dy
         widgetsDx = dx
         widgetsDy = dy
-        widgetsFullscreenPresence = fullscreenPresence
+        if (!widgetsSpringsPrimed || hidden || renderingStaticClockPreview || previewForceClock || !wantsWidgetsPage) {
+            widgetsMotionSpring.snap(fullscreenPresence, frameNowMs)
+            widgetsBackdropSpring.snap(fullscreenPresence, frameNowMs)
+            widgetsSpringsPrimed = true
+            widgetsWasDragging = false
+        } else if (pager.dragging) {
+            widgetsMotionSpring.snap(fullscreenPresence, frameNowMs)
+            widgetsBackdropSpring.snap(fullscreenPresence, frameNowMs)
+            widgetsWasDragging = true
+        } else {
+            val destP = if (pager.targetPage == targetWidgetsPage) 1f else 0f
+            if (widgetsWasDragging) {
+                widgetsWasDragging = false
+                val releaseVel = (pager.dragVelocity * 1000f / Panel.HEIGHT).coerceIn(-12f, 12f)
+                widgetsMotionSpring.retarget(destP, frameNowMs, addVelocity = releaseVel)
+                widgetsBackdropSpring.retarget(destP, frameNowMs, addVelocity = releaseVel * 0.85f)
+            } else {
+                widgetsMotionSpring.retarget(destP, frameNowMs)
+                widgetsBackdropSpring.retarget(destP, frameNowMs)
+            }
+        }
+        val widgetsMotionP = widgetsMotionSpring.value
+        val widgetsBackdropP = widgetsBackdropSpring.value.coerceIn(0f, 1f)
+        if (!hidden && (!widgetsMotionSpring.settled || !widgetsBackdropSpring.settled)) {
+            animating = true
+        }
+        widgetsFullscreenPresence = widgetsMotionP
         widgetsFullscreenDy = widgetLift
         if (wantsWidgetsPage || noticing > 0.01f) {
             widgetsRenderer.stepTransitions(frameNowMs)
@@ -7799,6 +7989,15 @@ class RearDialView(context: Context) : View(context) {
         val activeWidgetsCarousel = if (wantsWidgetsPage && config.effectiveWidgets.fullscreenCarousel) {
             currentWidgetCarousel(frameNowMs)
         } else 0f
+        val widgetsBlurP = if (wantsWidgetsPage && !renderingStaticClockPreview && !previewForceClock && !liveOverlayActive) {
+            widgetsBackdropP
+        } else 0f
+        widgetsBlurNow = widgetsBlurP
+        val widgetsMainOutEase = if (widgetsBlurP > 0.001f) {
+            Tween.easeInOut((widgetsBlurP / 0.82f).coerceIn(0f, 1f))
+        } else 0f
+        val widgetsTextKeep = (1f - widgetsMainOutEase).coerceIn(0f, 1f)
+        widgetsMainTextKeepNow = widgetsTextKeep
         if (!hidden &&
             (
                 (
@@ -7808,7 +8007,7 @@ class RearDialView(context: Context) : View(context) {
                                 (
                                     backdropFade(frameNowMs) < 0.99f &&
                                         (
-                                            (config.effectiveWidgets.fullscreenWeatherBg && widgetsRenderer.isWeatherBackdropVisible(config, frameNowMs, activeWidgetsCarousel)) ||
+                                            config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER ||
                                                 widgetsRenderer.isExternalTimerBackdropVisible(config, frameNowMs, activeWidgetsCarousel)
                                             )
                                     )
@@ -7877,8 +8076,13 @@ class RearDialView(context: Context) : View(context) {
                 baseNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
                 val base = baseNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
                 try {
-                    if (baseOpaqueMainScreen) base.drawColor(0xFF000000.toInt())
-                    else drawWeatheredGround(base)
+                    if (widgetsBlurP > 0.001f) {
+                        drawWidgetsBlurredBackground(base, widgetsBlurP, backdropFade(frameNowMs))
+                    } else if (baseOpaqueMainScreen) {
+                        base.drawColor(0xFF000000.toInt())
+                    } else {
+                        drawWeatheredGround(base)
+                    }
                 } finally { baseNode.endRecording() }
                 vinylNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
                 val disc = vinylNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
@@ -7904,7 +8108,12 @@ class RearDialView(context: Context) : View(context) {
                 }
                 if (groundApart) behind.drawRenderNode(vinylNode) else behind.drawRenderNode(groundNode)
             } else if (!hidden) {
-            canvas.save()
+                if (widgetsBlurP > 0.001f) {
+                    drawWidgetsBlurredBackground(canvas, widgetsBlurP, backdropFade(frameNowMs))
+                } else if (preWidgetsPull && !opaqueMainScreen) {
+                    drawWeatheredGround(canvas)
+                }
+                canvas.save()
             // NOT paged. The record is the one thing that does not scroll away — it
             // travels between the two pages instead, shrinking and moving to the middle
             // as the readout leaves over the top of it. That is the whole gesture: the
@@ -8159,6 +8368,10 @@ class RearDialView(context: Context) : View(context) {
         // for the same reason — the readout is what moves, and a second thing sliding in
         // from the other edge would be two animations explaining one gesture.
         if (!hidden && noticing > 0.001f) {
+            if (widgetsBlurP > 0.001f && widgetsMainTextKeepNow <= 0.004f) {
+                cameraButton = null
+                closeButton = null
+            } else {
             canvas.save()
             // IT REALLY IS ABOVE, so it arrives by being above and coming down.
             //
@@ -8173,16 +8386,21 @@ class RearDialView(context: Context) : View(context) {
             // A full panel height up at rest on the readout, level with it at the top of
             // the scroll — so it tracks the finger exactly, the way the thing you are
             // dragging should.
-            noticeLift = paged - clockAt
+            noticeLift = if (widgetsBlurP > 0.001f) 0f else (paged - clockAt)
             widgetsNoticing = noticing
             widgetsDx = dx
             widgetsDy = dy - noticeLift
             canvas.translate(dx, dy - noticeLift)
+            if (widgetsBlurP > 0.001f && widgetsMainOutEase > 0.001f) {
+                val mainScale = 1f - 0.09f * widgetsMainOutEase
+                canvas.translate(0f, -30f * widgetsMainOutEase)
+                canvas.scale(mainScale, mainScale, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * 0.5f, Panel.HEIGHT * 0.5f)
+            }
             drawNoticePage(canvas)
             run {
                 val pageDy = dy - noticeLift
-                val awake = 1f - backdropFade(frameNowMs)
-                val present = unlocked * (1f - aodFade(frameNowMs))
+                val awake = (1f - backdropFade(frameNowMs)) * widgetsMainTextKeepNow
+                val present = unlocked * (1f - aodFade(frameNowMs)) * widgetsMainTextKeepNow
                 val gapY = (geometry.personal.cy + geometry.work.cy) / 2f
                 val camW = CAMERA_H * Glyphs.aspect(PanelIcons.CAMERA, config.theme)
                 val camRight = RING_BAY_X + camW / 2f
@@ -8223,32 +8441,45 @@ class RearDialView(context: Context) : View(context) {
                 } else closeButton = null
             }
             canvas.restore()
+            }
         }
         if (!hidden && (sharedCamera || sharedClose)) {
-            drawSharedButtons(canvas, dx, dy, sharedCamera, sharedClose, unlocked,
+            drawSharedButtons(canvas, dx, dy, sharedCamera, sharedClose, unlocked * widgetsMainTextKeepNow,
                 readoutPush - (paged - readoutAt).coerceAtLeast(0f))
         }
         canvas.restore()   // the readout clip
 
-        if (!hidden && wantsWidgetsPage && fullscreenPresence > 0.004f) {
-            val fade = backdropFade(frameNowMs)
-            val (backdropContentLeft, backdropTopEdge, backdropBottomEdge) = resolvedAodEdges()
-            widgetsRenderer.drawFullscreenPageBackdrop(
-                canvas = canvas,
-                config = config,
-                reading = shownWeather(),
-                topOffset = widgetLift,
-                panelW = Panel.WIDTH.toFloat(),
-                panelH = Panel.HEIGHT.toFloat(),
-                fadeToBlack = fade,
-                nowMs = frameNowMs,
-                carouselFloat = activeWidgetsCarousel,
-                screenCornerRadius = cornerRadius(),
-                fitnessTypeface = resolveWidgetFaceFor(config.effectiveWidgets.fitness.frame.font).typeface(PanelType.BODY),
-                leftInset = (backdropContentLeft - WidgetLayout.SAFE_LEFT).coerceAtLeast(0f),
-                topInset = (backdropTopEdge - 24f).coerceAtLeast(0f),
-                bottomInset = (backdropBottomEdge - (Panel.HEIGHT - 548f)).coerceAtLeast(0f),
-            )
+        if (!hidden && wantsWidgetsPage && widgetsMotionP > 0.004f) {
+            val widgetsContentAlpha = widgetPullAlpha(widgetsMotionP)
+            if (widgetsContentAlpha > 0.004f) {
+                val fade = backdropFade(frameNowMs)
+                val (backdropContentLeft, backdropTopEdge, backdropBottomEdge) = resolvedAodEdges()
+                val pullLift = widgetPullLift(widgetsMotionP)
+                canvas.save()
+                if (kotlin.math.abs(widgetsMotionP - 1f) > 0.0005f) {
+                    val s = widgetPullScale(widgetsMotionP)
+                    canvas.scale(s, s, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * 0.5f, Panel.HEIGHT * 0.5f)
+                }
+                widgetsRenderer.drawFullscreenPageBackdrop(
+                    canvas = canvas,
+                    config = config,
+                    reading = shownWeather(),
+                    topOffset = pullLift,
+                    panelW = Panel.WIDTH.toFloat(),
+                    panelH = Panel.HEIGHT.toFloat(),
+                    fadeToBlack = fade,
+                    nowMs = frameNowMs,
+                    carouselFloat = activeWidgetsCarousel,
+                    screenCornerRadius = cornerRadius(),
+                    fitnessTypeface = resolveWidgetFaceFor(config.effectiveWidgets.fitness.frame.font).typeface(PanelType.BODY),
+                    leftInset = (backdropContentLeft - WidgetLayout.SAFE_LEFT).coerceAtLeast(0f),
+                    topInset = (backdropTopEdge - 24f).coerceAtLeast(0f),
+                    bottomInset = (backdropBottomEdge - (Panel.HEIGHT - 548f)).coerceAtLeast(0f),
+                    drawWeatherSky = false,
+                    contentAlpha = widgetsContentAlpha,
+                )
+                canvas.restore()
+            }
         }
 
         // THE SLIDER IS PINNED, and drawn out here rather than in the slot it replaces.
@@ -13341,9 +13572,11 @@ class RearDialView(context: Context) : View(context) {
                 canvas,
                 config.activeMainScreen,
                 fadeToBlack = fade,
-                recordTouchBounds = noticing >= 0.5f,
+                recordTouchBounds = noticing >= 0.5f && widgetsMainTextKeepNow > 0.5f,
                 hitOffsetX = lastDriftDx * fade,
                 hitOffsetY = (lastDriftDy - noticeLift) - lastDriftDy * undoDrift,
+                drawBackground = widgetsBlurNow <= 0.001f,
+                contentAlpha = widgetsMainTextKeepNow,
             )
             canvas.restore()
             return
@@ -13425,7 +13658,7 @@ class RearDialView(context: Context) : View(context) {
             now.get(java.util.Calendar.HOUR_OF_DAY),
             now.get(java.util.Calendar.MINUTE),
             now.get(java.util.Calendar.SECOND),
-            twelve = config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+            twelve = config.twelveHour(isPhone24h()),
         )
         val figures = clockFigures.figures
         // Smooth ease for 12h <-> 24h leading digit slot & AM/PM pill (zero overshoot jump).
@@ -13531,12 +13764,12 @@ class RearDialView(context: Context) : View(context) {
         val noReadout = readoutGone
         val batteryOn = ease("toggle:battery", if (config.infoBatteryOn(noReadout)) 1f else 0f, HYPER_TOGGLE_MS, linear = true)
             .let(Tween::hyperOsEaseOut)
-        val batteryKeep = batteryOn
+        val batteryKeep = batteryOn * widgetsMainTextKeepNow
 
         extras.color = (ink and 0x00FFFFFF) or (0xFF shl 24)
         val clockOn = ease("toggle:clock", if (config.infoClockOn) 1f else 0f, HYPER_TOGGLE_MS, linear = true)
             .let(Tween::hyperOsEaseOut)
-        val clockKeep = clockOn
+        val clockKeep = clockOn * widgetsMainTextKeepNow
         val clockDpScale = PanelConfig.PANEL_DP
         clockUserScale = ease("clock:user-scale", config.clockScale.coerceIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX), 150f, linear = true)
         clockUserDx = ease("clock:user-ox", config.clockOffsetX.coerceIn(PanelConfig.CLOCK_OFFSET_X_MIN, PanelConfig.CLOCK_OFFSET_X_MAX) * clockDpScale, 150f, linear = true)
@@ -13723,7 +13956,7 @@ class RearDialView(context: Context) : View(context) {
                             ink = ink,
                             config = config,
                             typeface = faceTp,
-                            twelveHour = config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                            twelveHour = config.twelveHour(isPhone24h()),
                             secondsAlpha = customSeconds,
                             aodBlend = aodFadeNow,
                             alpha = 1f,
@@ -13777,7 +14010,7 @@ class RearDialView(context: Context) : View(context) {
                                 ink = p.color,
                                 config = config,
                                 typeface = faceTp,
-                                twelveHour = config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                                twelveHour = config.twelveHour(isPhone24h()),
                                 secondsAlpha = customSeconds,
                                 aodBlend = aodFadeNow,
                                 alpha = 1f,
@@ -13826,7 +14059,7 @@ class RearDialView(context: Context) : View(context) {
                 (if (builtInDateFace) weightFrom else 0f) +
                     (if (builtInDateTo) weightTo else 0f)
                 ).coerceIn(0f, 1f)
-            val dateAll = dateOn * (1f - builtInDateWeight)
+            val dateAll = dateOn * (1f - builtInDateWeight) * widgetsMainTextKeepNow
             // The analog face has its own column for them, right of the dial; these are the digital face's.
             // Aside — over and under — for the dial and for the clock on end alike.
             drawClockLines(canvas, cx, contentLeft, now, maxOf(analog, vertical, customHeroAmount), batteryKeep, dateAll, aodNow)
@@ -13987,11 +14220,15 @@ class RearDialView(context: Context) : View(context) {
      */
     val controlCenterUp: Boolean get() = ccOpen || ccTo > 0f || ccSideAt != 0L || drag == Drag.CC || drag == Drag.CC_SWITCH
 
-    /** The control centre under a finger, trailing it when it is faster than ControlCenter.DRAG_SPEED_MAX. */
+    /** Direct 1:1 finger tracking + two-layer velocity-driven physics springs for in-panel QS. */
     private val ccChase = ControlCenter.Chase()
+    private val ccMotionSpring = PhysicsSpring(stiffness = 360f, dampingRatio = 0.72f, restEpsilon = 0.0008f)
+    private val ccBackdropSpring = PhysicsSpring(stiffness = 330f, dampingRatio = 0.96f, restEpsilon = 0.0008f)
 
     private var ccDragBase = 0f
     private var ccPointerId = -1
+    /** A settle was caught under a finger and has not yet been resumed or replaced. */
+    private var ccCaughtSettle = false
 
     private fun controlCenterProgress(nowMs: Long = frameNowMs): Float {
         if (ccSideAt != 0L) {
@@ -14004,18 +14241,41 @@ class RearDialView(context: Context) : View(context) {
                 ccFrom = if (ccOpen) 1f else 0f
                 ccTo = ccFrom
                 ccAt = 0L
+                ccMotionSpring.snap(ccTo, nowMs)
+                ccBackdropSpring.snap(ccTo, nowMs)
             }
             return if (ccSideIn || elapsed < ControlCenterModel.SIDE_HANDOFF_MS) 1f else 0f
         }
         if (drag == Drag.CC) {
-            val shown = ccChase.to(ccDy, nowMs)
-            if (shown != ccDy) animating = true
-            return (ccDragBase + shown / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+            val raw = ccDragBase + ccDy / ControlCenter.TRAVEL
+            val p = raw.coerceIn(0f, 1f)
+            ccMotionSpring.snap(ControlCenter.rubberBand(raw), nowMs)
+            ccBackdropSpring.snap(p, nowMs)
+            return p
         }
-        if (ccAt == 0L) return ccTo
-        val elapsed = nowMs - ccAt
-        if (elapsed < ccSettleMs) animating = true
-        return Spring.at(ccFrom, ccTo, ccSettleVelocity, elapsed, ccSettleMs)
+        if (ccAt == 0L && ccBackdropSpring.settled && ccMotionSpring.settled) return ccTo
+        val bgP = ccBackdropSpring.step(nowMs)
+        ccMotionSpring.step(nowMs)
+        if (!ccBackdropSpring.settled || !ccMotionSpring.settled) animating = true
+        return bgP.coerceIn(0f, 1f)
+    }
+
+    private fun controlCenterMotionProgress(nowMs: Long = frameNowMs): Float {
+        if (ccSideAt != 0L) return controlCenterProgress(nowMs)
+        if (drag == Drag.CC) return ControlCenter.rubberBand(ccDragBase + ccDy / ControlCenter.TRAVEL)
+        if (ccAt == 0L && ccMotionSpring.settled) return ccTo
+        val p = ccMotionSpring.step(nowMs)
+        if (!ccMotionSpring.settled) animating = true
+        return p
+    }
+
+    /** Whether the control centre still has a frame-driven motion to finish. */
+    private fun controlCenterAnimating(nowMs: Long): Boolean {
+        if (ccSideAt != 0L && nowMs - ccSideAt < ControlCenterModel.SIDE_MS) return true
+        if (drag == Drag.CC) return false
+        if (!ccMotionSpring.settled || !ccBackdropSpring.settled) return true
+        if (ccAt != 0L && nowMs - ccAt < ccSettleMs) return true
+        return false
     }
 
     /** The finger's speed down the panel, in panel units a millisecond, while it drags. */
@@ -14028,14 +14288,17 @@ class RearDialView(context: Context) : View(context) {
 
     /** Go [open] from [from], carrying on at [velocity] (down positive) or preserving live spring velocity if interrupting mid-settle. */
     private fun settleControlCenter(open: Boolean, from: Float, velocity: Float = 0f) {
+        ccCaughtSettle = false
+        val now = SystemClock.uptimeMillis()
         if (!open && from <= 0.001f) {
             ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSettleVelocity = 0f
+            ccMotionSpring.snap(0f, now)
+            ccBackdropSpring.snap(0f, now)
             invalidate()
             return
         }
-        val now = SystemClock.uptimeMillis()
-        val liveVel = if (velocity == 0f && ccAt != 0L) {
-            Spring.velocityAt(ccFrom, ccTo, ccSettleVelocity, now - ccAt, ccSettleMs) * ControlCenter.TRAVEL
+        val liveVel = if (velocity == 0f && !ccMotionSpring.settled) {
+            ccMotionSpring.velocity * ControlCenter.TRAVEL / 1000f
         } else velocity
         ccOpen = open
         ccFrom = from
@@ -14045,6 +14308,16 @@ class RearDialView(context: Context) : View(context) {
         ccSettleVelocity = (liveVel / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
         ccSettleMs = ControlCenter.settleMs(Math.abs(ccTo - from) * ControlCenter.TRAVEL, toward, closing = !open)
         ccAt = now
+        val releaseVel = (liveVel * 1000f / ControlCenter.TRAVEL).coerceIn(-16f, 16f)
+        ccMotionSpring.stiffness = if (open) 360f else 400f
+        ccMotionSpring.dampingRatio = if (open) 0.72f else 0.96f
+        val motionFrom = if (open && ccMotionSpring.value > from) ccMotionSpring.value else from
+        ccMotionSpring.snap(motionFrom, now)
+        ccMotionSpring.retarget(ccTo, now, addVelocity = releaseVel)
+        ccBackdropSpring.stiffness = if (open) 310f else 390f
+        ccBackdropSpring.dampingRatio = 0.96f
+        ccBackdropSpring.snap(from, now)
+        ccBackdropSpring.retarget(ccTo, now, addVelocity = releaseVel * 0.85f)
         invalidate()
     }
 
@@ -14057,12 +14330,14 @@ class RearDialView(context: Context) : View(context) {
     fun openControlCenterBySlide(dir: Float) {
         if (ccOpen || locked || aod) return
         onControlCenterOpening?.invoke()
+        ccCaughtSettle = false
         ccOpen = true; ccFrom = 1f; ccTo = 1f; ccAt = 0L
         ccSideAt = SystemClock.uptimeMillis(); ccSideDir = dir; ccSideIn = true
         invalidate()
     }
 
     private fun slideOutControlCenter(dir: Float) {
+        ccCaughtSettle = false
         ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L
         if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
         ccGesture = false
@@ -14112,8 +14387,7 @@ class RearDialView(context: Context) : View(context) {
     /** Finish a forwarded edge drag for the control centre at [dy] and finger [velocity]. */
     fun releaseControlCenter(dy: Float, velocity: Float, lifted: Boolean, opening: Boolean = false) {
         if (!opening && drag != Drag.CC && !ccOpen && ccAt == 0L) return
-        val shownDy = ccChase.shown.takeIf { !it.isNaN() } ?: dy
-        val at = (ccDragBase + shownDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+        val at = (ccDragBase + dy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
         val wasOpen = !opening && ccOpen
         val open = ControlCenter.settleDecision(wasOpen, dy, at, velocity, lifted)
         drag = Drag.UNDECIDED
@@ -14127,7 +14401,10 @@ class RearDialView(context: Context) : View(context) {
     /** Shut at once: a lock, always-on. */
     private fun closeControlCenterNow() {
         if (!ccOpen && ccTo == 0f && ccSideAt == 0L && drag != Drag.CC && drag != Drag.CC_SWITCH && drag != Drag.BRIGHT) return
+        ccCaughtSettle = false
         ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSideAt = 0L
+        ccMotionSpring.snap(0f, 0L)
+        ccBackdropSpring.snap(0f, 0L)
         if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
         ccGesture = false
         ccDragBase = 0f
@@ -14152,6 +14429,7 @@ class RearDialView(context: Context) : View(context) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 ccEdgePending = false
                 ccEdgePendingPointerId = -1
+                ccCaughtSettle = false
                 val curProgress = controlCenterProgress(now)
                 val shown = curProgress > 0.01f
                 val startsPull = !shown && !locked && !aod &&
@@ -14184,6 +14462,7 @@ class RearDialView(context: Context) : View(context) {
                 ccDragBase = if (shown) curProgress else 0f
                 // Freeze settle seamlessly at [curProgress] without snapping to 0 or 1.
                 if (shown && ccAt != 0L) {
+                    ccCaughtSettle = now - ccAt < ccSettleMs
                     ccOpen = ccTo > 0.5f
                     ccFrom = curProgress
                     ccTo = curProgress
@@ -14266,8 +14545,8 @@ class RearDialView(context: Context) : View(context) {
                             drag = Drag.UNDECIDED
                             ccGesture = false
                             ccPointerId = -1
-                            slideOutControlCenter(switchDir)
-                            onControlCenterSwitchToNotices?.invoke(switchDir)
+                            closeControlCenterNow()
+                            postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) }
                             return true
                         }
                     }
@@ -14325,7 +14604,7 @@ class RearDialView(context: Context) : View(context) {
                 }
                 if (drag == Drag.CC) {
                     ccDy = dy
-                    ccChase.snap(0f, now)
+                    ccChase.snap(dy, now)
                     ccSpeed.start(downY, ccDownEventTime)
                     ccSpeed.move(ey, eventTime)
                 }
@@ -14335,8 +14614,7 @@ class RearDialView(context: Context) : View(context) {
         }
         when (drag) {
             Drag.CC -> {
-                val shownDy = ccChase.shown.takeIf { !it.isNaN() } ?: ccDy
-                val at = (ccDragBase + shownDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+                val at = (ccDragBase + ccDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
                 val v = ccSpeed.at(eventTime)
                 val open = ControlCenter.settleDecision(ccOpen, ccDy, at, v, lifted)
                 drag = Drag.UNDECIDED
@@ -14349,8 +14627,8 @@ class RearDialView(context: Context) : View(context) {
                 val switchDir = if (config.swapTopPulls) -1f else 1f
                 if (lifted && (ex - downX) * switchDir >= 24f) {
                     ccDragBase = 0f
-                    slideOutControlCenter(switchDir)
-                    onControlCenterSwitchToNotices?.invoke(switchDir)
+                    closeControlCenterNow()
+                    postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) }
                 } else {
                     ccDragBase = 0f
                 }
@@ -14384,6 +14662,11 @@ class RearDialView(context: Context) : View(context) {
                     invalidate()
                 }
             }
+        }
+        // A non-drag gesture (tap, brightness, cancelled switch) that caught a settle
+        // must let it finish instead of leaving the control centre frozen mid-flight.
+        if (ccCaughtSettle && ccAt == 0L && ccSideAt == 0L && drag == Drag.UNDECIDED) {
+            settleControlCenter(ccOpen, controlCenterProgress(now))
         }
         ccGesture = false
         ccPointerId = -1
@@ -18117,6 +18400,10 @@ class RearDialView(context: Context) : View(context) {
         /** Lighter backdrop blur for default non-see-through glass panes (less blur than CC_BLUR so refraction stays visible). */
         internal const val CC_SOFT_BLUR = 12f
         private const val CC_DIM = 0.25f
+        /** Perpetual Gaussian blur radius (in panel units) and darker scrim behind the pulled-up fullscreen Widgets page. */
+        private const val WIDGETS_BG_BLUR = 44f
+        private const val WIDGETS_BG_BLUR_STEPS = 88
+        private const val WIDGETS_BG_DIM = 0.34f
         /** How often a brightness drag writes the setting, at most. */
         private const val BRIGHT_SEND_MS = ControlCenter.SEND_MS
         /** How long a new brightness reading takes to pour in, and the button's colour to change. */

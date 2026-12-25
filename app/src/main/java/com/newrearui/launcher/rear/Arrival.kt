@@ -23,10 +23,22 @@ object Arrival {
 
     /**
      * How far the contents have arrived, 0 to 1, at [progress].
-     * Linear so [Spring.at] drives the entire motion directly without double-easing.
+     * Clamped for alpha/opacity layers.
      */
     fun of(progress: Float): Float =
         ((progress - FADE_FROM) / (1f - FADE_FROM)).coerceIn(0f, 1f)
+
+    /**
+     * Spatial arrival factor for translation and scale: matches [of] across 0..1 and
+     * applies a smooth soft-knee elastic cushion past 1f so hard swipes arc naturally
+     * without flat-top clipping.
+     */
+    fun motion(progress: Float): Float {
+        val raw = (progress - FADE_FROM) / (1f - FADE_FROM)
+        if (raw <= 0f) return 0f
+        if (raw <= 1f) return raw
+        return 1f + 0.16f * kotlin.math.tanh(((raw - 1f) / 0.22f).toDouble()).toFloat()
+    }
 
     /**
      * How far from their place the contents stand at [progress], for a pull that travels
@@ -34,8 +46,11 @@ object Arrival {
      * A distance; the caller gives it its direction (the control centre's come down, the
      * portal sheet's up).
      */
-    fun offset(progress: Float, travel: Float): Float = (1f - of(progress)) * travel * SLIDE * (1f - FADE_FROM)
+    fun offset(progress: Float, travel: Float): Float = (1f - motion(progress)) * travel * SLIDE * (1f - FADE_FROM)
 
-    /** A piece's size at [progress], as a share of its own: [GROW_FROM] to 1. */
-    fun scale(progress: Float): Float = GROW_FROM + (1f - GROW_FROM) * of(progress)
+    /** A piece's size at [progress], as a share of its own: [GROW_FROM] to 1 (with juicy elastic breath). */
+    fun scale(progress: Float): Float {
+        val m = motion(progress)
+        return if (m <= 1f) GROW_FROM + (1f - GROW_FROM) * m else 1f + (m - 1f) * 0.28f
+    }
 }

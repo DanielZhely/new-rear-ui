@@ -55,6 +55,8 @@ class ControlCenterModel {
     private var pulling = false
     private var pullDownY = 0f
     private val pullSpeed = FingerSpeed()
+    /** A settle was caught under a finger and has not yet been resumed or replaced. */
+    private var caughtSettle = false
 
     // ---- the brightness ----
 
@@ -99,12 +101,16 @@ class ControlCenterModel {
         }
     }
 
-    /** How far down it is now, 0 to 1: under a finger, settling, or at rest. */
-    /** Under a finger, trailing it when it is faster than ControlCenter.DRAG_SPEED_MAX. */
+    /** Under a finger, tracks 1:1 with soft rubber-band past TRAVEL; settle runs a 2nd-order physics spring. */
     private val chase = ControlCenter.Chase()
+    private val motionSpring = PhysicsSpring(stiffness = 360f, dampingRatio = 0.72f, restEpsilon = 0.0008f)
 
     fun progress(nowMs: Long): Float {
-        if (dragging) return (dragBase + chase.to(dy, nowMs) / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+        if (dragging) {
+            val raw = dragBase + dy / ControlCenter.TRAVEL
+            motionSpring.snap(ControlCenter.rubberBand(raw), nowMs)
+            return raw.coerceIn(0f, 1f)
+        }
         if (sideAt != 0L) {
             val elapsed = nowMs - sideAt
             val t = (elapsed.toFloat() / SIDE_MS).coerceIn(0f, 1f)
@@ -113,11 +119,24 @@ class ControlCenterModel {
                 open = sideIn
                 from = if (sideIn) 1f else 0f
                 to = from
+                motionSpring.snap(to, nowMs)
             }
             return if (sideIn || elapsed < SIDE_HANDOFF_MS) 1f else 0f
         }
         if (settleAt == 0L) return to
         return Spring.at(from, to, settleVelocity, nowMs - settleAt, settleMs)
+    }
+
+    /** Tactile motion progress (rubber-band past 1f while dragging, juicy elastic bump on fast open, crisp tuck on close). */
+    fun motionProgress(nowMs: Long): Float {
+        if (dragging) {
+            val m = ControlCenter.rubberBand(dragBase + dy / ControlCenter.TRAVEL)
+            motionSpring.snap(m, nowMs)
+            return m
+        }
+        if (sideAt != 0L) return progress(nowMs)
+        if (settleAt == 0L && motionSpring.settled) return to
+        return motionSpring.step(nowMs)
     }
 
     private var settleVelocity = 0f
@@ -143,15 +162,19 @@ class ControlCenterModel {
     fun sideDimOut(nowMs: Long): Float = (1f - (nowMs - sideAt).toFloat() / SIDE_DIM_FADE_MS).coerceIn(0f, 1f)
 
     fun slideIn(dir: Float, atMs: Long) {
+        caughtSettle = false
         pulling = false; dragging = false; open = true; dy = 0f
         settleAt = 0L; from = 1f; to = 1f
+        motionSpring.snap(1f, atMs)
         sideAt = atMs; sideDir = dir; sideIn = true
         pressed = ControlCenterLayout.NONE
     }
 
     fun slideOut(dir: Float, atMs: Long): List<Effect> {
+        caughtSettle = false
         pulling = false; dragging = false; open = false; dy = 0f
         settleAt = 0L; from = 0f; to = 0f
+        motionSpring.snap(0f, atMs)
         sideAt = atMs; sideDir = dir; sideIn = false
         pressed = ControlCenterLayout.NONE
         return listOf(Effect.ShutAt(atMs + SIDE_MS))
@@ -165,8 +188,10 @@ class ControlCenterModel {
 
     /** Shut at once, nothing in hand (the rear went dark, the service is going). */
     fun reset() {
+        caughtSettle = false
         open = false; dragging = false; pulling = false; dragBase = 0f; dy = 0f
         from = 0f; to = 0f; settleAt = 0L; sideAt = 0L
+        motionSpring.snap(0f, 0L)
         brightDragging = false
         pressed = ControlCenterLayout.NONE
     }
@@ -180,6 +205,7 @@ class ControlCenterModel {
         pullDownY = downY
         dy = y - downY
         chase.snap(dy, atMs)
+        motionSpring.snap((dy / ControlCenter.TRAVEL).coerceIn(0f, 1f), atMs)
         pullSpeed.start(y, atMs)
         pressed = ControlCenterLayout.NONE
     }
@@ -196,15 +222,15 @@ class ControlCenterModel {
         pulling = false
         dy = y - pullDownY
         val v = pullSpeed.at(atMs)
-        val at = (dragBase + (chase.shown.takeIf { !it.isNaN() } ?: dy) / ControlCenter.TRAVEL).coerceIn(0f, 1f)
-        val decisionProgress = ControlCenter.progress(false, dy)
+        val at = ControlCenter.progress(false, dy)
         dragging = false
         dragBase = 0f
-        return settle(ControlCenter.settleDecision(wasOpen = false, dragDy = dy, progressAt = decisionProgress, velocity = v, lifted = true), at, v, atMs)
+        return settle(ControlCenter.settleDecision(wasOpen = false, dragDy = dy, progressAt = at, velocity = v, lifted = true), at, v, atMs)
     }
 
     /** Go [toOpen] from [at], carrying on at [v] (down positive) if it was moving that way. */
     private fun settle(toOpen: Boolean, at: Float, v: Float, atMs: Long): List<Effect> {
+        caughtSettle = false
         open = toOpen
         from = at
         to = if (toOpen) 1f else 0f
@@ -213,10 +239,25 @@ class ControlCenterModel {
         settleVelocity = (v / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
         settleMs = ControlCenter.settleMs(Math.abs(to - at) * ControlCenter.TRAVEL, toward, closing = !toOpen)
         settleAt = atMs
+        val releaseVel = (v * 1000f / ControlCenter.TRAVEL).coerceIn(-16f, 16f)
+        motionSpring.stiffness = if (toOpen) 360f else 400f
+        motionSpring.dampingRatio = if (toOpen) 0.72f else 0.96f
+        val motionAt = if (toOpen && motionSpring.value > at) motionSpring.value else at
+        motionSpring.snap(motionAt, atMs)
+        motionSpring.retarget(to, atMs, addVelocity = releaseVel)
         return if (toOpen) emptyList() else listOf(Effect.ShutAt(atMs + settleMs))
     }
 
     // ---- a finger on it, once shown ----
+
+    /** Whether a frame-driven motion (settle, side slide, or elastic spring) is still under way. */
+    fun isAnimating(nowMs: Long): Boolean {
+        if (dragging) return false
+        if (settleAt != 0L && nowMs - settleAt < settleMs) return true
+        if (sideAt != 0L && nowMs - sideAt < SIDE_MS) return true
+        if (open && !motionSpring.settled) return true
+        return false
+    }
 
     /** The back's lock is on (BackLock): Bluetooth, data and Wi-Fi held and faint. Set by its holder. */
     var locked = false
@@ -227,8 +268,10 @@ class ControlCenterModel {
             dragBase = cur
             dy = 0f
             chase.snap(0f, atMs)
+            caughtSettle = false
             // Hold settle seamlessly at [cur] without snapping open or shut.
             if (settleAt != 0L) {
+                caughtSettle = atMs - settleAt < settleMs
                 open = to > 0.5f
                 from = cur; to = cur; settleAt = 0L
             }
@@ -246,8 +289,7 @@ class ControlCenterModel {
             emptyList()
         }
         is ControlCenterFinger.Action.Release -> {
-            val shownDy = chase.shown.takeIf { !it.isNaN() } ?: a.dy
-            val at = (dragBase + shownDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
+            val at = (dragBase + a.dy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
             val toOpen = ControlCenter.settleDecision(
                 wasOpen = open,
                 dragDy = a.dy,
@@ -266,13 +308,14 @@ class ControlCenterModel {
             val was = brightDragging
             brightDragging = false
             changedAt = atMs
-            if (was && !unavailable && !auto.on && level >= 0f) listOf(Effect.Brightness(ControlCenter.setting(level))) else emptyList()
+            val effects = if (was && !unavailable && !auto.on && level >= 0f) listOf(Effect.Brightness(ControlCenter.setting(level))) else emptyList()
+            if (caughtSettle) effects + settle(open, progress(atMs), 0f, atMs) else effects
         }
         is ControlCenterFinger.Action.Tap -> {
             pressed = ControlCenterLayout.NONE
             val effects = if (locked && a.target in 1 until 4) listOf(Effect.Locked) else tap(a.target, atMs)
             val cur = progress(atMs)
-            if (settleAt == 0L && cur > 0.001f && cur < 0.999f) {
+            if (caughtSettle || (settleAt == 0L && cur > 0.001f && cur < 0.999f)) {
                 effects + settle(open, cur, 0f, atMs)
             } else {
                 effects
@@ -289,7 +332,7 @@ class ControlCenterModel {
         ControlCenterFinger.Action.Cancel -> {
             pressed = ControlCenterLayout.NONE
             val cur = progress(atMs)
-            if (!dragging && settleAt == 0L && cur > 0.001f && cur < 0.999f) {
+            if (!dragging && (caughtSettle || (settleAt == 0L && cur > 0.001f && cur < 0.999f))) {
                 settle(open, cur, 0f, atMs)
             } else {
                 emptyList()

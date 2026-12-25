@@ -107,9 +107,15 @@ data class RingLayout(
          * the lens column centred on its taller display. A starting point measured from
          * the app, not from a Pro Max — Settings → Ring layout takes it from there.
          */
-        fun forDevice(): RingLayout = when (android.os.Build.DEVICE) {
-            "popsicle" -> RingLayout(cx = 139, cyFirst = 154, cySecond = 418, radius = 121, stroke = 24)
-            else -> RingLayout()
+        fun forDevice(): RingLayout = when (XiaomiDevice.current()) {
+            XiaomiRearModel.XIAOMI_17_PRO_MAX,
+            XiaomiRearModel.XIAOMI_18_PRO_MAX,
+            -> RingLayout(cx = 139, cyFirst = 154, cySecond = 418, radius = 121, stroke = 24)
+            else -> if (android.os.Build.DEVICE == "popsicle") {
+                RingLayout(cx = 139, cyFirst = 154, cySecond = 418, radius = 121, stroke = 24)
+            } else {
+                RingLayout()
+            }
         }
     }
 }

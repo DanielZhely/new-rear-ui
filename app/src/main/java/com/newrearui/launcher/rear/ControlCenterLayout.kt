@@ -46,7 +46,7 @@ object ControlCenterLayout {
      */
     fun grown(r: RectF, progress: Float): RectF {
         val g = Arrival.scale(progress)
-        if (g >= 0.9999f) return r
+        if (kotlin.math.abs(g - 1f) < 0.0005f) return r
         val dx = r.width() * (1f - g) / 2f
         val dy = r.height() * (1f - g) / 2f
         return RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy)

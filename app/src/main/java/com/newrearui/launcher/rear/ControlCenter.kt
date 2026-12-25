@@ -63,6 +63,16 @@ object ControlCenter {
         ((if (open) 1f else 0f) + dy / TRAVEL).coerceIn(0f, 1f)
 
     /**
+     * Soft rubber-band resistance past 1f so hard swipes to the bottom cushion organically
+     * under the finger instead of hitting a flat wall (0f..1.14f).
+     */
+    fun rubberBand(raw: Float): Float {
+        if (raw <= 0f) return 0f
+        if (raw <= 1f) return raw
+        return 1f + 0.14f * kotlin.math.tanh(((raw - 1f) / 0.45f).toDouble()).toFloat()
+    }
+
+    /**
      * Whether it is open once the finger lets go: a flick ([velocity], panel units a
      * millisecond, down positive) goes the way it was flicked; otherwise an opening pull
      * needs 40% travel and a closing pull needs to cross halfway.

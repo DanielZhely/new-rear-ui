@@ -1441,31 +1441,53 @@ class RearWidgetsRenderer(private val context: Context) {
     }
 
     private var forceWeatherMiSans = false
-    private val xiaomiWeatherBaseTypeface: Typeface? by lazy {
-        listOf("/system/fonts/MiSansLatinVF.ttf", "/system/fonts/MiSansVF.ttf")
-            .firstNotNullOfOrNull { path ->
-                runCatching {
-                    val f = java.io.File(path)
-                    if (f.exists()) Typeface.createFromFile(f) else null
-                }.getOrNull()
-            }
+    private var activeMiSans = false
+    private var last24hCheckMs = Long.MIN_VALUE
+    private var cachedPhone24h = true
+    private fun isPhone24h(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (now - last24hCheckMs > 5_000L || last24hCheckMs == Long.MIN_VALUE) {
+            last24hCheckMs = now
+            cachedPhone24h = android.text.format.DateFormat.is24HourFormat(context)
+        }
+        return cachedPhone24h
     }
+    private val xiaomiWeatherFontFile: java.io.File? by lazy {
+        listOf("/system/fonts/MiSansLatinVF.ttf", "/system/fonts/MiSansVF.ttf")
+            .map { java.io.File(it) }
+            .firstOrNull { it.exists() }
+    }
+    private val xiaomiWeatherRegular: Typeface? by lazy {
+        val f = xiaomiWeatherFontFile ?: return@lazy null
+        runCatching {
+            Typeface.Builder(f).setFontVariationSettings("'wght' 440").build()
+        }.getOrElse { runCatching { Typeface.createFromFile(f) }.getOrNull() }
+    }
+    private val xiaomiWeatherBold: Typeface? by lazy {
+        val f = xiaomiWeatherFontFile ?: return@lazy null
+        runCatching {
+            Typeface.Builder(f).setFontVariationSettings("'wght' 530").build()
+        }.getOrElse { xiaomiWeatherRegular }
+    }
+    private val fallbackTypefaceCache = HashMap<Pair<Typeface?, Boolean>, Typeface>(8)
+    private fun cachedFallbackTypeface(fallback: Typeface?, bold: Boolean): Typeface =
+        fallbackTypefaceCache.getOrPut(fallback to bold) {
+            Typeface.create(fallback, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
 
     private fun applyFont(face: PanelType.Face?, fallback: Typeface?, bold: Boolean) {
         if (forceWeatherMiSans) {
-            val miSans = xiaomiWeatherBaseTypeface
-            if (miSans != null) {
-                textPaint.typeface = miSans
-                textPaint.fontVariationSettings = if (bold) "'wght' 530" else "'wght' 440"
-            } else {
-                textPaint.fontVariationSettings = null
-                textPaint.typeface = Typeface.create(Typeface.SANS_SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
-            }
+            if (activeMiSans && bold == activeBold) return
+            val target = if (bold) xiaomiWeatherBold else xiaomiWeatherRegular
+            textPaint.fontVariationSettings = null
+            textPaint.typeface = target ?: cachedFallbackTypeface(Typeface.SANS_SERIF, bold)
+            activeMiSans = true
             activeFace = null
             activeFallbackTypeface = textPaint.typeface
             activeBold = bold
             return
         }
+        activeMiSans = false
         if (face != null) {
             if (face !== activeFace || bold != activeBold) {
                 face.set(textPaint, if (bold) PanelType.TITLE else PanelType.BODY)
@@ -1476,7 +1498,7 @@ class RearWidgetsRenderer(private val context: Context) {
         } else {
             if (activeFace != null || fallback !== activeFallbackTypeface || bold != activeBold) {
                 textPaint.fontVariationSettings = null
-                textPaint.typeface = Typeface.create(fallback, if (bold) Typeface.BOLD else Typeface.NORMAL)
+                textPaint.typeface = cachedFallbackTypeface(fallback, bold)
                 activeFace = null
                 activeFallbackTypeface = fallback
                 activeBold = bold
@@ -2050,8 +2072,11 @@ class RearWidgetsRenderer(private val context: Context) {
         leftInset: Float = 0f,
         topInset: Float = 0f,
         bottomInset: Float = 0f,
+        drawWeatherSky: Boolean = false,
+        contentAlpha: Float = 1f,
     ) {
         val baseBg = config.effectiveWidgets.fullscreenBgColor
+        val hasCustomBg = (baseBg and 0x00FFFFFF) != 0
         val scaledBase = scaleRgb(baseBg, 1f - fadeToBlack.coerceIn(0f, 1f))
         val charge = chargingSnapshot(nowMs)
         val timer = if (allowExternalOverrides) resolvedTimer() else ExternalClockTimer.INACTIVE
@@ -2062,10 +2087,6 @@ class RearWidgetsRenderer(private val context: Context) {
         val visible = WidgetLayout.visibleIds(config.effectiveWidgets, charge.plugged, extActive)
 
         if (config.effectiveWidgets.fullscreenCarousel && (visible.isNotEmpty() || alarm.active)) {
-            // Pure black behind the sliding screen-rounded cards so the gap between pages matches the bezel.
-            cardFillPaint.color = 0xFF000000.toInt()
-            canvas.drawRect(0f, topOffset, panelW, topOffset + panelH, cardFillPaint)
-
             val slots = carouselSlotKeys(config, nowMs, allowExternalOverrides)
             val slideSpan = panelW + CAROUSEL_GAP
             val r = screenCornerRadius.coerceAtLeast(0f)
@@ -2074,10 +2095,12 @@ class RearWidgetsRenderer(private val context: Context) {
                 if (abs(delta) * slideSpan >= panelW) return@forEachIndexed
                 val slideX = delta * slideSpan
                 rectTmp.set(slideX, topOffset, slideX + panelW, topOffset + panelH)
-                glyphPath.rewind()
-                glyphPath.addRoundRect(rectTmp, r, r, Path.Direction.CW)
                 canvas.save()
-                canvas.clipPath(glyphPath)
+                if (r > 0.5f) {
+                    glyphPath.rewind()
+                    glyphPath.addRoundRect(rectTmp, r, r, Path.Direction.CW)
+                    canvas.clipPath(glyphPath)
+                }
                 when {
                     slotKey == ALARM_SLOT_KEY -> drawXiaomiAlarmBackdrop(
                         canvas = canvas,
@@ -2091,7 +2114,7 @@ class RearWidgetsRenderer(private val context: Context) {
                         alpha = 1f,
                         aodBlend = fadeToBlack,
                     )
-                    slotKey == WidgetId.WEATHER.name && config.effectiveWidgets.fullscreenWeatherBg && fadeToBlack < 0.996f ->
+                    slotKey == WidgetId.WEATHER.name && drawWeatherSky && config.effectiveWidgets.fullscreenWeatherBg && fadeToBlack < 0.996f ->
                         drawWeatherBackdrop(
                             canvas = canvas,
                             left = slideX,
@@ -2124,18 +2147,23 @@ class RearWidgetsRenderer(private val context: Context) {
                             config = config.copy(fitnessColorPreset = config.effectiveWidgets.fitness.colorPreset),
                             typeface = fitnessTypeface,
                             cornerRadius = r,
-                            is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                            is24h = !config.twelveHour(isPhone24h()),
                             fadeToBlack = fadeToBlack,
                             leftInset = leftInset,
                             topInset = topInset,
                             bottomInset = bottomInset,
                             fitnessCfg = config.effectiveWidgets.fitness,
+                            drawBackground = false,
+                            contentAlpha = contentAlpha,
                         )
                         canvas.restore()
                     }
-                    else -> {
-                        cardFillPaint.color = scaledBase
-                        canvas.drawRect(rectTmp, cardFillPaint)
+                    hasCustomBg && fadeToBlack < 0.996f -> {
+                        val tintA = (0.36f * (1f - fadeToBlack) * contentAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                        if (tintA > 0) {
+                            cardFillPaint.color = (scaledBase and 0x00FFFFFF) or (tintA shl 24)
+                            canvas.drawRect(rectTmp, cardFillPaint)
+                        }
                     }
                 }
                 canvas.restore()
@@ -2159,8 +2187,13 @@ class RearWidgetsRenderer(private val context: Context) {
             return
         }
 
-        cardFillPaint.color = scaledBase
-        canvas.drawRect(0f, topOffset, panelW, topOffset + panelH, cardFillPaint)
+        if (hasCustomBg && fadeToBlack < 0.996f) {
+            val tintA = (0.36f * (1f - fadeToBlack) * contentAlpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+            if (tintA > 0) {
+                cardFillPaint.color = (scaledBase and 0x00FFFFFF) or (tintA shl 24)
+                canvas.drawRect(0f, topOffset, panelW, topOffset + panelH, cardFillPaint)
+            }
+        }
 
         val slots = WidgetLayout.resolveFullscreenSlots(config.effectiveWidgets, charge.plugged, externalTimerActive = extActive)
         if (extBackdropOn && visible.contains(WidgetId.CLOCK_TIMER)) {
@@ -2189,7 +2222,7 @@ class RearWidgetsRenderer(private val context: Context) {
             }
         }
 
-        if (!config.effectiveWidgets.fullscreenWeatherBg || fadeToBlack >= 0.996f) return
+        if (!drawWeatherSky || !config.effectiveWidgets.fullscreenWeatherBg || fadeToBlack >= 0.996f) return
         if (!visible.contains(WidgetId.WEATHER)) return
 
         val weatherBox = slots.firstOrNull { it.id == WidgetId.WEATHER } ?: return
@@ -2291,7 +2324,7 @@ class RearWidgetsRenderer(private val context: Context) {
             return
         }
 
-        val is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context))
+        val is24h = !config.twelveHour(isPhone24h())
         if (fullscreen && (alarm.ringing || (alarm.active && !config.effectiveWidgets.fullscreenCarousel))) {
             val heroBox = WidgetLayout.carouselHeroBox(WidgetId.CLOCK_TIMER, WidgetFrame(), hasMultiple = false, leftInset, topInset, bottomInset, maximize = true)
             if (!alarm.ringing) {
@@ -2371,7 +2404,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val panelH = Panel.HEIGHT.toFloat()
         val slideSpan = panelW + CAROUSEL_GAP
         val r = screenCornerRadius.coerceAtLeast(0f)
-        val is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context))
+        val is24h = !config.twelveHour(isPhone24h())
 
         val slotList: List<WidgetId?> = (if (alarm.active) listOf<WidgetId?>(null) else emptyList()) + visible
         slotList.forEachIndexed { idx, idOrAlarm ->
@@ -2747,7 +2780,7 @@ class RearWidgetsRenderer(private val context: Context) {
                 )
                 WidgetId.WEATHER -> drawWeatherWidget(
                     canvas, config.effectiveWidgets.weather, weather, config.theme, widgetFace, widgetTypeface, fahrenheit,
-                    !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                    !config.twelveHour(isPhone24h()),
                     alpha, drawScale, drawL, drawT, drawR, drawB, recordTouchBounds,
                 )
                 WidgetId.SYSTEM -> drawSystemWidget(
@@ -2756,7 +2789,7 @@ class RearWidgetsRenderer(private val context: Context) {
                 )
                 WidgetId.TIMER -> drawTimerWidget(
                     canvas, config.effectiveWidgets.timer, config.theme, widgetFace, widgetTypeface,
-                    !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                    !config.twelveHour(isPhone24h()),
                     alpha, drawScale, drawL, drawT, drawR, drawB, nowMs, recordTouchBounds,
                 )
                 WidgetId.CLOCK_TIMER -> drawUnifiedClockTimerWidget(
@@ -2789,8 +2822,9 @@ class RearWidgetsRenderer(private val context: Context) {
                             cornerRadius = (frame.cornerRadius / fit).coerceAtLeast(16f),
                             alpha = alpha,
                             fadeToBlack = aodBlend,
-                            is24h = !config.twelveHour(android.text.format.DateFormat.is24HourFormat(context)),
+                            is24h = !config.twelveHour(isPhone24h()),
                             fitnessCfg = config.effectiveWidgets.fitness,
+                            drawBackground = !fullscreen,
                         )
                         canvas.restore()
                     }

@@ -102,21 +102,20 @@ class NoticeShade(private val left: Float) {
 
     val count: Int get() = items.count { it.key !in leaving }
 
-    /**
-     * The pull down and the drag back up to shut, each trailing a finger faster than
-     * ControlCenter.DRAG_SPEED_MAX: a fast pull had the list in at once (the owner, 2026-11-09).
-     */
+    /** Direct 1:1 finger tracking while dragging, plus 2nd-order physics spring on release. */
     private val pullChase = ControlCenter.Chase()
     private val closeChase = ControlCenter.Chase()
+    private val motionSpring = PhysicsSpring(stiffness = 360f, dampingRatio = 0.72f, restEpsilon = 0.0008f)
 
-    /** The drag back up as shown: [closing], or less while it trails a fast finger. */
-    private fun shownClosing(now: Long): Float = closeChase.to(closing, now)
+    /** The drag back up as shown: direct 1:1 under the finger. */
+    private fun shownClosing(now: Long): Float = closing
 
     fun beginPull(downY: Float, y: Float, now: Long) {
         pulling = true
         pullFrom = downY
         pullAt = y
         pullChase.snap(y - downY, now)
+        motionSpring.snap(ControlCenter.progress(false, y - downY), now)
         pullSpeed.start(y, now)
         settleTo = 0f
         scroll = 0f
@@ -128,6 +127,7 @@ class NoticeShade(private val left: Float) {
     fun movePull(y: Float, now: Long) {
         if (!pulling) return
         pullAt = y
+        motionSpring.snap(ControlCenter.rubberBand((pullAt - pullFrom) / ControlCenter.TRAVEL), now)
         pullSpeed.move(y, now)
     }
 
@@ -137,7 +137,7 @@ class NoticeShade(private val left: Float) {
         val v = pullSpeed.release(y, now)
         pullAt = y
         pulling = false
-        val from = ControlCenter.progress(false, pullChase.shown.takeIf { !it.isNaN() } ?: (pullAt - pullFrom))
+        val from = ControlCenter.progress(false, pullAt - pullFrom)
         return settle(from, ControlCenter.release(false, pullAt - pullFrom, v), now, v)
     }
 
@@ -147,6 +147,7 @@ class NoticeShade(private val left: Float) {
     fun reset() {
         pulling = false
         settleFrom = 0f; settleTo = 0f; settleAt = 0L; sideAt = 0L
+        motionSpring.snap(0f, 0L)
         scroll = 0f; flinging = false; closing = 0f; closeChase.reset()
         finger = Finger.NONE
         fromBottom = false; closeAllowed = false
@@ -167,6 +168,12 @@ class NoticeShade(private val left: Float) {
         settleVelocity = (velocity / ControlCenter.TRAVEL).coerceIn(-maxP, maxP)
         val toward = if (open) velocity else -velocity
         settleMs = ControlCenter.settleMs(kotlin.math.abs(settleTo - from) * ControlCenter.TRAVEL, toward)
+        val releaseVel = (velocity * 1000f / ControlCenter.TRAVEL).coerceIn(-16f, 16f)
+        motionSpring.stiffness = if (open) 360f else 400f
+        motionSpring.dampingRatio = if (open) 0.72f else 0.96f
+        val motionFrom = if (open && motionSpring.value > from) motionSpring.value else from
+        motionSpring.snap(motionFrom, now)
+        motionSpring.retarget(settleTo, now, addVelocity = releaseVel)
         closing = 0f
         closeChase.reset()
         return if (open) emptyList() else listOf(Effect.ShutAt(now + settleMs))
@@ -182,14 +189,42 @@ class NoticeShade(private val left: Float) {
                 settleFrom = if (sideIn) 1f else 0f
                 settleTo = settleFrom
                 settleAt = 0L
+                motionSpring.snap(settleTo, now)
             }
             return if (sideIn || elapsed < ControlCenterModel.SIDE_HANDOFF_MS) 1f else 0f
         }
-        if (pulling) return ControlCenter.progress(false, pullChase.to(pullAt - pullFrom, now))
-        if (closing > 0f || closeChase.shown > 0f) return ControlCenter.progress(true, -shownClosing(now))
+        if (pulling) {
+            val raw = (pullAt - pullFrom) / ControlCenter.TRAVEL
+            motionSpring.snap(ControlCenter.rubberBand(raw), now)
+            return raw.coerceIn(0f, 1f)
+        }
+        if (closing > 0f) {
+            val p = ControlCenter.progress(true, -closing)
+            motionSpring.snap(p, now)
+            return p
+        }
         if (settleAt == 0L) return settleTo
         return Spring.at(settleFrom, settleTo, settleVelocity, now - settleAt, settleMs)
     }
+
+    /** Tactile motion progress (rubber-band past 1f while dragging, juicy elastic bump on fast open, crisp tuck on close). */
+    fun motionProgress(now: Long): Float {
+        if (sideAt != 0L) return progress(now)
+        if (pulling) {
+            val m = ControlCenter.rubberBand((pullAt - pullFrom) / ControlCenter.TRAVEL)
+            motionSpring.snap(m, now)
+            return m
+        }
+        if (closing > 0f) {
+            val p = ControlCenter.progress(true, -closing)
+            motionSpring.snap(p, now)
+            return p
+        }
+        if (settleAt == 0L && motionSpring.settled) return settleTo
+        return motionSpring.step(now)
+    }
+
+    fun isMotionAnimating(): Boolean = !motionSpring.settled
 
     fun sideOffsetX(now: Long): Float {
         if (sideAt == 0L) return 0f
@@ -213,6 +248,7 @@ class NoticeShade(private val left: Float) {
         pulling = false; finger = Finger.NONE
         closing = 0f; closeChase.reset(); flinging = false
         settleFrom = 1f; settleTo = 1f; settleAt = 0L
+        motionSpring.snap(1f, now)
         sideAt = now; sideDir = dir; sideIn = true
     }
 
@@ -220,6 +256,7 @@ class NoticeShade(private val left: Float) {
         pulling = false; finger = Finger.NONE
         closing = 0f; closeChase.reset(); flinging = false
         settleFrom = 0f; settleTo = 0f; settleAt = 0L
+        motionSpring.snap(0f, now)
         sideAt = now; sideDir = dir; sideIn = false
         return listOf(Effect.ShutAt(now + SIDE_MS))
     }
@@ -252,7 +289,6 @@ class NoticeShade(private val left: Float) {
     fun moving(now: Long): Boolean =
         pulling || isSideAnimating(now) || (settleAt != 0L && now - settleAt < settleMs) || leaving.isNotEmpty() ||
             flinging ||
-            (finger != Finger.NONE && closeChase.shown != closing) ||
             (springKey != null && now - springAt < SPRING_MS)
 
     fun fingerDown(x: Float, y: Float, now: Long) {
@@ -364,7 +400,7 @@ class NoticeShade(private val left: Float) {
                     slideOut(switchDir, now) + Effect.SwitchToControlCenter(switchDir)
                 } else emptyList()
             }
-            Finger.VERTICAL -> if (closing > 0f || closeChase.shown > 0f) {
+            Finger.VERTICAL -> if (closing > 0f) {
                 val from = progress(now)
                 val stayOpen = when {
                     vRelease > ControlCenter.FLING -> true

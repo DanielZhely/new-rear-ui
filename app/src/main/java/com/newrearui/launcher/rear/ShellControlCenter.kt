@@ -371,17 +371,21 @@ class ShellControlCenter(
     /** What the overlay draws: the model as it is, through the panel's painter. */
     private inner class Drawing : ShellOverlay.Content {
         private var frameProgress = 0f
+        private var frameMotion = 0f
         private var frameLook: ControlCenterPainter.Look? = null
         private var sideOffsetX = 0f
         private var sideAlpha = 1f
         private var sideSliding = false
         private var sideDimOut = -1f
+        private var frameAnimating = false
 
         override fun frame(): Float = synchronized(lock) {
             model.locked = locked()
             model.recording = recording()
             val now = SystemClock.uptimeMillis()
             frameProgress = model.progress(now)
+            frameMotion = model.motionProgress(now)
+            frameAnimating = model.isAnimating(now)
             frameLook = model.look(now)
             sideOffsetX = model.sideOffsetX(now)
             sideAlpha = model.sideAlpha(now)
@@ -487,7 +491,7 @@ class ShellControlCenter(
                 painter.primaryTile = style.primaryTile
                 glass.beginFrame(com.newrearui.launcher.Panel.WIDTH, com.newrearui.launcher.Panel.HEIGHT, rear.fitX, rear.fitY)
                 glass.configure(style.style)
-                val drawProgress = if (sideSliding) 1f else progress
+                val drawProgress = if (sideSliding) 1f else frameMotion
                 val alphaLayer = if (sideSliding && sideAlpha < 0.999f) {
                     canvas.saveLayerAlpha(null, (sideAlpha.coerceIn(0f, 1f) * 255).toInt())
                 } else {
@@ -502,8 +506,9 @@ class ShellControlCenter(
                     cellGround = background,
                 )
                 canvas.restoreToCount(alphaLayer)
-                // The liquid moves and the figure keeps time while it is down at all.
-                progress > 0f || sideSliding
+                // The liquid moves and the figure keeps time while it is down at all;
+                // settle/side/chase keep frames coming even if this frame's progress is 0.
+                progress > 0f || sideSliding || frameAnimating
             }
         }
     }

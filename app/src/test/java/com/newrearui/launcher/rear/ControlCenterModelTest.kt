@@ -150,6 +150,37 @@ class ControlCenterModelTest {
         assertEquals(1f, m.progress(5_000L), 0f)
     }
 
+    @Test fun `catching an opening settle with a brightness drag still finishes opening`() {
+        val m = ControlCenterModel()
+        m.beginPull(10f, 30f, 0L)
+        m.movePull(10f + travel * 0.7f, 100L)
+        var t = 100L
+        while (t < 500L) { t += 16L; m.progress(t) }
+        m.endPull(10f + travel * 0.7f, 500L)
+        m.finger(Action.Down(ControlCenterLayout.CELL), 510L)
+        val caught = m.progress(510L)
+        assertTrue("expected mid-open catch, got $caught", caught > 0.5f && caught < 0.99f)
+        m.finger(Action.Bright(-30f), 530L)
+        m.finger(Action.BrightEnd, 550L)
+        assertTrue("interrupted settle must still be animating", m.isAnimating(560L))
+        assertEquals(1f, m.progress(5_000L), 0f)
+    }
+
+    @Test fun `catching a closing settle with a tap still finishes closing`() {
+        val m = opened(at = 10_000L)
+        m.finger(Action.Down(ControlCenterLayout.NONE), 10_010L)
+        m.finger(Action.Pull(-travel * 0.7f), 10_050L)
+        var t = 10_050L
+        while (t < 10_150L) { t += 16L; m.progress(t) }
+        m.finger(Action.Release(-travel * 0.7f, 0f, lifted = true), 10_150L)
+        m.finger(Action.Down(ControlCenterLayout.NONE), 10_160L)
+        val caught = m.progress(10_160L)
+        assertTrue("expected mid-close catch, got $caught", caught > 0.05f && caught < 0.95f)
+        m.finger(Action.Tap(ControlCenterLayout.NONE), 10_170L)
+        assertTrue("a tap that caught a closing settle must resume it", m.isAnimating(10_180L))
+        assertEquals(0f, m.progress(10_170L + ControlCenter.SETTLE_MAX_MS + 1L), 0f)
+    }
+
     @Test fun `catching control centre mid-close never leaves it stuck`() {
         val m = opened(at = 10_000L)
         m.finger(Action.Down(ControlCenterLayout.NONE), 10_010L)

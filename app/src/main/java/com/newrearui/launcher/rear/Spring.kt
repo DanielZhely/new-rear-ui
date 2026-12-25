@@ -68,8 +68,8 @@ object Spring {
  * Conserves exact (value, velocity) across retargets, reversals, and variable refresh rates.
  */
 class PhysicsSpring(
-    private val stiffness: Float = 380f,
-    private val dampingRatio: Float = 0.86f,
+    var stiffness: Float = 380f,
+    var dampingRatio: Float = 0.86f,
     private val restEpsilon: Float = 0.001f,
 ) {
     var value: Float = 0f
@@ -102,7 +102,7 @@ class PhysicsSpring(
             lastMs = nowMs
             return value
         }
-        val dt = ((nowMs - lastMs).coerceIn(0L, 64L)) / 1000f
+        val dt = ((nowMs - lastMs).coerceIn(0L, 2000L)) / 1000f
         lastMs = nowMs
         if (dt <= 0f || settled) {
             if (settled) { value = target; velocity = 0f }

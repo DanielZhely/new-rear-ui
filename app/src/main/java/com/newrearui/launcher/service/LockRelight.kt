@@ -25,9 +25,12 @@ object LockRelight {
         sleptAfterUnlock: Boolean = false,
         rearOnAtLock: Boolean = false,
         pocketedAtLock: Boolean = false,
-    ): Boolean =
-        guestOnTopAtLock == false &&
-            !pocketedAtLock &&
+        flexMode: Boolean = false,
+    ): Boolean {
+        if (pocketedAtLock) return false
+        if (flexMode) return guestOnTopAtLock != true
+        return guestOnTopAtLock == false &&
             dozingAtLock != null &&
             (sleptAfterUnlock || dozingAtLock || wentDarkTogether || rearOnAtLock)
+    }
 }

@@ -29,15 +29,15 @@ android {
         // versionCode must increase for every update Android will accept, and a tag name
         // does not give a number to derive one from. CI_PIPELINE_IID is monotonic per
         // project, which is exactly the guarantee needed and nothing more.
-        versionCode = (System.getenv("VERSION_CODE") ?: "15").toInt()
+        versionCode = (System.getenv("VERSION_CODE") ?: "16").toInt()
         versionName = System.getenv("VERSION_NAME")
             ?: System.getenv("CI_COMMIT_TAG")
                 ?.removePrefix("v")
                 ?.takeUnless { it.equals("beta14", ignoreCase = true) }
-            ?: "gamma2"
+            ?: "gamma3"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        manifestPlaceholders["appLabel"] = "New Rear UI"
+        manifestPlaceholders["appLabel"] = "TergoUI"
     }
 
     compileOptions {
@@ -71,7 +71,7 @@ android {
             // Debug builds are their own app (com.newrearui.launcher.dev, "(dev)", a "dev" tab on the
             // icon from src/debug/res), so one installs beside the release instead of over it.
             applicationIdSuffix = ".dev"
-            manifestPlaceholders["appLabel"] = "New Rear UI (dev)"
+            manifestPlaceholders["appLabel"] = "TergoUI (dev)"
         }
         release {
             isMinifyEnabled = true

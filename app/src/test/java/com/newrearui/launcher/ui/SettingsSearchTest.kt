@@ -108,4 +108,19 @@ class SettingsSearchTest {
         val rainIds = SettingsSearch.search("rain thunder storm").map { it.entry.id }
         assertTrue("expected backdrop_effects in $rainIds", "backdrop_effects" in rainIds.take(2))
     }
+
+    @Test fun `Flex Mode AON and Flip-to-peek index to AOD tab and removed entries are gone`() {
+        val flex = SettingsSearch.search("flex mode aon").first().entry
+        assertEquals("aod_flex_mode", flex.id)
+        assertEquals(SettingsSearch.TAB_AOD, flex.tab)
+
+        val flip = SettingsSearch.search("flip to peek 30s").first().entry
+        assertEquals("flip_to_peek", flip.id)
+        assertEquals(SettingsSearch.TAB_AOD, flip.tab)
+
+        val timeout = SettingsSearch.ENTRIES.first { it.id == "rear_timeout" }
+        assertEquals(SettingsSearch.TAB_AOD, timeout.tab)
+
+        assertTrue(SettingsSearch.ENTRIES.none { it.id == "live_activities" || it.id == "charge_wattage" })
+    }
 }

@@ -1087,6 +1087,7 @@ class RearWidgetsRenderer(private val context: Context) {
     private var wavePhaseSec = 0f
     private var lastWavePhaseMs = 0L
     private var lastActiveTimeText = "05:00"
+    private var lastTimerWasRunning = true
     private var lastTimerProgress = 0f
     private var countdownPrevStr = ""
     private var countdownCurStr = ""
@@ -1184,6 +1185,7 @@ class RearWidgetsRenderer(private val context: Context) {
         }
 
         if (timer.active && !timer.ringing) {
+            lastTimerWasRunning = timer.running
             val nowEl = SystemClock.elapsedRealtime()
             val remMs = timer.remainingMs(nowEl)
             val totalSecs = kotlin.math.ceil(remMs / 1000.0).toLong().coerceAtLeast(0L)
@@ -3785,11 +3787,12 @@ class RearWidgetsRenderer(private val context: Context) {
 
                 // Keep the selected units in the center of the gauge.
                 applyFont(face, typeface, bold = true)
-                textPaint.textSize = fitTextSize(value, rGauge * 1.45f, rGauge * 0.54f, 8f)
+                val maxGaugeTextW = rGauge * 1.56f
+                textPaint.textSize = fitTextSize(value, maxGaugeTextW, rGauge * 0.54f, 8f)
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.color = withAlpha(textCol, alpha)
                 val fm = textPaint.fontMetrics
-                canvas.drawText(ellipsize(value, rGauge * 1.45f), cx, cy - (fm.ascent + fm.descent) * 0.35f, textPaint)
+                canvas.drawText(ellipsize(value, maxGaugeTextW), cx, cy - (fm.ascent + fm.descent) * 0.35f, textPaint)
 
                 applyFont(face, typeface, bold = false)
                 val subSz = (rGauge * 0.24f).coerceIn(9.5f, 18f)
@@ -4294,9 +4297,14 @@ class RearWidgetsRenderer(private val context: Context) {
         var size = desiredSize.coerceAtLeast(minSize)
         if (maxWidth <= 1f || sample.isEmpty()) return size
         textPaint.textSize = size
-        val measured = textPaint.measureText(sample)
+        var measured = textPaint.measureText(sample)
         if (measured > maxWidth) {
-            size = (size * (maxWidth / measured)).coerceAtLeast(minSize)
+            size = (size * (maxWidth / measured) * 0.98f).coerceAtLeast(minSize)
+            textPaint.textSize = size
+            measured = textPaint.measureText(sample)
+            if (measured > maxWidth && size > minSize) {
+                size = (size * (maxWidth / measured) * 0.97f).coerceAtLeast(minSize)
+            }
         }
         return size
     }
@@ -4407,11 +4415,14 @@ class RearWidgetsRenderer(private val context: Context) {
     ) {
         if (width <= 2f || height <= 2f || alpha <= 0.004f) return
         val aodT = aodBlend.coerceIn(0f, 1f)
-        cardFillPaint.color = applyAlpha(0xFF000000.toInt(), alpha)
-        rectTmp.set(left, top, left + width, top + height)
-        canvas.drawRect(rectTmp, cardFillPaint)
-
         val morph = (if (morphOverride >= 0f) morphOverride else timerMorphValue).coerceIn(0f, 1f)
+        val baseBlackAlpha = (alpha * morph).coerceIn(0f, 1f)
+        if (baseBlackAlpha > 0.004f) {
+            cardFillPaint.color = applyAlpha(0xFF000000.toInt(), baseBlackAlpha)
+            rectTmp.set(left, top, left + width, top + height)
+            canvas.drawRect(rectTmp, cardFillPaint)
+        }
+
         val awakeAlpha = (alpha * morph * (1f - aodT)).coerceIn(0f, 1f)
         if (awakeAlpha <= 0.004f) return
 
@@ -4695,8 +4706,8 @@ class RearWidgetsRenderer(private val context: Context) {
             val countdownHeadAlpha = alpha * (1f - ringB)
             if (countdownHeadAlpha > 0.01f) {
                 val headLeftTitle = cfg.titleText.ifBlank { "Timer" }
-                val activeHeadTarget = if (isMatYou) palette.primary else 0xFF667AA6.toInt()
-                val activeIconTarget = if (isMatYou) palette.primary else 0xFF7B90BD.toInt()
+                val activeHeadTarget = if (isMatYou) palette.primary else 0xEBFFFFFF.toInt()
+                val activeIconTarget = if (isMatYou) palette.primary else 0xF2FFFFFF.toInt()
                 val activeLabelCol = blendArgb(setterTitleRole, activeHeadTarget, morph)
                 val activeIconCol = blendArgb(setterIconRole, activeIconTarget, morph)
                 val showHeaderText = morph > 0.05f || cfg.showTitle
@@ -4785,8 +4796,8 @@ class RearWidgetsRenderer(private val context: Context) {
                 forceWeatherMiSans = false
             }
 
-            // 2. Setter controls (`-`, `+`, inline play, status, preset chips, `Start` capsule pill) fade/shrink smoothly on Start!
-            val setterUiFade = ((1f - morph * 1.45f)).coerceIn(0f, 1f)
+            // 2. Setter controls (`-`, `+`, inline play, status, preset chips, `Start` capsule pill) fade/shrink cleanly before active buttons enter!
+            val setterUiFade = Tween.easeInOut(((0.44f - morph) / 0.44f).coerceIn(0f, 1f))
             val setterControlsAlpha = alpha * setterUiFade
             if (setterControlsAlpha > 0.01f) {
                 val canHitSetter = recordTouchBounds && !timer.active && morph < 0.35f
@@ -4953,16 +4964,17 @@ class RearWidgetsRenderer(private val context: Context) {
                                 )
                             }
                             else -> {
-                                val activeBlend = if (!cfg.showPlaceholderTime) morph.coerceIn(0f, 1f)
-                                    else ((morph - 0.15f) / 0.70f).coerceIn(0f, 1f)
                                 if (activeTimeStr == setterStr && cfg.showPlaceholderTime) {
                                     drawSlidingTabularDigits(
                                         canvas, activeTimeStr, activeTimeStr, 1f,
                                         curDigitCx, curDigitCy, curDigitSz, curDigitCol, layerAlpha, l, r,
                                     )
                                 } else {
-                                    val actA = layerAlpha * activeBlend
-                                    val setA = if (cfg.showPlaceholderTime) layerAlpha * (1f - activeBlend) else 0f
+                                    // Clean two-phase swap so active and setter digits never ghost over each other.
+                                    val actA = layerAlpha * Tween.easeInOut(((morph - 0.46f) / 0.46f).coerceIn(0f, 1f))
+                                    val setA = if (cfg.showPlaceholderTime) {
+                                        layerAlpha * Tween.easeInOut(((0.42f - morph) / 0.42f).coerceIn(0f, 1f))
+                                    } else 0f
                                     if (actA > 0.01f) {
                                         drawSlidingTabularDigits(
                                             canvas, activeTimeStr, activeTimeStr, 1f,
@@ -5011,13 +5023,13 @@ class RearWidgetsRenderer(private val context: Context) {
                 }
             }
 
-            // 5. Active Timer Circular Buttons (spread & glide up cleanly when controls become visible; hidden in AOD)
-            val activeBtnsAppear = ((morph - 0.15f) / 0.85f).coerceIn(0f, 1f)
+            // 5. Active Timer Circular Buttons (cleanly enter after setter controls finish fading out; hidden in AOD)
+            val activeBtnsAppear = Tween.easeInOut(((morph - 0.48f) / 0.52f).coerceIn(0f, 1f))
             val activeCtrlsAlpha = controlsAlpha * activeBtnsAppear
             if (activeCtrlsAlpha > 0.01f) {
                 val activeBtnsPauseAlpha = activeCtrlsAlpha * (1f - ringB)
-                val spread = 0.35f + 0.65f * morph
-                val btnGrow = (0.72f + 0.28f * morph) * (0.74f + 0.26f * ctrlE)
+                val spread = 0.72f + 0.28f * activeBtnsAppear
+                val btnGrow = (0.86f + 0.14f * activeBtnsAppear) * (0.74f + 0.26f * ctrlE)
                 val offset = minOf(84f * s, w * 0.26f) * spread
 
                 if (activeBtnsPauseAlpha > 0.01f) {
@@ -5025,10 +5037,11 @@ class RearWidgetsRenderer(private val context: Context) {
                     val cancelCx = cx + offset
                     val toggleS = activeBtnSz * btnGrow * tapPunch(togglePulseAtMs, nowMs)
                     val cancelS = activeBtnSz * btnGrow * tapPunch(cancelPulseAtMs, nowMs)
+                    val showPause = if (timer.active) timer.running else lastTimerWasRunning
                     drawCircleThemedButton(
                         canvas, toggleCx, activeBtnCy, toggleS, activeBtnsPauseAlpha, theme,
-                        tintColor = 0, kind = if (timer.running) XIAOMI_BTN_PAUSE else XIAOMI_BTN_PLAY,
-                        drawGlassBackground = drawGlassBackground, palette = palette, usePrimaryFill = !timer.running,
+                        tintColor = 0, kind = if (showPause) XIAOMI_BTN_PAUSE else XIAOMI_BTN_PLAY,
+                        drawGlassBackground = drawGlassBackground, palette = palette, usePrimaryFill = !showPause,
                     )
                     drawCircleThemedButton(
                         canvas, cancelCx, activeBtnCy, cancelS, activeBtnsPauseAlpha, theme,
@@ -5128,8 +5141,9 @@ class RearWidgetsRenderer(private val context: Context) {
         val colonW = textPaint.measureText(":")
         var totalW = 0f
         for (c in newStr) totalW += if (c == ':') colonW else slotW
-        val travel = fontSize * 0.58f
-        val clipPadY = fontSize * 0.68f
+        val digitH = tmpDigitBounds.height().toFloat().coerceAtLeast(fontSize * 0.68f)
+        val travel = digitH * 0.82f
+        val clipPadY = digitH * 0.64f
         canvas.save()
         canvas.clipRect(clipL, cy - clipPadY, clipR, cy + clipPadY)
         var x = cx - totalW * 0.5f

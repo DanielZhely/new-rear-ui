@@ -57,7 +57,6 @@ class PanelPreviewView @JvmOverloads constructor(
             if (dial.config == value && sheet.config == value) return
             dial.config = value
             sheet.config = value
-            dial.demoLive(liveRequested && value.liveActivities)
             peek.show(shouldShowNoticePreview(noticeRequested, noticeForced, value.noticesOverApps))
             peek.invalidate()
             lenses.invalidate()
@@ -239,16 +238,6 @@ class PanelPreviewView @JvmOverloads constructor(
         noticeRequested = on
         noticeForced = force
         peek.show(shouldShowNoticePreview(on, force, config.noticesOverApps))
-    }
-
-    /**
-     * The live activities' panel in, with made-up cards: while the Live activities settings are
-     * in view on the General tab (MainActivity.peekNotice). See RearDialView.demoLive.
-     */
-    private var liveRequested = false
-    fun live(on: Boolean) {
-        liveRequested = on
-        dial.demoLive(on && config.liveActivities)
     }
 
     private val closeControlCenterFlash = Runnable { dial.closeControlCenter() }
@@ -567,9 +556,10 @@ class PanelPreviewView @JvmOverloads constructor(
         private val topBitmap = android.graphics.BitmapFactory.decodeResource(
             resources,
             when (lensSet) {
-                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO -> R.drawable.lens_17p_top
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO,
+                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO_MAX,
+                -> R.drawable.lens_top
                 com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_18_PRO_MAX -> R.drawable.lens_18pm_top
-                com.newrearui.launcher.data.XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO_MAX -> R.drawable.lens_top
             },
         )
         private val bottomBitmap = android.graphics.BitmapFactory.decodeResource(

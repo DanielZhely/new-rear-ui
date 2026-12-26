@@ -154,7 +154,7 @@ class ShareFlyView(context: Context) : View(context) {
             val side = 34f * k
             fromIcon?.let { it.setBounds(left.toInt(), (chipY - side / 2f).toInt(), (left + side).toInt(), (chipY + side / 2f).toInt()); it.draw(c) }
             text.color = WHITE; text.alpha = 0xC8; text.textSize = 24f * k
-            val name = fromName.ifEmpty { "New Rear UI" }
+            val name = fromName.ifEmpty { "TergoUI" }
             val keep = text.breakText(name, true, right - (left + side + 12f * k), null)
             c.drawText(if (keep < name.length) name.substring(0, maxOf(0, keep - 1)) + "…" else name, left + side + 12f * k, chipY + 9f * k, text)
             text.alpha = 0xFF

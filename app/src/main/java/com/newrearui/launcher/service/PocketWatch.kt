@@ -242,6 +242,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
                 try {
                     if (!pocketSleeping) return@execute
                     pocketSleeping = false
+                    bridge.clearLocalPocketed()
                     tellPanel(pocketed = false, restore = true, guest = guestAtSleep)
                     bridge.pocketEnd(light = true)
                 } finally {
@@ -264,6 +265,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
         runCatching {
             worker.execute {
                 pocketSleeping = false
+                bridge.clearLocalPocketed()
                 tellPanel(pocketed = false, restore = false, guest = guestAtSleep)
                 bridge.pocketEnd(light = false)
             }

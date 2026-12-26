@@ -33,6 +33,19 @@ import kotlin.math.hypot
  * pictures and icons, its glass, the arrival's show, and what it keeps on disk.
  */
 class SnapPanel(private val host: Host) {
+    /** One shared photo or pinned note shown in Rear Moments. */
+    data class Item(
+        val key: String,
+        val pkg: String,
+        val app: String = "",
+        val text: String = "",
+        val color: Int = 0,
+        val photo: String = "",
+        val iconPkg: String = "",
+        val showNow: Boolean = false,
+        val wasDark: Boolean = false,
+    )
+
     interface Host {
         fun picture(path: String): Bitmap?
         fun icon(pkg: String): Drawable?
@@ -66,7 +79,7 @@ class SnapPanel(private val host: Host) {
     /** In from the right over the clock page (1) or away (0). */
     private val slide = SideSlide(w)
     private val pager = PanelPager(w, 340f)
-    private var items: List<LiveActivities.Live> = emptyList()
+    private var items: List<Item> = emptyList()
     private val views = HashMap<String, SharedPhotos.View>()
     /** The thing whose lock is open, or empty. */
     private var free = ""
@@ -85,7 +98,7 @@ class SnapPanel(private val host: Host) {
     // takes its place comes across at the same time — from the right ([goneWay] 1), or, when it was
     // the last in the row, from the left (-1). The only one there was (0): it stays as it is while
     // the whole panel goes back up to the clock page.
-    private var gone: LiveActivities.Live? = null
+    private var gone: Item? = null
     private var goneAt = 0L
     private var goneWay = 0
     private var zoomKey = ""
@@ -122,9 +135,9 @@ class SnapPanel(private val host: Host) {
 
     fun view(key: String, view: SharedPhotos.View) { views[key] = view }
 
-    /** [live] is the newest of the things shared. With [now], the panel comes down on it. */
-    fun show(live: LiveActivities.Live, now: Boolean, nowMs: Long) {
-        items = listOf(live) + items.filterNot { it.key == live.key }
+    /** [item] is the newest of the things shared. With [now], the panel comes down on it. */
+    fun show(item: Item, now: Boolean, nowMs: Long) {
+        items = listOf(item) + items.filterNot { it.key == item.key }
         pager.pages = items.size
         if (now) {
             pager.jumpTo(0)
@@ -151,7 +164,7 @@ class SnapPanel(private val host: Host) {
     fun drag(x: Float, nowMs: Long) { slide.drag(x, nowMs) }
     fun release(x: Float, nowMs: Long) = slide.release(x, nowMs)
 
-    private fun here(): LiveActivities.Live? = items.getOrNull(pager.page)
+    private fun here(): Item? = items.getOrNull(pager.page)
 
     // ---- drawn ------------------------------------------------------------------------------
     // IN TWO PARTS, as the live activities' panel is: its GROUND comes up where it is, through the
@@ -333,7 +346,7 @@ class SnapPanel(private val host: Host) {
         t.textAlign = Paint.Align.LEFT
     }
 
-    private fun card(canvas: Canvas, item: LiveActivities.Live, nowMs: Long, current: Boolean, bare: Boolean = false) {
+    private fun card(canvas: Canvas, item: Item, nowMs: Long, current: Boolean, bare: Boolean = false) {
         paint.shader = null; paint.style = Paint.Style.FILL; paint.alpha = 255
         if (item.photo.isNotEmpty()) {
             // Black all the way to the cameras; the picture in its room right of them.
@@ -381,7 +394,7 @@ class SnapPanel(private val host: Host) {
             }
             t.textSize = host.typed(24f)
             t.color = inkAt(left + side, left + 300f, chipY); t.alpha = 0xC8
-            val name = item.app.ifEmpty { "New Rear UI" }
+            val name = item.app.ifEmpty { "TergoUI" }
             val room = w - 30f - BUTTON * 2f - 14f - 30f - (left + side + 12f)
             val keep = t.breakText(name, true, room, null)
             canvas.drawText(if (keep < name.length) name.substring(0, maxOf(0, keep - 1)) + "…" else name, left + side + 12f, chipY + 9f, t)
@@ -475,7 +488,7 @@ class SnapPanel(private val host: Host) {
     }
 
     /** The lock and the cross of [item], bottom right; for words unlocked, the size's slider left of them. */
-    private fun buttons(canvas: Canvas, item: LiveActivities.Live, nowMs: Long) {
+    private fun buttons(canvas: Canvas, item: Item, nowMs: Long) {
         val d = BUTTON
         val by = h - 26f - d
         closeBox.set(w - 30f - d, by, w - 30f, by + d)

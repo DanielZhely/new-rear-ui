@@ -5,10 +5,10 @@ import kotlinx.serialization.json.*
 /** One-way upgrade inputs. New components and newly written settings use the current names. */
 object UpgradeIdentity {
     const val PREVIOUS_DENSITY_MARKER = "aiusage_rear_density"
-    private const val PREVIOUS_DEFAULT_TITLE = "CLAUDE USAGE"
+    private val PREVIOUS_DEFAULT_TITLES = setOf("CLAUDE USAGE", "NEW REAR UI", "LUMINABACK")
 
     fun title(value: String): String =
-        if (value == PREVIOUS_DEFAULT_TITLE) "NEW REAR UI" else value
+        if (value in PREVIOUS_DEFAULT_TITLES) "TERGOUI" else value
 
     /** Retain the ambient artwork colour while removing the obsolete account schema. */
     fun config(raw: String): String {

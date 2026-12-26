@@ -80,4 +80,40 @@ class LockRelightTest {
         assertFalse(LockRelight.relight(wentDarkTogether = true, dozingAtLock = null, guestOnTopAtLock = false))
         assertFalse(LockRelight.relight(wentDarkTogether = true, dozingAtLock = false, guestOnTopAtLock = null))
     }
+
+    @Test fun `Flex Mode (AON) always relights unless pocketed or guest app is on top`() {
+        assertTrue(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = null,
+                guestOnTopAtLock = false,
+                flexMode = true,
+            ),
+        )
+        assertTrue(
+            LockRelight.relight(
+                wentDarkTogether = false,
+                dozingAtLock = false,
+                guestOnTopAtLock = null,
+                flexMode = true,
+            ),
+        )
+        assertFalse(
+            LockRelight.relight(
+                wentDarkTogether = true,
+                dozingAtLock = false,
+                guestOnTopAtLock = true,
+                flexMode = true,
+            ),
+        )
+        assertFalse(
+            LockRelight.relight(
+                wentDarkTogether = true,
+                dozingAtLock = true,
+                guestOnTopAtLock = false,
+                pocketedAtLock = true,
+                flexMode = true,
+            ),
+        )
+    }
 }

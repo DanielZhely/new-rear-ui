@@ -423,7 +423,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
                 preview.selector(uiPreviewSelector.value)
@@ -437,7 +436,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(true)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
             }
@@ -446,7 +444,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.portal(false)
                 preview.show(RearDialView.PAGE_MEDIA, aod = false)
             }
@@ -455,7 +452,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(true)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = true)
             }
@@ -464,7 +460,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
                 preview.portal(true, guestControls = false)
             }
@@ -473,7 +468,6 @@ class MainActivity : ComponentActivity() {
                 preview.forceClock(false)
                 preview.controlCenter(false)
                 preview.notice(false)
-                preview.live(false)
                 preview.portal(false)
                 val full = preview.config.widgets.fullscreen
                 if (!full && uiPreviewWidgetsAod.value) uiPreviewWidgetsAod.value = false
@@ -497,34 +491,34 @@ class MainActivity : ComponentActivity() {
         preview.forceClock(surface == PREVIEW_CLOCK || surface == PREVIEW_AOD)
         when (surface) {
             PREVIEW_CLOCK -> {
-                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
             }
             PREVIEW_QS -> {
-                preview.notice(false); preview.live(false); preview.portal(false)
+                preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
                 preview.controlCenter(true)
             }
             PREVIEW_NOTIF -> {
-                preview.controlCenter(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
                 preview.notice(true, force = true)
             }
             PREVIEW_MEDIA -> {
-                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_MEDIA, aod = false)
             }
             PREVIEW_APPS -> {
-                preview.controlCenter(false); preview.notice(false); preview.live(false)
+                preview.controlCenter(false); preview.notice(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
                 preview.portal(true, guestControls = true)
             }
             PREVIEW_AOD -> {
-                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = true)
             }
             PREVIEW_WIDGETS -> {
-                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_WIDGETS_AUTO, aod = false)
             }
         }
@@ -534,7 +528,7 @@ class MainActivity : ComponentActivity() {
         when {
             key == null -> {
                 preview.forceClock(true)
-                preview.controlCenter(false); preview.notice(false); preview.live(false); preview.portal(false)
+                preview.controlCenter(false); preview.notice(false); preview.portal(false)
                 preview.show(RearDialView.PAGE_NOTICES, aod = false)
             }
             key.startsWith("qs_") -> applyExplicitSurface(preview, PREVIEW_QS)
@@ -543,20 +537,13 @@ class MainActivity : ComponentActivity() {
             key == com.newrearui.launcher.data.GlassElementKey.WIDGETS -> applyExplicitSurface(preview, PREVIEW_WIDGETS)
             key == com.newrearui.launcher.data.GlassElementKey.LOCK_SLIDER -> applyExplicitSurface(preview, PREVIEW_AOD)
             key == com.newrearui.launcher.data.GlassElementKey.MEDIA_RINGS -> applyExplicitSurface(preview, PREVIEW_MEDIA)
-            key == com.newrearui.launcher.data.GlassElementKey.LIVE_ACTIVITIES -> {
-                preview.forceClock(false)
-                preview.controlCenter(false); preview.notice(false); preview.portal(false)
-                preview.show(RearDialView.PAGE_NOTICES, aod = false)
-                preview.live(true)
-            }
             else -> applyExplicitSurface(preview, PREVIEW_CLOCK)
         }
     }
 
-    internal fun setPreviewPeek(notice: Boolean, live: Boolean) {
+    internal fun setPreviewPeek(notice: Boolean) {
         if (uiPreviewSurface.value != PREVIEW_AUTO) return
         val preview = previewView ?: return
-        preview.live(live)
         preview.notice(notice)
     }
 
@@ -1201,7 +1188,7 @@ class MainActivity : ComponentActivity() {
                     toast("Shizuku's service did not answer — is Shizuku running?")
                     return@withContext
                 }
-                val text = "New Rear UI ${com.newrearui.launcher.BuildConfig.VERSION_NAME}\n$report"
+                val text = "TergoUI ${com.newrearui.launcher.BuildConfig.VERSION_NAME}\n$report"
                 getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("rear-display report", text))
                 activeDialog.value = ActiveDialog.RearReport(text)

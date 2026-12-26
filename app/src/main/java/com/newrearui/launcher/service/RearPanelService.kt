@@ -207,6 +207,8 @@ class RearPanelService : Service() {
 
     /** Pocket mode's sensor and calls — see PocketWatch for why they live in this process. */
     private var pocket: PocketWatch? = null
+    /** Dual-proximity Flip-to-peek watcher (active only when AOD is off). */
+    private var flipPeek: FlipToPeekWatch? = null
     private var stopConfigWatch: (() -> Unit)? = null
     private var stepTracker: PhoneStepTracker? = null
 
@@ -236,7 +238,25 @@ class RearPanelService : Service() {
         val app = Graph.of(this)
         // The pinned apps' icons and names go to the shell: now, and on every config write.
         val loader = PortalAppsLoader(this) { app.bridge.setPortalApps(it) }.also { portalApps = it }
-        stopConfigWatch = ConfigStore(this).listen { loader.refresh(); pocket?.setSwitch(config().pocketMode) }
+        stopConfigWatch = ConfigStore(this).listen {
+            loader.refresh()
+            pocket?.setSwitch(true)
+            val cfg = config()
+            flipPeek?.syncConfig(cfg)
+            if (cfg.alwaysOn && cfg.aodFlexMode) {
+                aodUnlockSleepJob?.cancel()
+                aodUnlockSleepJob = null
+                if (isAodAllowedNow(cfg) && !panelOn() && !app.bridge.isPocketed()) {
+                    scope.launch(Dispatchers.IO) {
+                        if (app.bridge.guestOnTop() != true && !app.bridge.isPocketed()) {
+                            app.bridge.setDozing(false)
+                            app.bridge.wake("Flex Mode (AON) enabled")
+                            sendBroadcast(Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName))
+                        }
+                    }
+                }
+            }
+        }
         ContextCompat.registerReceiver(this, portalAppsReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -253,7 +273,8 @@ class RearPanelService : Service() {
         // As the back is NOW: a back lit when this service starts is not a back waking up at
         // its first refresh-rate change (PanelPower).
         panelPower = PanelPower(on = panelOn())
-        pocket = PocketWatch(this, app.bridge).also { it.setSwitch(config().pocketMode); it.sync() }
+        pocket = PocketWatch(this, app.bridge).also { it.setSwitch(true); it.sync() }
+        flipPeek = FlipToPeekWatch(this, app.bridge).also { it.syncConfig(config()) }
         displays.registerDisplayListener(displayListener, null)
         // RECEIVER_NOT_EXPORTED is required, not optional: on API 34+ a receiver whose
         // filter contains a NON-system action must declare its export state or
@@ -289,6 +310,7 @@ class RearPanelService : Service() {
             addAction(RearActivity.ACTION_AOD_SLEEP)
             addAction(RearActivity.ACTION_WAKE_FOR_RING)
             addAction(RearActivity.ACTION_WAKE_FOR_AOD)
+            addAction(RearActivity.ACTION_FLIP_PEEK_CANCELLED)
             // And its transport buttons, for the same reason again.
             addAction(RearActivity.ACTION_MEDIA_COMMAND)
             // The panel telling us it has let its display go, or taken it back.
@@ -448,13 +470,19 @@ class RearPanelService : Service() {
     }
 
     private fun scheduleAodSleepAfterUnlock(source: String) {
-        if (!config().alwaysOn) return
+        val cfg = config()
+        if (!cfg.alwaysOn || cfg.aodFlexMode) {
+            aodUnlockSleepJob?.cancel()
+            aodUnlockSleepJob = null
+            return
+        }
         aodUnlockSleepJob?.cancel()
         Log.i(TAG, "front unlocked via $source; starting five-second AOD timeout")
         aodUnlockSleepJob = scope.launch {
             delay(AOD_SLEEP_AFTER_UNLOCK_MS)
-            if (!config().alwaysOn || screenOffOrLocked()) {
-                Log.i(TAG, "AOD unlock timeout cancelled because the front locked or AOD was disabled")
+            val nowCfg = config()
+            if (!nowCfg.alwaysOn || nowCfg.aodFlexMode || screenOffOrLocked()) {
+                Log.i(TAG, "AOD unlock timeout cancelled because the front locked, Flex Mode is on, or AOD was disabled")
                 return@launch
             }
             Log.i(TAG, "front remains unlocked after five seconds; asking the AOD panel to sleep")
@@ -489,7 +517,9 @@ class RearPanelService : Service() {
                     aodUnlockSleepJob?.cancel()
                     aodUnlockSleepJob = null
                     lockRelightJob?.cancel()
-                    val wantsRelight = isAodAllowedNow(config())
+                    val cfgAtLock = config()
+                    val wantsRelight = isAodAllowedNow(cfgAtLock)
+                    val flexAtLock = cfgAtLock.aodFlexMode
                     val lockedAt = android.os.SystemClock.elapsedRealtime()
                     val sleptAfterUnlock = rearSleptAfterUnlock
                     val rearOnAtLock = panelOn()
@@ -501,7 +531,7 @@ class RearPanelService : Service() {
                             val guestAtLock = bridge.guestOnTop()
                             val pocketedAtLock = bridge.isPocketed()
                             delay(RELIGHT_AFTER_LOCK_MS)
-                            if (!screenOffOrLocked()) return@launch
+                            if (!screenOffOrLocked() && !flexAtLock) return@launch
                             val together = kotlin.math.abs(rearWentOffAt - lockedAt) <= WENT_DARK_TOGETHER_MS
                             if (LockRelight.relight(
                                     together,
@@ -510,6 +540,7 @@ class RearPanelService : Service() {
                                     sleptAfterUnlock,
                                     rearOnAtLock,
                                     pocketedAtLock,
+                                    flexMode = flexAtLock,
                                 )
                             ) {
                                 Log.i(TAG, "the front locked — showing always-on on the rear display")
@@ -517,8 +548,28 @@ class RearPanelService : Service() {
                                     sendBroadcast(
                                         Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName),
                                     )
+                                    // HyperOS occasionally finishes sleeping group 1 slightly past 1s.
+                                    delay(RELIGHT_VERIFY_DELAY_MS)
+                                    val cfgNow = config()
+                                    if ((screenOffOrLocked() || cfgNow.aodFlexMode) &&
+                                        isAodAllowedNow(cfgNow) &&
+                                        !bridge.isPocketed() &&
+                                        bridge.guestOnTop() != true &&
+                                        !panelOn()
+                                    ) {
+                                        Log.i(TAG, "HyperOS slept the rear slightly after lock — relighting into always-on")
+                                        bridge.setDozing(false)
+                                        bridge.wake("always-on after delayed HyperOS sleep")
+                                        sendBroadcast(
+                                            Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName),
+                                        )
+                                    }
                                 } else {
+                                    bridge.setDozing(false)
                                     bridge.wake("always-on after the lock")
+                                    sendBroadcast(
+                                        Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName),
+                                    )
                                 }
                             } else if (together) {
                                 Log.i(TAG, "the front locked and took the back with it — left dark " +
@@ -536,7 +587,23 @@ class RearPanelService : Service() {
                 Intent.ACTION_USER_PRESENT -> {
                     lockRelightJob?.cancel()
                     lockRelightJob = null
-                    scheduleAodSleepAfterUnlock("USER_PRESENT")
+                    val cfg = config()
+                    if (cfg.alwaysOn && cfg.aodFlexMode) {
+                        aodUnlockSleepJob?.cancel()
+                        aodUnlockSleepJob = null
+                        if (isAodAllowedNow(cfg) && !panelOn()) {
+                            scope.launch(Dispatchers.IO) {
+                                val bridge = Graph.of(this@RearPanelService).bridge
+                                if (!bridge.isPocketed() && bridge.guestOnTop() != true) {
+                                    bridge.setDozing(false)
+                                    bridge.wake("Flex Mode (AON) on unlock")
+                                    sendBroadcast(Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName))
+                                }
+                            }
+                        }
+                    } else {
+                        scheduleAodSleepAfterUnlock("USER_PRESENT")
+                    }
                 }
                 Intent.ACTION_POWER_CONNECTED -> {
                     scope.launch(Dispatchers.IO) {
@@ -575,6 +642,10 @@ class RearPanelService : Service() {
                         bridge.wake("active timer or alarm in AOD")
                     }
                 }
+                return
+            }
+            if (intent?.action == RearActivity.ACTION_FLIP_PEEK_CANCELLED) {
+                flipPeek?.onUserUnlocked()
                 return
             }
             if (intent?.action == RearActivity.ACTION_AOD_SLEEP) {
@@ -1042,7 +1113,7 @@ class RearPanelService : Service() {
     private fun notification(): Notification {
         val mgr = getSystemService(NotificationManager::class.java)
         mgr.createNotificationChannel(
-            NotificationChannel(CHANNEL, "New Rear UI", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel(CHANNEL, "TergoUI", NotificationManager.IMPORTANCE_LOW))
         // Tapping the notification re-places the panel. This is the only recovery path
         // that does not require opening the app, and it exists because the panel can
         // end up in states the watchdog cannot see — a task that still exists while
@@ -1054,7 +1125,7 @@ class RearPanelService : Service() {
         )
         // A persistent indicator that the rear panel service is running.
         val builder = Notification.Builder(this, CHANNEL)
-            .setContentTitle("New Rear UI")
+            .setContentTitle("TergoUI")
             .setContentText("Running the rear screen")
             // Ours, not a stock system glyph — this one is permanently in the
             // status bar, so it is the app's face more than any other icon.
@@ -1102,6 +1173,8 @@ class RearPanelService : Service() {
         displays.unregisterDisplayListener(displayListener)
         pocket?.stop()
         pocket = null
+        flipPeek?.stop()
+        flipPeek = null
         stepTracker?.stop()
         stepTracker = null
         media?.stop()
@@ -1149,6 +1222,8 @@ class RearPanelService : Service() {
         private const val AOD_SLEEP_AFTER_UNLOCK_MS = 5_000L
         /** Let HyperOS finish sleeping the back, then relight it into always-on one second after lock. */
         private const val RELIGHT_AFTER_LOCK_MS = 1_000L
+        /** Follow-up check in case HyperOS finishes sleeping group 1 slightly past RELIGHT_AFTER_LOCK_MS. */
+        private const val RELIGHT_VERIFY_DELAY_MS = 650L
         /** The back counts as having gone dark with the front within this of the lock. */
         private const val WENT_DARK_TOGETHER_MS = 1_500L
         /**

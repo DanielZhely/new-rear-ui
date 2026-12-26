@@ -32,38 +32,6 @@ class DemoNotifyReceiver : BroadcastReceiver() {
             BackNotices.keys().forEach { BackNotices.removed(context, it) }
             return
         }
-        // A made-up LIVE ACTIVITY (LiveActivities): --ez live true, with --ef progress 0.4, --ez timer
-        // true, --es key K to update or (--ez gone true) end the one with that key.
-        if (intent.getBooleanExtra("live", false)) {
-            val key = "demo-live:" + (intent.getStringExtra("key") ?: intent.getStringExtra("pkg") ?: "one")
-            if (intent.getBooleanExtra("gone", false)) {
-                context.sendBroadcast(Intent(RearActivity.ACTION_LIVE_REMOVED).setPackage(context.packageName)
-                    .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key))
-                return
-            }
-            context.sendBroadcast(Intent(RearActivity.ACTION_LIVE).setPackage(context.packageName)
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key)
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, intent.getStringExtra("pkg") ?: context.packageName)
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_APP, intent.getStringExtra("app") ?: "App")
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_TITLE, intent.getStringExtra("title").orEmpty())
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, intent.getStringExtra("text").orEmpty())
-                .putExtra(RearActivity.EXTRA_LIVE_PROGRESS, intent.getFloatExtra("progress", -1f))
-                // Pictures by path (somewhere this app can read), and the progress in stretches:
-                // --es picture, --es tracker, --eia lengths 17,83 --eia colors -13924775,-10260373
-                .putExtra(RearActivity.EXTRA_LIVE_PICTURE, intent.getStringExtra("picture").orEmpty())
-                .putExtra(RearActivity.EXTRA_LIVE_TRACKER, intent.getStringExtra("tracker").orEmpty())
-                .putExtra(RearActivity.EXTRA_LIVE_SEG_LENGTHS, intent.getIntArrayExtra("lengths") ?: IntArray(0))
-                .putExtra(RearActivity.EXTRA_LIVE_SEG_COLORS, intent.getIntArrayExtra("colors") ?: IntArray(0))
-                // --ez timer true: counting up from now. --ei countdown 540: counting down that many
-                // seconds (a snoozed alarm, the clock's timer: the card with the hourglass).
-                .putExtra(RearActivity.EXTRA_LIVE_TIMER, when {
-                    intent.getIntExtra("countdown", 0) > 0 -> System.currentTimeMillis() + intent.getIntExtra("countdown", 0) * 1000L
-                    intent.getBooleanExtra("timer", false) -> System.currentTimeMillis()
-                    else -> 0L
-                })
-                .putExtra(RearActivity.EXTRA_LIVE_COUNT_DOWN, intent.getIntExtra("countdown", 0) > 0))
-            return
-        }
         val app = intent.getStringExtra("app") ?: "Messages"
         val pkg = intent.getStringExtra("pkg") ?: context.packageName
         val title = intent.getStringExtra("title").orEmpty()

@@ -47,13 +47,14 @@ object XiaomiDevice {
     /** Which physical rear camera lens artwork to render in the front preview. */
     fun previewLensSet(model: XiaomiRearModel = current()): PreviewLensSet = when (model) {
         XiaomiRearModel.XIAOMI_17_PRO -> PreviewLensSet.XIAOMI_17_PRO
+        XiaomiRearModel.XIAOMI_18_PRO,
         XiaomiRearModel.XIAOMI_18_PRO_MAX -> PreviewLensSet.XIAOMI_18_PRO_MAX
         else -> PreviewLensSet.XIAOMI_17_PRO_MAX
     }
 
-    /** Whether the front-screen preview should render the Xiaomi 18 Pro Max camera lenses. */
+    /** Whether the front-screen preview should render the Xiaomi 18 Pro / 18 Pro Max camera lenses. */
     fun use18ProMaxPreviewLenses(model: XiaomiRearModel = current()): Boolean =
-        model == XiaomiRearModel.XIAOMI_18_PRO_MAX
+        model == XiaomiRearModel.XIAOMI_18_PRO || model == XiaomiRearModel.XIAOMI_18_PRO_MAX
 
     internal fun detect(
         marketNames: List<String>,

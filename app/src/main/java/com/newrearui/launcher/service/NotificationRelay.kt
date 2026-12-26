@@ -6,7 +6,6 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import com.newrearui.launcher.data.ConfigStore
-import com.newrearui.launcher.rear.LiveActivities
 import com.newrearui.launcher.rear.RearActivity
 
 /**
@@ -39,7 +38,6 @@ class NotificationRelay : NotificationListenerService() {
                 android.content.IntentFilter().apply {
                     addAction(RearActivity.ACTION_DISMISS_NOTIFICATION)
                     addAction(RearActivity.ACTION_NOTIFICATIONS_SYNC)
-                    addAction(RearActivity.ACTION_LIVE_ACTION)
                     addAction(RearActivity.ACTION_EXTERNAL_TIMER_COMMAND)
                     addAction(RearActivity.ACTION_EXTERNAL_ALARM_COMMAND)
                 },
@@ -63,38 +61,10 @@ class NotificationRelay : NotificationListenerService() {
         // not news, however long ago the relay last heard of it. See NotificationAlert.
         runCatching { activeNotifications }.getOrNull()?.let { all ->
             seen.seed(all.map { it.key })
-            // The live activities already under way: the back is told of them now.
-            if (ConfigStore(this).load().liveActivities) all.forEach { runCatching { live(it) } }
         }
         syncExternalClockTimer()
         syncExternalClockAlarm()
-        pruneOrphanLivePictures()
     }
-
-    private fun pruneOrphanLivePictures() {
-        runCatching {
-            val keep = liveKeys.flatMap { listOf(livePicture(it).name, liveTracker(it).name) }.toSet()
-            filesDir.listFiles { _, name -> name.startsWith("live-") && name.endsWith(".png") }
-                ?.forEach { if (it.name !in keep) it.delete() }
-        }
-    }
-
-    /** The notifications now showing as live activities, by key: so one that stops being live, or goes, is taken off the back. */
-    private val liveKeys = java.util.Collections.synchronizedSet(HashSet<String>())
-
-    /** Whether each phone app's call is on the speaker, as its back-screen notification last said. */
-    private val callSpeaker = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    /** Each ringing call's answering action, by its key; and the calls answered from the back, until they are under way. */
-    private val callAnswers = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private val answeredHere = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    /** The ringing calls silenced from the back: their button is gone. */
-    private val silenced = java.util.Collections.synchronizedSet(HashSet<String>())
-
-    /** The alarms and calls that took the back, and whether it was dark when each did. */
-    private val urgentWasDark = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-
-    /** The apps with a HyperOS focus notification up, and its key: their other notifications are not live beside it. */
-    private val focusKeys = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     @Volatile private var externalTimerSubKey: String? = null
     @Volatile private var externalTimerFrontKey: String? = null
@@ -104,258 +74,6 @@ class NotificationRelay : NotificationListenerService() {
     @Volatile private var externalAlarmFrontKey: String? = null
     @Volatile private var lastExternalAlarm: com.newrearui.launcher.rear.ExternalClockAlarm =
         com.newrearui.launcher.rear.ExternalClockAlarm.INACTIVE
-
-    private fun livePicture(key: String): java.io.File {
-        val id = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-        return java.io.File(filesDir, "live-$id.png")
-    }
-
-    private fun liveTracker(key: String) = java.io.File(livePicture(key).path.removeSuffix(".png") + "-t.png")
-
-    private fun discardLivePictures(key: String) {
-        runCatching { livePicture(key).delete() }
-        runCatching { liveTracker(key).delete() }
-    }
-
-    /**
-     * [sbn] to the back as a live activity, if it is one (LiveActivities.isLive): its words, its
-     * progress, its timer, and its picture — the notification's large icon, a turn's arrow in
-     * a navigation — written to a file the panel reads. One that was live and no longer is, is
-     * taken off.
-     */
-    private fun live(sbn: StatusBarNotification): Boolean {
-        if (sbn.packageName == BRIDGE) return false
-        LiveDump.dump(this, sbn)
-        val n = sbn.notification
-        // XIAOMI'S OWN NOTIFICATIONS FOR ITS OWN BACK SCREEN (a call's, an alarm's: tagged for the
-        // "sub screen" only, nothing on the front) are not cards: the same call has its real
-        // notification beside it, and the two stood as two cards. What this one does say is
-        // whether the call's speaker is on, which the real one does not.
-        if (n.extras.getBoolean("isOnlyShowOnSubScreen", false)) {
-            val rear = runCatching { n.extras.getString("miui.rear.param")?.let { org.json.JSONObject(it) } }.getOrNull()
-            val speaker = rear?.optJSONObject("maml_config")?.takeIf { rear.optString("business") == "incall" }?.optInt("speaker", -1) ?: -1
-            if (speaker >= 0 && callSpeaker.put(sbn.packageName, speaker == 1) != (speaker == 1)) {
-                // Its call's card says so now.
-                runCatching { activeNotifications?.filter { it.packageName == sbn.packageName && it.key in liveKeys }?.forEach { live(it) } }
-            }
-            return false
-        }
-        // Uber's ride says what it is only in a drawing of its own: see UberLive.
-        val uber = if (UberLive.isRide(sbn.packageName, n.channelId)) UberLive.read(this, n) else null
-        val extras = n.extras
-        // HYPEROS'S OWN LIVE NOTIFICATIONS ("focus", the island at the top of the front). An app
-        // written for it — Amap — posts the turn and its arrow as a second notification that is
-        // NOT ongoing, described in a string of JSON, beside a plain ongoing one that only says
-        // it is navigating; going by Android's signs alone the back showed the plain one (the
-        // owner, 2026-11-12). The focus one is live by being one, and stands for its app's rest.
-        val focus = runCatching { extras.getString(FOCUS_PARAM)?.let { org.json.JSONObject(it) } }.getOrNull()
-        val title = (focus?.optString("title").orEmpty().ifBlank { null }
-            ?: extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()).orEmpty()
-        // A CALL, as Android's own call notification says it: coming in, or under way.
-        val callType = if (n.category == android.app.Notification.CATEGORY_CALL) extras.getInt("android.callType", 0) else 0
-        val call = callType == 1 || callType == 2
-        val text = (null as String?
-            ?: focus?.optString("content").orEmpty().ifBlank { null }
-            ?: uber?.car?.ifBlank { null }
-            ?: (extras.getCharSequence(android.app.Notification.EXTRA_TEXT)
-                ?: extras.getCharSequence(android.app.Notification.EXTRA_SUB_TEXT))?.toString()).orEmpty()
-        val max = extras.getInt(android.app.Notification.EXTRA_PROGRESS_MAX, 0)
-        val indeterminate = extras.getBoolean(android.app.Notification.EXTRA_PROGRESS_INDETERMINATE, false)
-        val timer = extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER, false) && n.`when` > 0L
-        // A focus notification's own timer (an alarm snoozed: counting down to when it rings again).
-        val focusTimer = focus?.optJSONObject("param_v2")?.optJSONObject("highlightInfo")?.optJSONObject("timerInfo")
-        val focusTimerWhen = focusTimer?.optLong("timerWhen", 0L) ?: 0L
-        val isLive = LiveActivities.isLive(
-            ongoing = sbn.isOngoing,
-            category = n.category,
-            hasProgress = max > 0 || indeterminate,
-            timer = timer || focusTimerWhen > 0L,
-            media = extras.containsKey(android.app.Notification.EXTRA_MEDIA_SESSION) ||
-                n.category == android.app.Notification.CATEGORY_TRANSPORT,
-            own = LiveActivities.ours(sbn.packageName, packageName),
-            // Android 16's FLAG_PROMOTED_ONGOING: the system's own "this is a live update".
-            promoted = n.flags and 0x00040000 != 0 || focus != null || uber != null,
-            hasWords = title.isNotBlank() || text.isNotBlank(),
-        ) && (focus != null || focusKeys[sbn.packageName].let { it == null || it == sbn.key })
-        if (!isLive) {
-            if (focusKeys.remove(sbn.packageName, sbn.key) && ConfigStore(this).load().liveActivities) {
-                runCatching { activeNotifications?.filter { it.packageName == sbn.packageName && it.key != sbn.key }?.forEach { live(it) } }
-            }
-            if (liveKeys.remove(sbn.key)) {
-                urgentWasDark.remove(sbn.key)
-                sendBroadcast(
-                    Intent(RearActivity.ACTION_LIVE_REMOVED).setPackage(packageName)
-                        .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, sbn.key),
-                )
-                discardLivePictures(sbn.key)
-            }
-            return false
-        }
-        if (focus != null) {
-            focusKeys[sbn.packageName] = sbn.key
-            // Its app's plain one, if that got to the back first, gives way.
-            for (key in liveKeys.toList()) {
-                if (key == sbn.key || key.split('|').getOrNull(1) != sbn.packageName) continue
-                liveKeys.remove(key)
-                discardLivePictures(key)
-                sendBroadcast(
-                    Intent(RearActivity.ACTION_LIVE_REMOVED).setPackage(packageName)
-                        .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key),
-                )
-            }
-        } else {
-            focusKeys.remove(sbn.packageName, sbn.key)
-        }
-        liveKeys.add(sbn.key)
-        val all = n.actions?.toList().orEmpty()
-        val titles = all.map { it.title?.toString().orEmpty() }
-        val typed = all.map { !it.remoteInputs.isNullOrEmpty() }
-        val callButtons = if (call) LiveActivities.callButtons(titles, typed, incoming = callType == 1, xiaomi = sbn.packageName == XIAOMI_CALLS) else null
-        val buttons = callButtons?.let { listOfNotNull(it.left.takeIf { i -> i >= 0 }, it.right) }
-            ?: LiveActivities.buttons(titles, typed)
-        if (callButtons != null) {
-            callAnswers[sbn.key] = if (callType == 1) callButtons.right else -1
-            // ANSWERED ON THE BACK, IT IS ON THE SPEAKER (the owner, 2026-11-15): the phone is
-            // face down or held away, not at an ear. Once, as the call comes to be under way.
-            if (callType == 2 && callButtons.side >= 0 && answeredHere.remove(sbn.key) != null) {
-                // A moment after, and only if it still offers the speaker: pressed the instant the
-                // call was answered it was not taken (measured 2026-11-16: pressed 6 ms after, and
-                // the button still said Speaker half a minute on).
-                val key = sbn.key; val pkg = sbn.packageName
-                mainHandler.postDelayed({
-                    runCatching {
-                        val now = activeNotifications?.firstOrNull { it.key == key } ?: return@runCatching
-                        val acts = now.notification.actions?.toList().orEmpty()
-                        val b = LiveActivities.callButtons(acts.map { it.title?.toString().orEmpty() }, acts.map { !it.remoteInputs.isNullOrEmpty() }, incoming = false, xiaomi = pkg == XIAOMI_CALLS)
-                        val side = b?.side ?: -1
-                        if (side >= 0 && callSpeaker[pkg] != true && LiveActivities.saysSpeaker(acts[side].title?.toString().orEmpty())) {
-                            Log.i(TAG, "a call answered on the back: its speaker on")
-                            press(key, side)
-                        }
-                    }
-                }, SPEAKER_AFTER_ANSWER_MS)
-            }
-        }
-        // An alarm ringing (HyperOS's clock says so in its focus notification; others by category).
-        val alarm = n.category == android.app.Notification.CATEGORY_ALARM ||
-            focus?.optJSONObject("param_v2")?.optString("business") == "alarm"
-        val slide = if (callButtons != null) (if (callButtons.left >= 0) 0 to 1 else -1 to 0)
-        else LiveActivities.slide(buttons.map { all[it].title?.toString().orEmpty() }, alarm)
-        // AN ALARM RINGING OR A CALL COMING IN TAKES THE BACK (the owner, 2026-11-16): lit if it
-        // was dark, and on its card — not in a pocket, where nothing lights it. A call is one
-        // coming in, as Android's call notification says (HyperOS's asks for no full screen).
-        val urgent = alarm || callType == 1
-        val bridge = if (urgent) runCatching { Graph.of(this).bridge }.getOrNull() else null
-        if (!urgent) urgentWasDark.remove(sbn.key)
-        // A focus notification's picture is in a bundle of its own, named by the JSON: the one
-        // for always-on (white, on black) before the island's.
-        val focusIcon = focus?.let { f ->
-            val pics = runCatching { extras.getBundle(FOCUS_PICS) }.getOrNull()
-            sequenceOf("aodPic", "tickerPicDark", "tickerPic").map { f.optString(it) }.filter { it.isNotBlank() }
-                .mapNotNull { name ->
-                    @Suppress("DEPRECATION")
-                    when (val pic = runCatching { pics?.get(name) }.getOrNull()) {
-                        is android.graphics.drawable.Icon -> pic
-                        is android.graphics.Bitmap -> android.graphics.drawable.Icon.createWithBitmap(pic)
-                        else -> null
-                    }
-                }.firstOrNull()
-        }
-        val picture = writeIcon(focusIcon ?: uber?.picture ?: n.getLargeIcon(), livePicture(sbn.key), whiten = uber == null)
-        // Android 16's ProgressStyle: the progress in stretches, each with a colour (Maps: the
-        // route by its traffic), and a picture that rides its head. Read by their names in the
-        // extras, so this builds and runs where the class is not there.
-        val segments = runCatching {
-            extras.getParcelableArrayList("android.progressSegments", android.os.Bundle::class.java).orEmpty()
-        }.getOrDefault(emptyList())
-        val lengths = IntArray(segments.size) { segments[it].getInt("length", 0) }
-        val colors = IntArray(segments.size) { segments[it].getInt("colorInt", 0) }
-        val tracker = runCatching {
-            writeIcon(
-                uber?.tracker ?: extras.getParcelable("android.progressTrackerIcon", android.graphics.drawable.Icon::class.java),
-                liveTracker(sbn.key), whiten = false,
-            )
-        }.getOrDefault("")
-        val quiet = callType == 1 && sbn.key !in silenced
-        // The dialler: the screen that answers "dial a number", its icon and its name.
-        val dialler = if (call && sbn.packageName == XIAOMI_CALLS) runCatching {
-            packageManager.resolveActivity(Intent(Intent.ACTION_DIAL), 0)?.activityInfo
-        }.getOrNull() else null
-        val callApp = dialler?.let { android.content.ComponentName(it.packageName, it.name).flattenToString() }
-        val callName = dialler?.let { runCatching { it.loadLabel(packageManager).toString() }.getOrNull() }
-        val baseIntent = Intent(RearActivity.ACTION_LIVE).setPackage(packageName)
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, sbn.key)
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, sbn.packageName)
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_APP, callName ?: appLabel(sbn.packageName))
-            .putExtra(RearActivity.EXTRA_LIVE_ICON_PKG, callApp.orEmpty())
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_TITLE, title)
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, text)
-            .putExtra(RearActivity.EXTRA_LIVE_PROGRESS, if (max > 0) extras.getInt(android.app.Notification.EXTRA_PROGRESS, 0).toFloat() / max else uber?.progress ?: -1f)
-            .putExtra(RearActivity.EXTRA_LIVE_INDETERMINATE, indeterminate || uber?.searching == true && uber.progress < 0f)
-            .putExtra(RearActivity.EXTRA_LIVE_TIMER, if (timer) n.`when` else focusTimerWhen)
-            .putExtra(RearActivity.EXTRA_LIVE_COUNT_DOWN, if (timer) extras.getBoolean(android.app.Notification.EXTRA_CHRONOMETER_COUNT_DOWN, false) else (focusTimer?.optInt("timerType", 0) ?: 0) < 0)
-            .putExtra(RearActivity.EXTRA_LIVE_PICTURE, picture)
-            .putExtra(RearActivity.EXTRA_LIVE_SEG_LENGTHS, lengths)
-            .putExtra(RearActivity.EXTRA_LIVE_SEG_COLORS, colors)
-            .putExtra(RearActivity.EXTRA_LIVE_TRACKER, tracker)
-            .putExtra(RearActivity.EXTRA_LIVE_COLOR, if (call && n.color == 0) CALL_GREEN else n.color)
-            .putExtra(RearActivity.EXTRA_LIVE_ACTIONS, buttons.map { all[it].title?.toString().orEmpty() }.toTypedArray())
-            .putExtra(RearActivity.EXTRA_LIVE_ACTION_IDS, buttons.toIntArray())
-            .putExtra(RearActivity.EXTRA_LIVE_ALARM, alarm)
-            .putExtra(RearActivity.EXTRA_LIVE_SIDE_ACTION, if (quiet) LiveActivities.SILENCE else callButtons?.side ?: -1)
-            .putExtra(RearActivity.EXTRA_LIVE_SLIDE_TINTS, when (callType) {
-                1 -> intArrayOf(CALL_RED, CALL_ANSWER)
-                2 -> intArrayOf(0, CALL_RED)
-                else -> intArrayOf(0, 0)
-            })
-            .putExtra(RearActivity.EXTRA_LIVE_SIDE_KIND, if (quiet) LiveActivities.SIDE_CLOSE else LiveActivities.SIDE_SPEAKER)
-            .putExtra(RearActivity.EXTRA_LIVE_SIDE_ON, !quiet && (callSpeaker[sbn.packageName] == true ||
-                (callButtons != null && callButtons.side >= 0 && !LiveActivities.saysSpeaker(titles[callButtons.side]))))
-            .apply { slide?.let { putExtra(RearActivity.EXTRA_LIVE_SLIDE, intArrayOf(buttons.getOrElse(it.first) { -1 }, buttons[it.second])) } }
-        if (urgent) {
-            val gen = relayGeneration
-            val asked = android.os.SystemClock.elapsedRealtime()
-            val label = if (alarm) "an alarm" else "a call"
-            executeRelay {
-                if (gen != relayGeneration || relayDestroyed || sbn.key !in liveKeys) return@executeRelay
-                val takes = bridge != null && !bridge.isPocketed()
-                val wasDark = if (takes && !urgentWasDark.containsKey(sbn.key)) {
-                    (bridge?.wake(label) == true).also { urgentWasDark[sbn.key] = it }
-                } else {
-                    urgentWasDark[sbn.key] == true
-                }
-                mainHandler.post {
-                    if (gen != relayGeneration || relayDestroyed) return@post
-                    if (sbn.key !in liveKeys) return@post
-                    val left = leftAt[sbn.key]
-                    if (left != null && left >= asked) return@post
-                    sendBroadcast(
-                        Intent(baseIntent)
-                            .putExtra(RearActivity.EXTRA_LIVE_URGENT, takes)
-                            .putExtra(RearActivity.EXTRA_LIVE_WAS_DARK, wasDark),
-                    )
-                }
-            }
-        } else {
-            sendBroadcast(
-                baseIntent
-                    .putExtra(RearActivity.EXTRA_LIVE_URGENT, false)
-                    .putExtra(RearActivity.EXTRA_LIVE_WAS_DARK, false),
-            )
-        }
-        return true
-    }
-
-    /**
-     * [icon] drawn into [file] for the panel to read; its path, or empty for none. [whiten]: one
-     * that is all dark — a turn's arrow, drawn black for the light card the system shows it on —
-     * is made white, for the dark card it goes on here.
-     */
-    private fun writeIcon(icon: android.graphics.drawable.Icon?, file: java.io.File, whiten: Boolean): String = runCatching {
-        val drawable = icon?.loadDrawable(this) ?: return ""
-        LiveIconStore.write(drawable, file, whiten)
-    }.getOrDefault("")
 
     /** Every key posted, ongoing or not — see NotificationAlert.SeenKeys. */
     private val seen = NotificationAlert.SeenKeys()
@@ -406,13 +124,6 @@ class NotificationRelay : NotificationListenerService() {
         matchingRegistered = false
         if (debugRegistered) runCatching { unregisterReceiver(debugUnbind) }
         debugRegistered = false
-        liveKeys.clear()
-        urgentWasDark.clear()
-        callAnswers.clear()
-        answeredHere.clear()
-        silenced.clear()
-        callSpeaker.clear()
-        focusKeys.clear()
         externalTimerSubKey = null
         externalTimerFrontKey = null
         lastExternalTimer = com.newrearui.launcher.rear.ExternalClockTimer.INACTIVE
@@ -429,11 +140,6 @@ class NotificationRelay : NotificationListenerService() {
 
     private val matching = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
-            // A button on a live activity's card: whatever "matching the front" is set to.
-            if (intent.action == RearActivity.ACTION_LIVE_ACTION) {
-                press(intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_KEY).orEmpty(), intent.getIntExtra(RearActivity.EXTRA_LIVE_ACTION, -1))
-                return
-            }
             if (intent.action == RearActivity.ACTION_EXTERNAL_TIMER_COMMAND) {
                 handleExternalTimerCommand(
                     command = intent.getStringExtra(RearActivity.EXTRA_TIMER_COMMAND).orEmpty(),
@@ -473,46 +179,22 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     /**
-     * A button pressed on the back: the notification's own action, sent as the front's shade
-     * would send it. One that opens something opens it on the front.
+     * Dispatch a notification action PendingIntent by key and index (used for synced external
+     * Clock timer/alarm controls on the rear screen).
      */
     private fun press(key: String, index: Int) {
         runCatching {
-            val sbn = activeNotifications?.firstOrNull { it.key == key } ?: run { Log.w(TAG, "live action $index: its notification is gone"); return }
-            if (index == LiveActivities.SILENCE) {
-                Log.i(TAG, "live action: a ringing call silenced")
-                val gen = relayGeneration
-                executeRelay {
-                    if (gen != relayGeneration || relayDestroyed) return@executeRelay
-                    if (Graph.of(this).bridge.silenceRinger()) {
-                        mainHandler.post {
-                            if (gen != relayGeneration || relayDestroyed) return@post
-                            silenced.add(key)
-                            runCatching { activeNotifications?.firstOrNull { it.key == key }?.let(::live) }
-                        }
-                    }
-                }
-                return
-            }
-            // A CALL'S SPEAKER, AS THE NOTIFICATION HAS IT NOW, not as the card was last told: the
-            // phone app moves and renames it between its updates, and the card's number for it
-            // can be one update old.
-            var at = index
+            val sbn = activeNotifications?.firstOrNull { it.key == key } ?: run { Log.w(TAG, "action $index: its notification is gone"); return }
             val acts = sbn.notification.actions?.toList().orEmpty()
-            if (sbn.notification.category == android.app.Notification.CATEGORY_CALL && sbn.notification.extras.getInt("android.callType", 0) == 2 && index > 0) {
-                val b = LiveActivities.callButtons(acts.map { it.title?.toString().orEmpty() }, acts.map { !it.remoteInputs.isNullOrEmpty() }, incoming = false, xiaomi = sbn.packageName == XIAOMI_CALLS)
-                if (b != null && b.side >= 0) at = b.side
-            }
-            val action = acts.getOrNull(at) ?: run { Log.w(TAG, "live action $index of ${sbn.packageName}: it has no such button now (${acts.size})"); return }
-            val intent = action.actionIntent ?: run { Log.w(TAG, "live action ${action.title}: nothing to send"); return }
-            Log.i(TAG, "live action ${action.title} of ${sbn.packageName}")
-            if (callAnswers[key] == at) answeredHere[key] = android.os.SystemClock.elapsedRealtime()
+            val action = acts.getOrNull(index) ?: run { Log.w(TAG, "action $index of ${sbn.packageName}: it has no such button now (${acts.size})"); return }
+            val intent = action.actionIntent ?: run { Log.w(TAG, "action ${action.title}: nothing to send"); return }
+            Log.i(TAG, "action ${action.title} of ${sbn.packageName}")
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 val options = android.app.ActivityOptions.makeBasic()
                     .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
                 intent.send(this, 0, null, null, null, null, options.toBundle())
             } else intent.send()
-        }.onFailure { Log.w(TAG, "live action failed: ${it.message}") }
+        }.onFailure { Log.w(TAG, "action failed: ${it.message}") }
     }
 
     /** What is on the front now, every key, so the back drops what has left. */
@@ -528,9 +210,6 @@ class NotificationRelay : NotificationListenerService() {
 
     /** Gone from the front — swiped, tapped, cleared, withdrawn: gone from the back too. */
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        urgentWasDark.remove(sbn.key)
-        callAnswers.remove(sbn.key); answeredHere.remove(sbn.key); silenced.remove(sbn.key)
-        if (sbn.notification.extras.getBoolean("isOnlyShowOnSubScreen", false)) callSpeaker.remove(sbn.packageName)
         if (sbn.key == externalTimerSubKey || sbn.key == externalTimerFrontKey) {
             if (sbn.key == externalTimerSubKey) externalTimerSubKey = null
             if (sbn.key == externalTimerFrontKey) externalTimerFrontKey = null
@@ -543,17 +222,6 @@ class NotificationRelay : NotificationListenerService() {
         }
         // Gone, so the same key posted again later is new again — whatever the switches say.
         seen.forget(sbn.key)
-        if (liveKeys.remove(sbn.key)) {
-            sendBroadcast(
-                Intent(RearActivity.ACTION_LIVE_REMOVED).setPackage(packageName)
-                    .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, sbn.key),
-            )
-            discardLivePictures(sbn.key)
-        }
-        // Its focus notification gone, the app's plain ongoing one may be the live one again.
-        if (focusKeys.remove(sbn.packageName, sbn.key) && ConfigStore(this).load().liveActivities) {
-            runCatching { activeNotifications?.filter { it.packageName == sbn.packageName && it.key != sbn.key }?.forEach { live(it) } }
-        }
         val gone = android.os.SystemClock.elapsedRealtime()
         leftAt.entries.removeIf { gone - it.value > 30_000L }
         leftAt[sbn.key] = gone
@@ -579,11 +247,6 @@ class NotificationRelay : NotificationListenerService() {
             maybeUpdateExternalAlarm(sbn)
         }
         val config = ConfigStore(this).load()
-        // A live activity is its own thing, with or without the notifications' list: most are
-        // ongoing, which that list drops below.
-        // And not also a notification on the back: a focus one is not ongoing, and is posted
-        // again at every turn — each would have been news.
-        if (config.liveActivities && live(sbn)) return
 
         // Ours would be a loop: the poll service's own ongoing notification is posted
         // continuously, and relaying it would put the panel's own readings back onto the
@@ -1238,18 +901,9 @@ class NotificationRelay : NotificationListenerService() {
             "com.google.android.deskclock",
             "com.miui.clock",
         )
-        /** HyperOS's focus notification: its description, a string of JSON, and its pictures by name. */
         /** HyperBridge: it posts copies of other apps' notifications, as island ones. */
         private const val BRIDGE = "com.d4viddf.hyperbridge"
         private const val FOCUS_PARAM = "miui.focus.param"
-        /** HyperOS's own phone app: the one whose calls these are. */
-        private const val XIAOMI_CALLS = "com.android.incallui"
-        private const val SPEAKER_AFTER_ANSWER_MS = 900L
-        private const val CALL_GREEN = 0xFF21A85B.toInt()
-        /** The words under the knob: brighter than the ground's green, to be read through glass. */
-        private const val CALL_ANSWER = 0xFF4BE07F.toInt()
-        private const val CALL_RED = 0xFFFF5A52.toInt()
-        private const val FOCUS_PICS = "miui.focus.pics"
 
         /**
          * How long the wake is given before the notice is sent.

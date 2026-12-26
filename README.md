@@ -1,8 +1,9 @@
 <div align="center">
 
-# New Rear UI
+# TergoUI — For Xiaomi's Rear Screen
 
-### Custom Rear Display Launcher, Always-On Display, Liquid Glass UI, Widgets & App Drawer for Xiaomi 17 Pro / 17 Pro Max / 18 Pro / 18 Pro Max
+### Formerly *New Rear UI* · Based on *Magic Rear*
+#### Custom Rear Display Launcher, Always-On Display, Liquid Glass UI, Widgets & App Drawer for Xiaomi 17 Pro / 17 Pro Max / 18 Pro / 18 Pro Max
 
 [![Latest Release](https://img.shields.io/github/v/release/DanielZhely/new-rear-ui?include_prereleases&style=flat-square&color=3b82f6)](https://github.com/DanielZhely/new-rear-ui/releases)
 [![License](https://img.shields.io/github/license/DanielZhely/new-rear-ui?style=flat-square&color=10b981)](LICENSE)
@@ -11,9 +12,9 @@
 
 Has the rear screen on the **Xiaomi 17 Pro**, **Xiaomi 17 Pro Max**, **Xiaomi 18 Pro**, or **Xiaomi 18 Pro Max** ever felt useless to you? Well guess what — I've got the solution for you here!
 
-**Introducing: New Rear UI.** Turn Xiaomi's Dynamic Back Display / Magic Back Screen into a fast, customizable 120Hz secondary screen with real-time **Liquid Glass**, **9 HyperOS-inspired clock faces**, **interactive widgets**, **Quick Settings**, **Notifications**, **Live Activities**, **Media controls**, **Always-On Display (AOD)**, and a full **Rear App Drawer** that runs Android apps directly on the back display — no root required.
+**Introducing: TergoUI For Xiaomi's Rear Screen** *(formerly **New Rear UI**, originally based on **Magic Rear**)*. Turn Xiaomi's Dynamic Back Display / Magic Back Screen into a fast, customizable 120Hz secondary screen with real-time **Liquid Glass**, **9 HyperOS-inspired clock faces**, **interactive widgets**, **Quick Settings**, **Notifications**, **Rear Moments**, **Media controls**, **Always-On Display (AOD)** with **1 Hz LTPO** & **Flex Mode (AON)**, and a full **Rear App Drawer** that runs Android apps directly on the back display — no root required.
 
-<img src="assets/rear-showcase.gif" alt="New Rear UI live rear screen showcase — AOD badges, Liquid Glass Quick Settings, Mi Fitness, Notifications, and Liquid Charging on Xiaomi 17 Pro Max" width="500">
+<img src="assets/rear-showcase.gif" alt="TergoUI For Xiaomi's Rear Screen live showcase — AOD badges, Liquid Glass Quick Settings, Mi Fitness, Notifications, and Liquid Charging on Xiaomi 17 Pro Max" width="500">
 
 </div>
 
@@ -21,18 +22,39 @@ Has the rear screen on the **Xiaomi 17 Pro**, **Xiaomi 17 Pro Max**, **Xiaomi 18
 
 ## Screenshots
 
+### Live Rear Display (Liquid Glass)
+
 <table align="center">
   <tr>
-    <td align="center"><img src="assets/ui-clock.png" alt="New Rear UI Clock tab with centered Dual Liquid Glass clock face, date, battery, and 9 HyperOS styles" width="185"><br><sub><b>9 Clock Faces & Dual Glass</b></sub></td>
-    <td align="center"><img src="assets/ui-glass-qs.png" alt="New Rear UI Liquid Glass Quick Settings refracting live shader with Glass material presets and sliders" width="185"><br><sub><b>Liquid Glass & Quick Settings</b></sub></td>
-    <td align="center"><img src="assets/ui-screens.png" alt="New Rear UI Main Screens tab — Clock, Mi Fitness step tracker, and Weather" width="185"><br><sub><b>Main Screens & Mi Fitness</b></sub></td>
-    <td align="center"><img src="assets/ui-media.png" alt="New Rear UI Vinyl Media Player with rotating record, Liquid Glass controls, and cover customization" width="185"><br><sub><b>Vinyl Media Player</b></sub></td>
+    <td align="center"><img src="assets/rear-clock-glass.png" alt="TergoUI live rear display showing Dual Liquid Glass clock over Purple Silk AGSL shader on Xiaomi 17 Pro Max" width="270"><br><sub><b>Dual Liquid Glass Clock & Silk Shader</b></sub></td>
+    <td align="center"><img src="assets/rear-notifs-glass.png" alt="TergoUI live rear Notification Shade filled with 4 stacked Liquid Glass cards refracting the shader underneath" width="270"><br><sub><b>Liquid Glass Notification Shade</b></sub></td>
+    <td align="center"><img src="assets/rear-qs-glass.png" alt="TergoUI live rear Quick Settings with Liquid Glass brightness bar and system tiles" width="270"><br><sub><b>Liquid Glass Quick Settings</b></sub></td>
+  </tr>
+</table>
+
+### TergoUI Front Settings & Live Previews
+
+<table align="center">
+  <tr>
+    <td align="center"><img src="assets/ui-general.png" alt="TergoUI General tab with in-app Updater at top, Show/Hide toggle, and Appearance" width="185"><br><sub><b>General & In-App Updater</b></sub></td>
+    <td align="center"><img src="assets/ui-general-backdrop.png" alt="TergoUI Themes (Glass, Material, HyperOS), Custom Fonts, and Color, Image, Video & Shader Backdrops" width="185"><br><sub><b>Themes, Fonts & Shaders</b></sub></td>
+    <td align="center"><img src="assets/ui-screens.png" alt="TergoUI Main Screens tab — Clock, Mi Fitness step tracker, and Weather" width="185"><br><sub><b>Main Screens & Switcher</b></sub></td>
+    <td align="center"><img src="assets/ui-clock.png" alt="TergoUI Clock tab with 9 HyperOS-inspired clock faces and Dual Liquid Glass opaqueness" width="185"><br><sub><b>9 Clock Faces & Dual Glass</b></sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="assets/ui-widgets.png" alt="New Rear UI Rear Widgets tab showing live Power and Charging telemetry" width="185"><br><sub><b>Rear Widgets & Telemetry</b></sub></td>
-    <td align="center"><img src="assets/ui-charging.png" alt="New Rear UI animated Liquid Charging wave with live wattage on rear display" width="185"><br><sub><b>Liquid Charging Wave</b></sub></td>
-    <td align="center"><img src="assets/ui-aod.png" alt="New Rear UI Always-On Display settings, dual-camera notification badges, and unlock slider" width="185"><br><sub><b>AOD Badges & Unlock Slider</b></sub></td>
-    <td align="center"><img src="assets/ui-general.png" alt="New Rear UI Appearance, custom fonts, and Color, Image, Video, and Shader backdrops" width="185"><br><sub><b>Themes, Fonts & Shaders</b></sub></td>
+    <td align="center"><img src="assets/ui-clock-elements.png" alt="TergoUI Per-Element Clock, Battery, Percentage & Date sizing, offset, and rotation controls" width="185"><br><sub><b>Per-Element Transforms</b></sub></td>
+    <td align="center"><img src="assets/ui-glass-qs.png" alt="TergoUI Glass tab with Liquid Glass Quick Settings preview, 5 presets, tint, blur & refraction sliders" width="185"><br><sub><b>Liquid Glass Engine & QS</b></sub></td>
+    <td align="center"><img src="assets/ui-glass-notifs.png" alt="TergoUI Liquid Glass notification banner preview with prism, opaqueness, and edge highlight sliders" width="185"><br><sub><b>Glass Tuning & Banners</b></sub></td>
+    <td align="center"><img src="assets/ui-notifs.png" alt="TergoUI Weather & Notifications settings with live Liquid Glass notification banner preview" width="185"><br><sub><b>Weather & Notifications</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="assets/ui-media.png" alt="TergoUI Media tab with Square & Vinyl cover styles, auto-switch, and synced lyrics" width="185"><br><sub><b>Media Player & Vinyl</b></sub></td>
+    <td align="center"><img src="assets/ui-apps.png" alt="TergoUI Rear App Drawer preview with Liquid Glass DPI, width, and confine-right-of-cameras controls" width="185"><br><sub><b>Rear App Drawer & DPI</b></sub></td>
+    <td align="center"><img src="assets/ui-aod.png" alt="TergoUI Always-On Display tab with 1Hz LTPO AOD, Flex Mode (AON), Flip-to-peek, and unlock slider" width="185"><br><sub><b>1Hz LTPO AOD & Flex Mode</b></sub></td>
+    <td align="center"><img src="assets/ui-widgets.png" alt="TergoUI Rear Widgets tab showing Mi Fitness preview, layout mode, and widget styling" width="185"><br><sub><b>Rear Widgets & Mi Fitness</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="4"><img src="assets/ui-charging.png" alt="TergoUI animated Liquid Charging wave with live wattage on rear display" width="185"><br><sub><b>Liquid Charging Wave & Live Wattage</b></sub></td>
   </tr>
 </table>
 
@@ -48,7 +70,7 @@ Has the rear screen on the **Xiaomi 17 Pro**, **Xiaomi 17 Pro Max**, **Xiaomi 18
   - [Rear Widgets, Timers & Alarms](#4-rear-widgets-timers--alarms)
   - [Media Player, Vinyl & Synced Lyrics](#5-media-player-vinyl--synced-lyrics)
   - [Quick Settings (Control Center) & Rear Capture](#6-quick-settings-control-center--rear-capture)
-  - [Notifications, Live Activities & Rear Moments](#7-notifications-live-activities--rear-moments)
+  - [Notifications & Rear Moments](#7-notifications--rear-moments)
   - [Rear App Drawer & Running Apps on the Back](#8-rear-app-drawer--running-apps-on-the-back)
   - [Always-On Display (AOD) & Rear Lock Screen](#9-always-on-display-aod--rear-lock-screen)
   - [Gestures, Power & Front Settings UX](#10-gestures-power--front-settings-ux)
@@ -61,7 +83,7 @@ Has the rear screen on the **Xiaomi 17 Pro**, **Xiaomi 17 Pro Max**, **Xiaomi 18
 
 ## Supported Devices
 
-New Rear UI automatically detects your device model (via system properties, model codes, and codenames) to apply accurate camera-ring geometry and hardware-matched front preview lenses:
+TergoUI automatically detects your device model (via system properties, model codes, and codenames) to apply accurate camera-ring geometry and hardware-matched front preview lenses:
 
 | Device | Codenames / Model Prefixes | Status |
 | :--- | :--- | :--- |
@@ -83,7 +105,7 @@ New Rear UI automatically detects your device model (via system properties, mode
   - **5 Presets:** `Clear`, `Frost`, `Prism`, `Smoked`, and `Bubble`.
   - **Fine-Grained Sliders & Colors:** `Glass tint` (0–100%), `Blur` (0–64 px), `Curve` / refraction (0–400%), `Prism` / chromatic aberration (0–250%), `Opaqueness` (0–100%), `Edge highlight` (0–200%), plus custom Tint, Opaque, and Edge Highlight colors.
   - **Backdrop Reactivity & See-Through:** Choose `Off`, `Whole panel`, or `Per element` luminance sensing, plus `See-through over blur` for crystal refraction over blurred overlays.
-  - **28 Per-Element Glass Overrides:** Independently toggle or customize Liquid Glass on Clock, Date, Battery, Weather line, Camera button, every Quick Settings tile & slider, Notification slots #1–#4, Clear all, Pop-up banner, App Drawer controls, Widgets, Media & rings, Lock slider, Live Activities, and Recording pill — with **Apply to group** and one-tap resets.
+  - **Per-Element Glass Overrides:** Independently toggle or customize Liquid Glass on Clock, Date, Battery, Weather line, Camera button, every Quick Settings tile & slider, Notification slots #1–#4, Clear all, Pop-up banner, App Drawer controls, Widgets, Media & rings, Lock slider, and Recording pill — with **Apply to group** and one-tap resets.
 - **4 Backdrop Types + Live Effects:**
   - **Color:** Any solid hex backdrop.
   - **Image:** Interactive pan/zoom cropper with opacity slider and backing color.
@@ -139,9 +161,8 @@ New Rear UI automatically detects your device model (via system properties, mode
   - **Screenshot:** Captures the rear display with an animated **Polaroid preview** (swipe to dismiss or tap trash to delete immediately).
   - **Screen Record:** Records the rear screen with a draggable floating glass **Recording pill** (excluded from the captured video; tap to stop).
 
-### 7. Notifications, Live Activities & Rear Moments
+### 7. Notifications & Rear Moments
 - **Notification Shade:** Pull-down scrollable card list with swipe-to-dismiss, tap-to-open, cascading **Clear all**, **two-way front notification sync**, optional heads-up **pop-up banners** (`3–12 s`), custom title/body colors, **Muted apps**, **Hide text for apps**, and lock-screen privacy redaction.
-- **Live Activities (Right-Edge Drawer):** Stack of up to 8 live cards for rides, Android 16 `ProgressStyle` turn-by-turn navigation, **Uber ride cards** (driver avatar, car photo, plate, progress), deliveries, timers, and calls with interactive action buttons and slide-to-answer/snooze bars, plus `Keep the back awake on live activities`.
 - **Rear Moments (Pin Anything to the Back):**
   - **Three-finger swipe up** on the front screen crops any part of your screen and flies it onto the rear display.
   - **Android Share Sheet ("Rear Moments"):** Share photos or text from any app straight to the rear screen.
@@ -156,8 +177,9 @@ New Rear UI automatically detects your device model (via system properties, mode
   - **“Send to back” Quick Settings Tile:** One tap from the front screen's Android Quick Settings moves your current app straight to the rear screen.
 
 ### 9. Always-On Display (AOD) & Rear Lock Screen
-- **OLED-Safe AOD:** Low-power dim idle mode locked at **60 Hz** with continuous pixel burn-in drift.
-- **AOD Notification & Live Activity Badges:** App icons with unread count pills (`2–99+`) placed **Around cameras** (distributed across both lenses), **Above clock**, **Top**, or **Bottom** — with 3 sizes (`Small`, `Medium`, `Big asf`) and `±200 dp` horizontal/vertical offsets.
+- **OLED-Safe 1 Hz LTPO AOD:** Zero-redraw static idle lets Xiaomi's LTPO DDIC self-refresh down to **1 Hz** in hardware (dropping to **24 Hz** only while AOD animations move), with continuous pixel burn-in drift and always-on **Pocket mode** protection.
+- **Flex Mode (AON) & Flip-to-Peek:** Keep the rear screen in AOD regardless of front lock/unlock state with **Flex Mode (AON)** (still turning off in a pocket), or disable AOD and use **Flip-to-peek** (`5–30 s` configurable) to wake a static AOD glance whenever you flip the phone face-down.
+- **AOD Notification Badges:** App icons with unread count pills (`2–99+`) placed **Around cameras** (distributed across both lenses), **Above clock**, **Top**, or **Bottom** — with 3 sizes (`Small`, `Medium`, `Big asf`) and `±200 dp` horizontal/vertical offsets.
 - **Margin Notification Glow:** Subtle AGSL edge glow in the notifying app's icon color without waking the screen.
 - **Battery Care & Schedules:** `Low-battery cutoff` (`10–30%`), `Pause AOD during Do Not Disturb`, and overnight `Quiet hours` schedule.
 - **Wake Slider & Real BackLock Security:** Toggleable customizable unlock slider, plus real Android **PIN**, **3×3 Pattern**, and **Password** overlays rendered beside the cameras (with a quick between-cameras `X` dismiss button) to protect apps and network toggles when the phone is locked.
@@ -178,7 +200,7 @@ New Rear UI automatically detects your device model (via system properties, mode
 | **Swipe up on main screen** | Pull up fullscreen Rear Widgets page |
 | **Swipe down on main screen** | Switch to Media Player page *(when media is active)* |
 | **Long-press main screen (0.4 s)** | Open Hold-to-Switch chooser (`Clock`, `Mi Fitness`, `Weather`) |
-| **Swipe left from right edge** | System Back (in apps) or Live Activities / Rear Moments (on launcher) |
+| **Swipe left from right edge** | System Back (in apps) or Rear Moments (on launcher) |
 | **Double-tap main screen** | Sleep rear display (or reveal AOD wake slider when in AOD) |
 | **Three-finger swipe up (front screen)** | Crop & send a Rear Moment straight to the back display |
 
@@ -186,15 +208,15 @@ New Rear UI automatically detects your device model (via system properties, mode
 
 ## Requirements & Quick Setup
 
-- **Device:** Xiaomi 17 Pro, Xiaomi 17 Pro Max, Xiaomi 18 Pro, or Xiaomi 18 Pro Max (Android 14+ / HyperOS)
+- **Device:** Xiaomi 17 Pro, Xiaomi 17 Pro Max, Xiaomi 18 Pro, or Xiaomi 18 Pro Max
 - **Permissions:**
   - [**Shizuku**](https://shizuku.rikka.app/) (via Wireless Debugging or ADB — **no root required**) for rear display placement, guest apps, Quick Settings toggles, brightness, and capture.
-  - **Notification Access** (optional, required for mirrored notifications, media controls, synced timers/alarms, and Live Activities).
+  - **Notification Access** (optional, required for mirrored notifications, media controls, and synced timers/alarms).
   - **Physical Activity** (optional, required for Mi Fitness hardware step tracking).
 
 ### Install
 1. Download the latest APK from [**GitHub Releases**](https://github.com/DanielZhely/new-rear-ui/releases).
-2. Install and open **New Rear UI**.
+2. Install and open **TergoUI**.
 3. Follow the built-in **Setup Checklist** (grant Shizuku, set Battery to *No restrictions*, enable HyperOS *Autostart*, and lock the app in Recents).
 4. Tap **Show** — your new rear screen takes over cleanly and can be toggled off anytime with **Hide**.
 
@@ -202,12 +224,12 @@ New Rear UI automatically detects your device model (via system properties, mode
 
 ## FAQ
 
-- **Does New Rear UI require root?**  
+- **Does TergoUI require root?**  
   No. Everything runs without root using **Shizuku** (Wireless Debugging or ADB).
 - **Can I switch back to Xiaomi's stock rear screen anytime?**  
   Yes — tapping **Hide** restores Xiaomi's stock `com.xiaomi.subscreencenter` cleanly.
 - **Does it work with Xiaomi's 120Hz rear display and protect against OLED burn-in?**  
-  Yes. The rear screen runs up to 120Hz while awake, drops to 60Hz in Always-On Display with continuous pixel drift, and includes Pocket mode, Quiet hours, and low-battery AOD cutoffs.
+  Yes. The rear screen runs up to **120 Hz** while awake, drops to **1 Hz LTPO** when static in Always-On Display (**24 Hz** during AOD animations) with continuous pixel drift, and includes always-on Pocket mode, Quiet hours, and low-battery AOD cutoffs.
 - **Can I run any Android app on the rear display?**  
   Yes. Open any app from the Rear App Drawer (or use the front **Send to back** QS tile), adjust per-app DPI (`72–600 dpi`), and optionally confine it right of the cameras with adaptive camera-strip color matching.
 
@@ -215,6 +237,7 @@ New Rear UI automatically detects your device model (via system properties, mode
 
 ## Credits & Links
 
+- **Project:** **TergoUI — For Xiaomi's Rear Screen** *(formerly **New Rear UI**, originally based on **Magic Rear**)*
 - **Developer:** [DanielZhely](https://github.com/DanielZhely)
 - **TikTok:** [@xiaomi17promax_hype](https://www.tiktok.com/@xiaomi17promax_hype)
 - **Releases & Changelogs:** [GitHub Releases](https://github.com/DanielZhely/new-rear-ui/releases)

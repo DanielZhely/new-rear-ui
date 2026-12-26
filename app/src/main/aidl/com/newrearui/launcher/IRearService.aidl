@@ -173,12 +173,7 @@ interface IRearService {
     // says so (IRearEvents.onCaptured).
     oneway void capture(boolean record) = 35;
 
-    /**
-     * A call is ringing: no more ring, no more vibration, and the call goes on coming in — what
-     * a volume key does while it rings. A NAMED action, as openCamera is: at shell uid, one
-     * fixed thing.
-     */
-    void silenceRinger() = 36;
+    // Transaction 36 retired (previously silenceRinger for removed Live Activities).
 
     // Three fingers swiped up the front screen send a piece of it to the back ([on]; a switch in
     // Advanced): the shell reads the front touchscreen for the swipe, takes the screen, hands it

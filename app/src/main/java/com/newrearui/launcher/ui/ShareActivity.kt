@@ -48,18 +48,17 @@ class ShareActivity : Activity() {
                 val from = sharedFrom()
                 val fromName = from.takeIf { it.isNotEmpty() }?.let { p ->
                     runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() }.getOrNull()
-                } ?: runCatching { applicationInfo.loadLabel(packageManager).toString() }.getOrDefault("New Rear UI")
+                } ?: runCatching { applicationInfo.loadLabel(packageManager).toString() }.getOrDefault("TergoUI")
                 fromPkg = from
                 fromLabel = fromName
                 SharedPhotos.add(this, SharedPhotos.Photo(key, "", SharedPhotos.TEXT_COLOR, text = words, from = from, fromName = fromName))
-                tell += Intent(RearActivity.ACTION_LIVE).setPackage(packageName)
+                tell += Intent(RearActivity.ACTION_SNAP).setPackage(packageName)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, packageName)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, words)
-                    .putExtra(RearActivity.EXTRA_LIVE_PINNED, true)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_APP, fromName)
-                    .putExtra(RearActivity.EXTRA_LIVE_ICON_PKG, from)
-                    .putExtra(RearActivity.EXTRA_LIVE_COLOR, SharedPhotos.TEXT_COLOR)
+                    .putExtra(RearActivity.EXTRA_SNAP_ICON_PKG, from)
+                    .putExtra(RearActivity.EXTRA_SNAP_COLOR, SharedPhotos.TEXT_COLOR)
             }
             .onFailure { Log.w(TAG, "share text: ${it.message}") }
             // The last of several is the one on top, so they are read in their own order.
@@ -84,7 +83,7 @@ class ShareActivity : Activity() {
                 val onBack = (display?.displayId ?: android.view.Display.DEFAULT_DISPLAY) != android.view.Display.DEFAULT_DISPLAY
                 if (onBack) {
                     preview?.recycle()
-                    for (i in tell) sendBroadcast(i.putExtra(RearActivity.EXTRA_LIVE_SHOW_NOW, true).putExtra(RearActivity.EXTRA_LIVE_SHARE_DIRECT, true))
+                    for (i in tell) sendBroadcast(i.putExtra(RearActivity.EXTRA_SNAP_SHOW_NOW, true).putExtra(RearActivity.EXTRA_SNAP_SHARE_DIRECT, true))
                     finish(); overridePendingTransition(0, 0)
                     return@runOnUiThread
                 }
@@ -129,7 +128,7 @@ class ShareActivity : Activity() {
             val bridge = runCatching { Graph.of(this).bridge }.getOrNull()
             val pocketed = bridge?.isPocketed() == true
             val wasDark = if (bridge != null && !pocketed) runCatching { bridge.wake("something shared") }.getOrDefault(false) else false
-            for (i in list) sendBroadcast(i.putExtra(RearActivity.EXTRA_LIVE_SHOW_NOW, !pocketed).putExtra(RearActivity.EXTRA_LIVE_WAS_DARK, wasDark))
+            for (i in list) sendBroadcast(i.putExtra(RearActivity.EXTRA_SNAP_SHOW_NOW, !pocketed).putExtra(RearActivity.EXTRA_SNAP_WAS_DARK, wasDark))
         }.start()
     }
 
@@ -158,11 +157,11 @@ class ShareActivity : Activity() {
     private fun take(uri: Uri, stamp: Long): Pair<Intent, Bitmap>? {
         val loaded = SharedImageImport.read(this, uri, stamp) ?: return null
         val photo = loaded.photo
-        return Intent(RearActivity.ACTION_LIVE).setPackage(packageName)
+        return Intent(RearActivity.ACTION_SNAP).setPackage(packageName)
             .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, photo.key)
             .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, packageName)
-            .putExtra(RearActivity.EXTRA_LIVE_PHOTO, photo.path)
-            .putExtra(RearActivity.EXTRA_LIVE_COLOR, photo.color) to loaded.bitmap
+            .putExtra(RearActivity.EXTRA_SNAP_PHOTO, photo.path)
+            .putExtra(RearActivity.EXTRA_SNAP_COLOR, photo.color) to loaded.bitmap
     }
 
     companion object {

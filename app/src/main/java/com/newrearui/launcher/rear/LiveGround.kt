@@ -238,24 +238,4 @@ object LiveGround {
             val y = ((idx / side) + 0.5f) / side * height
             lightAt(x, y, width, height, color, 0f, seed, light)
         }
-
-    /** Null when the program does not compile: the card keeps its plain gradient. */
-    private val shader: RuntimeShader? by lazy {
-        try { RuntimeShader(SOURCE) } catch (e: IllegalArgumentException) {
-            android.util.Log.e("NewRearUiRear", "live ground: the shader does not compile — the plain gradient: ${e.message}")
-            null
-        }
-    }
-    private val paint: Paint by lazy { Paint().apply { shader = LiveGround.shader } }
-
-    /** The paint for one frame of a card [width] by [height], in [color], [seconds] on; [seed] its own, so two cards differ. */
-    fun frame(width: Float, height: Float, color: Int, seconds: Float, seed: Float): Paint? {
-        val s = shader ?: return null
-        s.setFloatUniform("res", width, height)
-        s.setFloatUniform("time", seconds)
-        s.setFloatUniform("seed", seed)
-        s.setFloatUniform("light", 0f)
-        s.setColorUniform("tint", color or (0xFF shl 24))
-        return paint
-    }
 }

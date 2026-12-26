@@ -21,7 +21,7 @@ object SharedPhotos {
     /** A card's key begins with this: not a notification's. */
     const val KEY = "share|"
     /** No more than this are kept: the oldest goes. */
-    const val MAX = LiveActivities.MAX
+    const val MAX = 8
 
     /**
      * How a picture is looked at: how many of the room's pixels to one of the picture's ([scale];

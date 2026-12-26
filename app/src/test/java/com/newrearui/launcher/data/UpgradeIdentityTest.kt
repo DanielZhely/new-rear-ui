@@ -16,7 +16,10 @@ class UpgradeIdentityTest {
 
     @Test fun `custom panel titles survive an upgrade`() {
         assertEquals("My rear display", UpgradeIdentity.title("My rear display"))
-        assertEquals("NEW REAR UI", PanelConfig().title)
+        assertEquals("TERGOUI", UpgradeIdentity.title("LUMINABACK"))
+        assertEquals("TERGOUI", UpgradeIdentity.title("NEW REAR UI"))
+        assertEquals("TERGOUI", UpgradeIdentity.title("CLAUDE USAGE"))
+        assertEquals("TERGOUI", PanelConfig().title)
     }
 
     @Test fun `existing tile keeps its position and other apps tiles are untouched`() {

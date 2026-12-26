@@ -11,7 +11,7 @@ class PanelConfigTest {
     /** The whole safety argument for putting this in a live payload. */
     @Test fun `defaults reproduce what was previously compiled in`() {
         val d = PanelConfig.DEFAULT
-        assertEquals("NEW REAR UI", d.title)
+        assertEquals("TERGOUI", d.title)
         assertEquals(Panel.Palette.BG, d.background)
         assertEquals(Panel.RAMP_STOPS.map { it.second }, d.rampColors)
         // the measured ring geometry, previously constants in RingGeometry

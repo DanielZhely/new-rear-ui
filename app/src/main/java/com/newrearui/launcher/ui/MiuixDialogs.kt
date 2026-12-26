@@ -1194,7 +1194,7 @@ private fun MiuixConfigTransferDialog(
             onClick = {
                 val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val raw = PanelConfig.encode(activity.uiConfigState.value)
-                cm.setPrimaryClip(ClipData.newPlainText("New Rear UI settings", raw))
+                cm.setPrimaryClip(ClipData.newPlainText("TergoUI settings", raw))
                 Toast.makeText(activity, "Copied settings JSON to clipboard", Toast.LENGTH_SHORT).show()
             },
             modifier = Modifier.fillMaxWidth(),

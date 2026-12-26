@@ -218,36 +218,27 @@ fun MiuixSettingsApp(activity: MainActivity) {
             }
         }
 
-        // Mirror notification / live-activity / glass surface peeks onto the preview while scrolling.
+        // Mirror notification surface peeks onto the preview while scrolling.
         val searching = searchQuery.isNotBlank()
         LaunchedEffect(searching, selectedTab) {
             if (searching) {
-                activity.setPreviewPeek(notice = false, live = false)
+                activity.setPreviewPeek(notice = false)
                 return@LaunchedEffect
             }
             when (selectedTab) {
                 TAB_GENERAL -> {
                     snapshotFlow {
-                        var hasLive = false
-                        var hasNotice = false
-                        val items = listState.layoutInfo.visibleItemsInfo
-                        for (i in items.indices) {
-                            when (items[i].key) {
-                                "general_live" -> hasLive = true
-                                "general_notifications" -> hasNotice = true
-                            }
-                        }
-                        (hasNotice && !hasLive) to hasLive
+                        listState.layoutInfo.visibleItemsInfo.any { it.key == "general_notifications" }
                     }
                         .distinctUntilChanged()
-                        .collect { (notice, live) ->
-                            activity.setPreviewPeek(notice = notice, live = live)
+                        .collect { notice ->
+                            activity.setPreviewPeek(notice = notice)
                         }
                 }
                 TAB_GLASS -> {
-                    // Preserve Glass preview targets (LIVE_ACTIVITIES / notif_*) while scrolling.
+                    // Preserve Glass preview targets (notif_*, etc.) while scrolling.
                 }
-                else -> activity.setPreviewPeek(notice = false, live = false)
+                else -> activity.setPreviewPeek(notice = false)
             }
         }
 
@@ -788,7 +779,7 @@ private fun expectedTabItemKeys(
             addAll(
                 listOf(
                     "general_control", "general_look", "general_backdrop", "general_weather",
-                    "general_notifications", "general_live", "general_behavior", "general_about",
+                    "general_notifications", "general_behavior", "general_about",
                 ),
             )
             if (BuildConfig.DEBUG) add("general_debug")
@@ -806,7 +797,7 @@ private fun expectedTabItemKeys(
         TAB_PORTAL -> listOf("portal_settings")
         TAB_AOD -> buildList {
             add("aod_power")
-            if (config.alwaysOn) add("aod_items")
+            if (config.alwaysOn || config.flipToPeek) add("aod_items")
             add("aod_automation")
         }
         TAB_WIDGETS -> listOf(
@@ -1130,7 +1121,7 @@ private fun LazyListScope.creditsAndUpdateItems(activity: MainActivity) {
                     }
                     if (showChangelog) {
                         MiuixDialogShell(
-                            title = "New Rear UI ${currentRelease.name}",
+                            title = "TergoUI ${currentRelease.name}",
                             onDismiss = { showChangelog = false },
                             buttons = {
                                 MiuixButton(
@@ -2021,89 +2012,11 @@ private fun LazyListScope.generalTabItems(
                     }
                 },
             )
-            MiuixSwitchRow(
-                title = "Swap top pull sides",
-                summary = if (config.swapTopPulls)
-                    "Top-left: Control Center · Top-right: Notifications"
-                else
-                    "Top-left: Notifications · Top-right: Control Center",
-                checked = config.swapTopPulls,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(swapTopPulls = on) } },
-            )
-        }
-    }
-
-    item(key = "general_live") {
-        MiuixSectionCard(title = "Live activities") {
-            Text(
-                text = "Rides, navigation, deliveries and timers on their own page: swipe in from the right edge of the back.",
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-            MiuixSwitchRow(
-                title = "Show live activities",
-                checked = config.liveActivities,
-                onCheckedChange = { on ->
-                    activity.writeConfig { it.copy(liveActivities = on) }
-                    if (on) {
-                        activity.askNotificationAccessPub("Live activities on the back") {
-                            activity.writeConfig { it.copy(liveActivities = false) }
-                        }
-                    }
-                },
-            )
-            AnimatedVisibility(
-                visible = config.liveActivities,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                MiuixSwitchRow(
-                    title = "Keep the back awake on live activities",
-                    summary = "Prevent the rear screen from sleeping or entering always-on while showing live activities.",
-                    checked = config.liveKeepAwake,
-                    onCheckedChange = { on -> activity.writeConfig { it.copy(liveKeepAwake = on) } },
-                )
-            }
         }
     }
 
     item(key = "general_behavior") {
-        MiuixSectionCard(title = "Gestures & power") {
-            MiuixArrowRow(
-                title = "Rear screen timeout",
-                summary = RearTimeout.summary(config.rearTimeoutSeconds),
-                onClick = {
-                    val selected = RearTimeout.OPTIONS
-                        .indexOf(RearTimeout.sanitize(config.rearTimeoutSeconds))
-                        .coerceAtLeast(0)
-                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
-                        title = "Rear screen timeout",
-                        options = RearTimeout.OPTIONS.map { RearTimeout.label(it) },
-                        selected = selected,
-                        onSelect = { idx ->
-                            val chosen = RearTimeout.OPTIONS.getOrElse(idx) { RearTimeout.DEFAULT_SECONDS }
-                            if (chosen == RearTimeout.NEVER) {
-                                activity.activeDialog.value = ActiveDialog.ConfirmNeverTimeout
-                            } else {
-                                activity.writeConfig { it.copy(rearTimeoutSeconds = chosen) }
-                            }
-                        },
-                    )
-                },
-            )
-            MiuixSwitchRow(
-                title = "Pocket mode",
-                summary = "Turn the rear screen off when covered in a pocket or bag",
-                checked = config.pocketMode,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(pocketMode = on) } },
-            )
-            MiuixSwitchRow(
-                title = "Flip-to-peek",
-                summary = "Turning the phone face-down briefly wakes AOD or extends timeout",
-                checked = config.flipToPeek,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(flipToPeek = on) } },
-            )
+        MiuixSectionCard(title = "Gestures & Control Center") {
             MiuixArrowRow(
                 title = "Primary quick tile",
                 summary = when (config.primaryQuickTile) {
@@ -2128,13 +2041,13 @@ private fun LazyListScope.generalTabItems(
                 },
             )
             MiuixSwitchRow(
-                title = "Show charging wattage",
-                summary = "Show live charging power alongside battery percentage",
-                checked = config.showChargeSpeed,
-                onCheckedChange = { on ->
-                    activity.writeConfig { it.copy(showChargeSpeed = on) }
-                    activity.flashPreviewCharging()
-                },
+                title = "Swap top pull sides",
+                summary = if (config.swapTopPulls)
+                    "Top-left: Control Center · Top-right: Notifications"
+                else
+                    "Top-left: Notifications · Top-right: Control Center",
+                checked = config.swapTopPulls,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(swapTopPulls = on) } },
             )
             MiuixSwitchRow(
                 title = "Rear Moments",
@@ -2908,14 +2821,13 @@ private fun LazyListScope.glassTabItems(activity: MainActivity) {
         val keys = remember {
             listOf(
                 GlassElementKey.WIDGETS, GlassElementKey.MEDIA_RINGS,
-                GlassElementKey.LOCK_SLIDER, GlassElementKey.LIVE_ACTIVITIES, GlassElementKey.RECORD_PILL,
+                GlassElementKey.LOCK_SLIDER, GlassElementKey.RECORD_PILL,
             )
         }
         MiuixSectionCard(title = "Per-element · Other") {
             GlassElementOverrideRow(activity, config, GlassElementKey.WIDGETS, "Widgets", config.glassOnWidgets, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.MEDIA_RINGS, "Media & rings", config.glassOnMedia, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.LOCK_SLIDER, "Lock slider", config.glassOnSliders, keys)
-            GlassElementOverrideRow(activity, config, GlassElementKey.LIVE_ACTIVITIES, "Live Activities", config.glassOnSliders, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.RECORD_PILL, "Recording pill", true, keys)
             AnimatedVisibility(
                 visible = config.glassElements.isNotEmpty(),
@@ -3854,6 +3766,71 @@ private fun LazyListScope.aodTabItems(activity: MainActivity) {
                 onCheckedChange = { on -> activity.writeConfig { it.copy(alwaysOn = on) } },
             )
             MiuixSwitchRow(
+                title = "Flex Mode (AON)",
+                summary = if (config.alwaysOn) {
+                    "Keep rear screen in AOD whether locked or unlocked; only turns off in a pocket"
+                } else {
+                    "Requires Always-on display"
+                },
+                checked = config.alwaysOn && config.aodFlexMode,
+                enabled = config.alwaysOn,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(aodFlexMode = on) } },
+            )
+            MiuixSwitchRow(
+                title = "Flip-to-peek",
+                summary = if (config.alwaysOn) {
+                    "Only available when Always-on display is off"
+                } else {
+                    "Flip face-down (front covered, rear open) to peek AOD for ${config.flipToPeekSeconds}s; turns off immediately when flipped back"
+                },
+                checked = !config.alwaysOn && config.flipToPeek,
+                enabled = !config.alwaysOn,
+                onCheckedChange = { on -> activity.writeConfig { it.copy(flipToPeek = on) } },
+            )
+            AnimatedVisibility(
+                visible = !config.alwaysOn && config.flipToPeek,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                MiuixSliderRow(
+                    label = "Flip-to-peek duration",
+                    valueText = { "${PanelConfig.normalizeFlipToPeekSeconds(it.roundToInt())} s" },
+                    value = PanelConfig.normalizeFlipToPeekSeconds(config.flipToPeekSeconds).toFloat(),
+                    range = 5f..30f,
+                    stepSize = 5f,
+                    isModified = config.flipToPeekSeconds != PanelConfig.FLIP_TO_PEEK_DEFAULT_SECONDS,
+                    onReset = {
+                        activity.writeConfig { it.copy(flipToPeekSeconds = PanelConfig.FLIP_TO_PEEK_DEFAULT_SECONDS) }
+                    },
+                    onChangeFinished = { v ->
+                        val secs = PanelConfig.normalizeFlipToPeekSeconds(v.roundToInt())
+                        activity.writeConfig { it.copy(flipToPeekSeconds = secs) }
+                    },
+                )
+            }
+            MiuixArrowRow(
+                title = "Rear screen timeout",
+                summary = RearTimeout.summary(config.rearTimeoutSeconds),
+                onClick = {
+                    val selected = RearTimeout.OPTIONS
+                        .indexOf(RearTimeout.sanitize(config.rearTimeoutSeconds))
+                        .coerceAtLeast(0)
+                    activity.activeDialog.value = ActiveDialog.ChoicePicker(
+                        title = "Rear screen timeout",
+                        options = RearTimeout.OPTIONS.map { RearTimeout.label(it) },
+                        selected = selected,
+                        onSelect = { idx ->
+                            val chosen = RearTimeout.OPTIONS.getOrElse(idx) { RearTimeout.DEFAULT_SECONDS }
+                            if (chosen == RearTimeout.NEVER) {
+                                activity.activeDialog.value = ActiveDialog.ConfirmNeverTimeout
+                            } else {
+                                activity.writeConfig { it.copy(rearTimeoutSeconds = chosen) }
+                            }
+                        },
+                    )
+                },
+            )
+            MiuixSwitchRow(
                 title = "Show unlock slider",
                 summary = "When off, waking from AOD or double-tap sleep opens the main screen directly",
                 checked = !config.skipWakeSlider,
@@ -3896,7 +3873,7 @@ private fun LazyListScope.aodTabItems(activity: MainActivity) {
         }
     }
 
-    if (config.alwaysOn) {
+    if (config.alwaysOn || config.flipToPeek) {
         item(key = "aod_items") {
             MiuixSectionCard(title = "Shown in always-on") {
                 MiuixSwitchRow(
@@ -4194,6 +4171,7 @@ internal fun MiuixSwitchRow(
     title: String,
     summary: String? = null,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     SuperSwitch(
@@ -4201,7 +4179,7 @@ internal fun MiuixSwitchRow(
         onCheckedChange = onCheckedChange,
         title = title,
         summary = summary,
-        enabled = LocalSettingsEnabled.current,
+        enabled = enabled && LocalSettingsEnabled.current,
     )
 }
 
@@ -4521,6 +4499,7 @@ internal fun MiuixSliderRow(
     valueText: (Float) -> String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    stepSize: Float? = null,
     isModified: Boolean = false,
     onReset: (() -> Unit)? = null,
     onChange: ((Float) -> Unit)? = null,
@@ -4610,10 +4589,14 @@ internal fun MiuixSliderRow(
             value = live,
             enabled = enabled,
             onValueChange = { next ->
+                val snapped = if (stepSize != null && stepSize > 0f) {
+                    (range.start + ((next - range.start) / stepSize).roundToInt() * stepSize)
+                        .coerceIn(range.start, range.endInclusive)
+                } else next
                 resetting = false
                 dragging = true
-                live = next
-                onPreviewChange?.invoke(next)
+                live = snapped
+                onPreviewChange?.invoke(snapped)
             },
             valueRange = range,
             onValueChangeFinished = {

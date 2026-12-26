@@ -464,14 +464,6 @@ class ShizukuBridge(private val context: Context) {
      * nobody is looking at a screen for — there is nowhere to show an error, and the
      * camera not appearing IS the message.
      */
-    /** A ringing call goes quiet and goes on ringing (IRearService.silenceRinger). False with no shell to ask. */
-    fun silenceRinger(): Boolean {
-        val svc = service ?: return false
-        return runCatching { svc.silenceRinger() }
-            .onFailure { Log.w(TAG, "silence ringer failed: ${it.message}"); handleRemoteFailure(it) }
-            .isSuccess
-    }
-
     fun openCamera() {
         val display = rearDisplayId()
         if (display < 0) return
@@ -716,6 +708,11 @@ class ShizukuBridge(private val context: Context) {
     /** Since the last touch on the back, or null: unbound, an older shell, or no touch read yet. */
     fun msSinceRearTouch(): Long? =
         runCatching { service?.msSinceRearTouch() }.getOrNull()?.takeIf { it >= 0 }
+
+    /** Clear the local pocketed flag before notifying the panel so its restore broadcast does not bounce back. */
+    fun clearLocalPocketed() {
+        pocketed = false
+    }
 
     fun pocketEnd(light: Boolean) {
         pocketed = false

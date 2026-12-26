@@ -355,7 +355,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:hint="NEW REAR UI"
+                android:hint="TERGOUI"
                 android:inputType="textCapCharacters"
                 android:maxLines="1"
                 android:textSize="14sp" />

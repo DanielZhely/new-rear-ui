@@ -123,6 +123,7 @@ class RearDialView(context: Context) : View(context) {
     private val mainScreensRenderer = MainScreensRenderer()
     var onMainScreenSelected: ((String) -> Unit)? = null
     private var selectorOpen = false
+    private var selectorSessionId = 0
     private var selectorOpenFrom = 0f
     private var selectorOpenTo = 0f
     private var selectorOpenAt = 0L
@@ -192,6 +193,8 @@ class RearDialView(context: Context) : View(context) {
     private fun openMainScreenSelector(nowMs: Long) {
         val screens = selectorScreens()
         val idx = screens.indexOf(config.activeMainScreen).coerceAtLeast(0)
+        selectorSessionId++
+        mainScreensRenderer.invalidateSelectorCache()
         selectorOpenFrom = selectorOpenProgress(nowMs)
         selectorOpenTo = 1f
         selectorOpenAt = nowMs
@@ -619,9 +622,11 @@ class RearDialView(context: Context) : View(context) {
     private fun drawMainScreenSelector(canvas: Canvas, openP: Float) {
         val screens = selectorScreens()
         val scroll = currentSelectorFloat(frameNowMs)
-        // The rear selector owns its snapshots until close. Settings previews remain live.
-        val cacheTag = if (interactive) "rear" else {
-            val minuteBucket = System.currentTimeMillis() / 60_000L
+        // Fresh snapshot per selector session and whenever minute, config, or weather changes.
+        val minuteBucket = System.currentTimeMillis() / 60_000L
+        val cacheTag = if (interactive) {
+            "rear|$selectorSessionId|$minuteBucket|${config.hashCode()}|${shownWeather()?.hashCode()}"
+        } else {
             "$minuteBucket|${config.hashCode()}|${shownWeather()?.hashCode()}"
         }
         mainScreensRenderer.drawSelectorOverlay(
@@ -2108,6 +2113,7 @@ class RearDialView(context: Context) : View(context) {
      */
     /** [ease], linear — or, with [held], exactly there: a change a finger is carrying. */
     private fun scrubbed(key: String, target: Float, durationMs: Float, held: Float?): Float {
+        if (renderingStaticClockPreview) return target
         if (held == null) return ease(key, target, durationMs, linear = true)
         legs[key] = Leg(held, held, frameNowMs)
         return held
@@ -2135,6 +2141,7 @@ class RearDialView(context: Context) : View(context) {
          */
         epsilon: Float = 0f,
     ): Float {
+        if (renderingStaticClockPreview) return target
         val leg = legs[key]
         if (leg == null) {
             if (legs.size > 96) {
@@ -2318,6 +2325,54 @@ class RearDialView(context: Context) : View(context) {
             syncTilt()
         }
     private var aodReturnPage = PAGE_READOUT
+
+    /**
+     * Enter AOD immediately as a completely settled, static frame — no wallpaper fade-out,
+     * no ring closing animation, and no notification badge pop-in animation. Used by
+     * Flip-to-peek so the rear display wakes directly into a static AOD state until touched.
+     */
+    fun snapToStaticAod() {
+        if (urgentShowing) return
+        val now = SystemClock.uptimeMillis()
+        val settled = now - maxOf(AOD_FADE_MS, AodBadges.SPAWN_MS + AodBadges.MAX * BADGE_STAGGER_MS) - 1_000L
+        aod = true
+        aodSince = settled
+        aodPeek = false
+        aodSliderShown = false
+        sleepSliderAlpha = 1f
+        sleepBackdropFade = 0f
+        clockRollUntil = 0L
+        faceMorphing = false
+        verticalMoving = false
+        noticeGlowAt = 0L
+        clearWakeBlackoutImmediately()
+        setRingsClosed(true, 0L)
+        if (pager.page != aodReturnPage) pager.jumpTo(aodReturnPage)
+        badgeBorn.clear()
+        badgePlace.clear()
+        badgeLeaving.clear()
+        lastCameraBadgeSlots.clear()
+        val badges = AodBadges.of(history.map { it.pkg })
+        for ((i, b) in badges.withIndex()) {
+            val k = "n:${b.pkg}"
+            badgeBorn[k] = settled
+            badgePlace[k] = AodBadges.place(i, badges.size)
+        }
+        val want = wantCameraSqueezeAt(now)
+        val sqTarget = if (want) 1f else 0f
+        val baseLeft = Panel.CUTOUT_RIGHT.toFloat()
+        val raw = if (want) updateAodBadgeEdges() else null
+        val tLeft = if (want) {
+            if (config.aodNoticePlacement == "cameras") maxOf(baseLeft, aodCameraBadgeRightEdge()) else maxOf(baseLeft, raw!!.first)
+        } else baseLeft
+        val tTop = if (want && config.aodNoticePlacement != "cameras") raw!!.second else 0f
+        val tBottom = if (want && config.aodNoticePlacement != "cameras") raw!!.third else 0f
+        legs["aod:cam-squeeze"] = Leg(sqTarget, sqTarget, settled)
+        legs["aod:edge-left"] = Leg(tLeft, tLeft, settled)
+        legs["aod:edge-top"] = Leg(tTop, tTop, settled)
+        legs["aod:edge-bottom"] = Leg(tBottom, tBottom, settled)
+        invalidate()
+    }
     /** Until when a clock figure is rolling over; the always-on freeze waits for it. */
     private var clockRollUntil = 0L
     private var aodSince = 0L
@@ -2451,7 +2506,6 @@ class RearDialView(context: Context) : View(context) {
     private fun usingCustomMainScreenAod(): Boolean =
         !previewForceClock &&
             config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK &&
-            !(liveSwitched && side.position(frameNowMs) > 0.001f) &&
             snap.position(frameNowMs) <= 0.001f &&
             (pager.page == clockPage || (aod && pager.animating()))
 
@@ -2522,6 +2576,8 @@ class RearDialView(context: Context) : View(context) {
     private fun analogBatteryBand(): RectF? = analogBattery.takeIf { !it.isEmpty }
     private val analogBattery = RectF()
     private val dateBand = RectF()
+    private val unSquashedExtrasBox = RectF()
+    private val unSquashedExtrasTmp = RectF()
     private val dateInkBounds = android.graphics.Rect()
     private val clockGoo = ClockGoo()
 
@@ -2605,6 +2661,7 @@ class RearDialView(context: Context) : View(context) {
         val dateGlass = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.DATE, config.glassOnDateBattery)
         val batteryGlass = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.BATTERY, config.glassOnDateBattery)
         dateBand.setEmpty()
+        unSquashedExtrasTmp.setEmpty()
         if (showDate && dateText != null) {
             val x = lerp(cx - dateW / 2f, rowLeft)
             val base = lerp(DATE_BASELINE, ANALOG_ROW_BASELINE)
@@ -2619,6 +2676,7 @@ class RearDialView(context: Context) : View(context) {
                 base + dateInkBounds.bottom + ROW_CARD_PAD_Y,
             )
             applyElementTransformToBand(dateBand, datePivotX, datePivotY, dDx, dDy, dScale, dRot)
+            unSquashedExtrasTmp.union(dateBand)
             applyAodClockSquashToBand(dateBand, cx)
             val ink = colorFor("date:info", config.infoDateTint)
             val dateGlassDrawn = dateGlass && deferOver(canvas) { c ->
@@ -2688,6 +2746,7 @@ class RearDialView(context: Context) : View(context) {
                 analogBattery.union(pctBand)
             }
             applyElementTransformToBand(analogBattery, batPivotX, batPivotY, bDx, bDy, bScale, bRot)
+            unSquashedExtrasTmp.union(analogBattery)
             applyAodClockSquashToBand(analogBattery, cx)
             val batteryGlassDrawn = batteryGlass && deferOver(canvas) { c ->
                 val savedPaint = extras
@@ -2736,6 +2795,16 @@ class RearDialView(context: Context) : View(context) {
             }
         }
 
+        if (!renderingStaticClockPreview) {
+            val changed = kotlin.math.abs(unSquashedExtrasBox.left - unSquashedExtrasTmp.left) > 1f ||
+                kotlin.math.abs(unSquashedExtrasBox.top - unSquashedExtrasTmp.top) > 1f ||
+                kotlin.math.abs(unSquashedExtrasBox.right - unSquashedExtrasTmp.right) > 1f ||
+                kotlin.math.abs(unSquashedExtrasBox.bottom - unSquashedExtrasTmp.bottom) > 1f
+            if (changed) {
+                unSquashedExtrasBox.set(unSquashedExtrasTmp)
+                animating = true
+            }
+        }
         extras = extrasDate
     }
 
@@ -2822,12 +2891,13 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun applyAodClockSquashToBand(rect: RectF, cx: Float = aodClockCx) {
-        if (rect.isEmpty || (aodSquashDy == 0f && aodSquashScale >= 0.999f)) return
+        if (rect.isEmpty || (aodSquashDx == 0f && aodSquashDy == 0f && aodSquashScale >= 0.999f)) return
         val s = aodSquashScale
+        val px = if (aodSquashPivotX > 0f) aodSquashPivotX else cx
         rect.set(
-            cx + (rect.left - cx) * s,
+            px + (rect.left - px) * s + aodSquashDx,
             aodSquashPivotY + (rect.top - aodSquashPivotY) * s + aodSquashDy,
-            cx + (rect.right - cx) * s,
+            px + (rect.right - px) * s + aodSquashDx,
             aodSquashPivotY + (rect.bottom - aodSquashPivotY) * s + aodSquashDy,
         )
     }
@@ -2944,8 +3014,10 @@ class RearDialView(context: Context) : View(context) {
     private var aodClockCx = Panel.WIDTH / 2f
     private var aodContentLeft = Panel.CUTOUT_RIGHT.toFloat()
     private var aodClockSpan = 0f
+    private var aodSquashDx = 0f
     private var aodSquashDy = 0f
     private var aodSquashScale = 1f
+    private var aodSquashPivotX = 0f
     private var aodSquashPivotY = 0f
 
     /** Whether the band is left out: always on the way into always-on, at rest on the clock page otherwise. */
@@ -3040,7 +3112,6 @@ class RearDialView(context: Context) : View(context) {
     private var noticeGlowColor = 0xFFFFFFFF.toInt()
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val badgeBox = RectF()
-    private val livePillGlow = android.graphics.BlurMaskFilter(7f, android.graphics.BlurMaskFilter.Blur.NORMAL)
 
     /** The colour [pkg]'s icon is mostly of (AodBadges.accent), found once. */
     private fun accentOf(pkg: String): Int = badgeAccents[pkg] ?: run {
@@ -3091,12 +3162,12 @@ class RearDialView(context: Context) : View(context) {
 
     internal fun hasCameraAodBadges(): Boolean {
         if (!config.aodNotices || config.aodNoticePlacement != "cameras") return false
-        return history.isNotEmpty() || (liveSwitched && lives.isNotEmpty())
+        return history.isNotEmpty()
     }
 
     internal fun hasAodBadges(): Boolean {
         if (!config.aodNotices) return false
-        return history.isNotEmpty() || (liveSwitched && lives.isNotEmpty())
+        return history.isNotEmpty()
     }
 
     internal fun aodCameraBadgeRightEdge(): Float {
@@ -3112,8 +3183,7 @@ class RearDialView(context: Context) : View(context) {
 
     private fun updateAodBadgeEdges(): Triple<Float, Float, Float> {
         val baseLeft = Panel.CUTOUT_RIGHT.toFloat()
-        val liveCount = if (liveSwitched) lives.take(LIVE_BADGES).size else 0
-        val count = history.distinctBy { it.pkg }.take(AodBadges.MAX).size + liveCount
+        val count = history.distinctBy { it.pkg }.take(AodBadges.MAX).size
         if (count <= 0 || !config.aodNotices || bottomBadgesHiddenBySlider(frameNowMs)) {
             return Triple(lastBadgeEdgeLeft, lastBadgeEdgeTop, lastBadgeEdgeBottom)
         }
@@ -3152,6 +3222,38 @@ class RearDialView(context: Context) : View(context) {
             }
         }
         return Triple(lastBadgeEdgeLeft, lastBadgeEdgeTop, lastBadgeEdgeBottom)
+    }
+
+    /** Exact padded bounding box of the currently visible AOD notification badges, or null if none are active. */
+    private fun aodNotifAvoidanceBox(): ClockNotifAvoidance.Box? {
+        if (renderingStaticClockPreview || !wantCameraSqueeze()) return null
+        val count = history.distinctBy { it.pkg }.take(AodBadges.MAX).size
+        if (count <= 0 || !config.aodNotices || bottomBadgesHiddenBySlider(frameNowMs)) return null
+        val scaleX = if (width > 0) width.toFloat() / Panel.WIDTH else 1f
+        val scaleY = if (height > 0) height.toFloat() / Panel.HEIGHT else 1f
+        val density = resources.displayMetrics.density
+        if (config.aodNoticePlacement == "cameras") {
+            val right = maxOf(Panel.CUTOUT_RIGHT.toFloat(), aodCameraBadgeRightEdge())
+            return ClockNotifAvoidance.Box(0f, 0f, right, Panel.HEIGHT.toFloat())
+        }
+        val cells = AodBadgePlacement.cells(
+            config.aodNoticePlacement,
+            count,
+            WidgetLayout.SAFE_LEFT,
+            unSquashedClockBandTop(),
+            config.aodNoticeSize,
+            config.aodNoticeOffsetX * density / scaleX.coerceAtLeast(0.01f),
+            config.aodNoticeOffsetY * density / scaleY.coerceAtLeast(0.01f),
+        )
+        if (cells.isEmpty()) return null
+        val visualHalf = AodBadgePlacement.iconSize(config.aodNoticeSize) * 0.5f
+        val padX = 10f + 2f * density / scaleX.coerceAtLeast(0.01f)
+        val padY = 8f + 2f * density / scaleY.coerceAtLeast(0.01f)
+        val left = (cells.minOf { it.x } - visualHalf - padX).coerceAtLeast(0f)
+        val right = (cells.maxOf { it.x } + visualHalf + padX).coerceAtMost(Panel.WIDTH.toFloat())
+        val top = (cells.minOf { it.y } - visualHalf - padY).coerceAtLeast(0f)
+        val bottom = (cells.maxOf { it.y } + visualHalf + padY).coerceAtMost(Panel.HEIGHT.toFloat())
+        return ClockNotifAvoidance.Box(left, top, right, bottom)
     }
 
     private fun wantCameraSqueezeAt(atMs: Long = frameNowMs): Boolean =
@@ -3255,9 +3357,9 @@ class RearDialView(context: Context) : View(context) {
     private var aodCameraBadgeCount = 0
     private val lastCameraBadgeSlots = HashMap<String, AodBadges.Slot>()
 
-    private fun placedBadgeSlot(index: Float, count: Int, live: Boolean, cy: Float, out: Float): AodBadges.Slot {
+    private fun placedBadgeSlot(index: Float, count: Int, cy: Float, out: Float): AodBadges.Slot {
         if (config.aodNoticePlacement == "cameras") {
-            val global = (index + (count - 1) / 2f).toInt().coerceIn(0, (count - 1).coerceAtLeast(0)) + if (live) aodNotificationCount else 0
+            val global = (index + (count - 1) / 2f).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
             val total = aodCameraBadgeCount
             val upper = global % 2 == 0
             val cameraCount = if (upper) (total + 1) / 2 else total / 2
@@ -3265,9 +3367,8 @@ class RearDialView(context: Context) : View(context) {
             return AodBadges.slot(AodBadges.place(global / 2, cameraCount), ring.cx.toFloat(), (if (upper) ring.cyFirst else ring.cySecond).toFloat(), out)
         }
         if (aodBadgeCells.isEmpty()) return AodBadges.slot(index, config.effectiveRingLayout.cx.toFloat(), cy, out)
-        val offset = if (live) aodNotificationCount else 0
         val i = (index + (count - 1) / 2f).toInt().coerceIn(0, (count - 1).coerceAtLeast(0))
-        val cell = aodBadgeCells[(offset + i).coerceIn(0, aodBadgeCells.lastIndex)]
+        val cell = aodBadgeCells[i.coerceIn(0, aodBadgeCells.lastIndex)]
         return AodBadges.Slot(cell.x, cell.y, 0f)
     }
 
@@ -3297,21 +3398,18 @@ class RearDialView(context: Context) : View(context) {
         if (config.aodNoticePlacement == "bottom" && bottomHideT >= 0.996f) return
         val lay = config.effectiveRingLayout
         val notifications = AodBadges.of(history.map { it.pkg })
-        val live = if (liveSwitched) AodBadges.of(lives.map { it.pkg }).take(LIVE_BADGES).map { it.copy(count = 1) } else emptyList()
         aodNotificationCount = notifications.size
-        aodCameraBadgeCount = notifications.size + live.size
+        aodCameraBadgeCount = notifications.size
         aodBadgeCells = if (config.aodNoticePlacement == "cameras") emptyList() else
-            AodBadgePlacement.cells(config.aodNoticePlacement, notifications.size + live.size, WidgetLayout.SAFE_LEFT, unSquashedClockBandTop(), config.aodNoticeSize, config.aodNoticeOffsetX * resources.displayMetrics.density / (width.toFloat() / Panel.WIDTH).coerceAtLeast(0.01f), config.aodNoticeOffsetY * resources.displayMetrics.density / (height.toFloat() / Panel.HEIGHT).coerceAtLeast(0.01f))
+            AodBadgePlacement.cells(config.aodNoticePlacement, notifications.size, WidgetLayout.SAFE_LEFT, unSquashedClockBandTop(), config.aodNoticeSize, config.aodNoticeOffsetX * resources.displayMetrics.density / (width.toFloat() / Panel.WIDTH).coerceAtLeast(0.01f), config.aodNoticeOffsetY * resources.displayMetrics.density / (height.toFloat() / Panel.HEIGHT).coerceAtLeast(0.01f))
         val sliderShown = (1f - bottomHideT).coerceIn(0f, 1f)
         val sliderScale = 1f - 0.30f * bottomHideT
         val sliderDy = 14f * bottomHideT
-        drawBadgeRun(canvas, "n:", notifications, lay.cySecond.toFloat(), leavingAod, live = false, shown = sliderShown, extraScale = sliderScale, extraDy = sliderDy)
-        drawBadgeRun(canvas, "l:", live, lay.cyFirst.toFloat(), leavingAod, live = true, shown = sliderShown, extraScale = sliderScale, extraDy = sliderDy)
+        drawBadgeRun(canvas, "n:", notifications, lay.cySecond.toFloat(), leavingAod, shown = sliderShown, extraScale = sliderScale, extraDy = sliderDy)
     }
 
     /**
-     * One run of always-on's icons, [badges], round the camera at [cy]. [tag] keeps its icons'
-     * comings and goings apart from the other run's (an app may be in both).
+     * One run of always-on's icons, [badges], round the camera at [cy].
      */
     private fun drawBadgeRun(
         canvas: Canvas,
@@ -3319,7 +3417,6 @@ class RearDialView(context: Context) : View(context) {
         badges: List<AodBadges.Badge>,
         cy: Float,
         leavingAod: Boolean,
-        live: Boolean,
         shown: Float = 1f,
         extraScale: Float = 1f,
         extraDy: Float = 0f,
@@ -3348,7 +3445,7 @@ class RearDialView(context: Context) : View(context) {
             val slot = if (previous != null && config.aodNoticePlacement == "cameras") {
                 val originY = if (kotlin.math.abs(previous.y - lay.cyFirst) < kotlin.math.abs(previous.y - lay.cySecond)) lay.cyFirst.toFloat() else lay.cySecond.toFloat()
                 AodBadges.Slot(lay.cx + (previous.x - lay.cx) * m.out, originY + (previous.y - originY) * m.out, previous.turn)
-            } else placedBadgeSlot(was.first, (if (live) LIVE_BADGES else AodBadges.MAX), live, cy, m.out)
+            } else placedBadgeSlot(was.first, AodBadges.MAX, cy, m.out)
             canvas.save()
             canvas.translate(slot.x, slot.y + extraDy)
             canvas.rotate(slot.turn)
@@ -3380,8 +3477,8 @@ class RearDialView(context: Context) : View(context) {
             // The run is centred, the latest at its top: each moves over as one comes or goes.
             val place = AodBadges.place(i, badges.size)
             badgePlace[k] = place
-            val slot = placedBadgeSlot(place, badges.size, live, cy, m.out)
-            if (config.aodNoticePlacement == "cameras") lastCameraBadgeSlots[k] = placedBadgeSlot(place, badges.size, live, cy, 1f)
+            val slot = placedBadgeSlot(place, badges.size, cy, m.out)
+            if (config.aodNoticePlacement == "cameras") lastCameraBadgeSlots[k] = placedBadgeSlot(place, badges.size, cy, 1f)
             val a = (255 * m.alpha * shown).toInt().coerceIn(0, 255)
             canvas.save()
             canvas.translate(slot.x, slot.y + extraDy)
@@ -3391,30 +3488,6 @@ class RearDialView(context: Context) : View(context) {
             icon.alpha = a
             icon.draw(canvas)
             icon.alpha = 255
-            if (live) {
-                // LIVE: where the others carry their number, a little pill of green glass, glowing
-                // (the owner, 2026-11-11: "to signalize they are live"). Still, as always-on is.
-                val h = LIVE_PILL_H
-                val w = LIVE_PILL_W
-                val cx = half * 0.82f
-                val cy = half * 0.82f
-                badgeBox.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
-                badgePaint.style = Paint.Style.FILL
-                badgePaint.maskFilter = livePillGlow
-                badgePaint.color = (LIVE_GREEN and 0x00FFFFFF) or ((0xE0 * a / 255) shl 24)
-                canvas.drawRoundRect(badgeBox, h / 2f, h / 2f, badgePaint)
-                badgePaint.maskFilter = null
-                badgePaint.color = (LIVE_GREEN and 0x00FFFFFF) or ((0xD9 * a / 255) shl 24)
-                canvas.drawRoundRect(badgeBox, h / 2f, h / 2f, badgePaint)
-                // The glass's lit edge, and a glint along its top.
-                badgePaint.style = Paint.Style.STROKE
-                badgePaint.strokeWidth = 1.2f
-                badgePaint.color = 0xFFFFFF or ((0xB0 * a / 255) shl 24)
-                canvas.drawRoundRect(badgeBox, h / 2f, h / 2f, badgePaint)
-                badgePaint.style = Paint.Style.FILL
-                badgePaint.color = 0xFFFFFF or ((0x70 * a / 255) shl 24)
-                canvas.drawRoundRect(badgeBox.left + 3f, badgeBox.top + 2f, badgeBox.right - 3f, badgeBox.top + h * 0.45f, h / 4f, h / 4f, badgePaint)
-            }
             AodBadges.label(b.count)?.let { label ->
                 extras.textSize = BADGE_TEXT
                 extras.textAlign = Paint.Align.CENTER
@@ -3438,136 +3511,13 @@ class RearDialView(context: Context) : View(context) {
         extras.color = ink
     }
 
-    // ---- live activities: the panel of them, in from the right (LiveActivities) -------------
+    // ---- Rear Moments (SnapPanel) shared images, arrival shader, and urgent timer/alarm hook ----
 
-    private var lives: List<LiveActivities.Live> = emptyList()
-    private val side = SideSlide(Panel.WIDTH.toFloat())
-    private val livePager = PanelPager(Panel.HEIGHT.toFloat(), PAGE_SETTLE_MS)
-    private val liveGrounds = HashMap<String, android.graphics.Shader>()
     private val livePictures = object : LinkedHashMap<String, Pair<Long, android.graphics.Bitmap?>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, android.graphics.Bitmap?>>): Boolean = size > 16
     }
     private val livePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val liveBox = RectF()
-    private var liveGesture = false
-    private var liveAxis = 0
-    private var liveDownX = 0f
-    private var liveDownY = 0f
-
-    /** A button pressed on a live activity's card: its notification's key, and which action. */
-    var onLiveAction: ((key: String, action: Int) -> Unit)? = null
-    /** The buttons of the card that is the page now, where they were last drawn, and whose they are. */
-    private val liveButtons = ArrayList<Pair<RectF, Int>>()
-    private var liveButtonsKey = ""
-    /** The button last pressed, and when: it is lit for a moment. */
-    private var livePressed = -1
-    private var livePressedAt = 0L
-
-    // An alarm's slider (LiveActivities.Live.slides): where its track was last drawn, how far
-    // the knob is from the middle (-1 the left end, 1 the right), and what holds or returns it.
-    private val liveSlideTrack = RectF()
-    private val liveTrackBox = RectF()
-    private val liveBox2 = RectF()
-    private val liveMark = android.graphics.Path()
-    private val hourglass = HourglassPainter()
-    private var liveSlideKey = ""
-    private var liveSlideSig = ""
-    // The button beside the slider: whose it is, how far in it is (0 gone, 1 there) and from where
-    // it is going, and what it last showed, to show as it leaves.
-    private var liveSideKey = ""
-    private var liveSideFrom = 0f
-    private var liveSideTo = 0f
-    private var liveSideAt = 0L
-    private var liveSideKind = LiveActivities.SIDE_SPEAKER
-    // How far the button beside the slider is lit (a call on its speaker), 0 to 1, easing both ways.
-    private var liveOnKey = ""
-    private var liveOnFrom = 0f
-    private var liveOnTo = 0f
-    private var liveOnAt = 0L
-    private fun liveOnNow(nowMs: Long): Float {
-        if (liveOnAt == 0L) return liveOnTo
-        val t = (nowMs - liveOnAt) / LIVE_SIDE_MS
-        if (t >= 1f) { liveOnAt = 0L; return liveOnTo }
-        animating = true
-        return liveOnFrom + (liveOnTo - liveOnFrom) * Tween.easeInOut(t.coerceIn(0f, 1f))
-    }
-    private fun liveSideNow(nowMs: Long): Float {
-        if (liveSideAt == 0L) return liveSideTo
-        val t = (nowMs - liveSideAt) / LIVE_SIDE_MS
-        if (t >= 1f) { liveSideAt = 0L; return liveSideTo }
-        animating = true
-        return liveSideFrom + (liveSideTo - liveSideFrom) * Tween.easeInOut(t.coerceIn(0f, 1f))
-    }
-    /** When the card's slider last became another (uptime), 0 for not lately: [liveMorph] runs from it. */
-    private var liveMorphAt = 0L
-    /** How far the change is through, 0 to 1 eased; 1 with none going. */
-    private fun liveMorph(nowMs: Long): Float {
-        if (liveMorphAt == 0L) return 1f
-        val t = (nowMs - liveMorphAt) / LIVE_MORPH_MS
-        if (t >= 1f) { liveMorphAt = 0L; return 1f }
-        animating = true
-        return Tween.easeInOut(t.coerceIn(0f, 1f))
-    }
-    private var liveSlide = 0f
-    private var liveSlideHeld = false
-    private var liveSlideGrabX = 0f
-    private var liveSlideGrabFrom = 0f
-    private var liveSlideBackFrom = 0f
-    private var liveSlideBackAt = 0L
-    private var liveSlideSent = 0L
-    /** Where the knob rests: the middle (0) with an action either side, the left end (-1) with one. */
-    private var liveSlideRest = 0f
-
-    // How far its knob has swollen, 0 to 1, easing both ways: the lock's own (lockPress).
-    private var livePressFrom = 0f
-    private var livePressTo = 0f
-    private var livePressAt = 0L
-    private fun livePress(nowMs: Long): Float {
-        if (livePressAt == 0L) return livePressTo
-        val t = (nowMs - livePressAt).toFloat() / LockSlider.PRESS_MS
-        if (t >= 1f) return livePressTo
-        animating = true
-        return livePressFrom + (livePressTo - livePressFrom) * Tween.easeInOut(t.coerceIn(0f, 1f))
-    }
-
-    private fun liveSlideThumbW() = (liveSlideTrack.height() - 2f * LockSlider.PAD) * LockSlider.THUMB_ASPECT
-    private fun liveSlideTravel() = (liveSlideTrack.width() - 2f * LockSlider.PAD - liveSlideThumbW()) / 2f
-
-    /** Where the knob is now: under the finger, at the end it was carried to, or on its way back to the middle. */
-    private fun liveSlideNow(nowMs: Long): Float {
-        if (liveSlideHeld || liveSlideSent > 0L) return liveSlide
-        if (liveSlideBackAt <= 0L) return liveSlideRest
-        val t = ((nowMs - liveSlideBackAt) / LIVE_SLIDE_BACK_MS).coerceIn(0f, 1f)
-        if (t >= 1f) { liveSlideBackAt = 0L; return liveSlideRest }
-        animating = true
-        return liveSlideRest + (liveSlideBackFrom - liveSlideRest) * (1f - t) * (1f - t)
-    }
-
-    /** A finger down on the knob of the card's slider takes hold of it. */
-    private fun liveSlideGrab(x: Float, y: Float, now: Long): Boolean {
-        if (liveSlideTrack.isEmpty || liveSlideSent > 0L || side.settling || livePager.animating()) return false
-        if (y < liveSlideTrack.top - LockSlider.GRAB_SLOP || y > liveSlideTrack.bottom + LockSlider.GRAB_SLOP) return false
-        val at = liveSlideNow(now)
-        val cx = liveSlideTrack.centerX() + at * liveSlideTravel()
-        if (Math.abs(x - cx) > liveSlideThumbW() / 2f + LockSlider.GRAB_SLOP) return false
-        liveSlide = at; liveSlideHeld = true; liveSlideGrabX = x; liveSlideGrabFrom = at; liveSlideBackAt = 0L
-        return true
-    }
-
-    /** Let go: at an end, that end's action; anywhere else, back to the middle. */
-    private fun liveSlideRelease(now: Long) {
-        liveSlideHeld = false
-        val live = lives.firstOrNull { it.key == liveSlideKey }
-        val end = if (live != null && live.slides) LiveActivities.slideEnd(liveSlide, live.oneWay) else 0
-        if (live != null && end != 0) {
-            liveSlide = end.toFloat()
-            liveSlideSent = now
-            if (live.key == urgentKey) urgentActed = true
-            onLiveAction?.invoke(live.key, if (end < 0) live.slideLeft else live.slideRight)
-        } else {
-            liveSlideBackFrom = liveSlide; liveSlideBackAt = now
-        }
-    }
 
     // ---- a picture shared to the back (SharedPhotos): its card is the picture -----------------
     /** Just shared: the back is to be lit and past its slider. */
@@ -3575,19 +3525,7 @@ class RearDialView(context: Context) : View(context) {
     /** Its card closed here, and how it was left to be looked at: the list on disk keeps up. */
     var onPhotoClosed: ((key: String) -> Unit)? = null
     var onPhotoView: ((key: String, view: SharedPhotos.View) -> Unit)? = null
-    /** How each picture is looked at, by its card's key. */
-    private val photoViews = HashMap<String, SharedPhotos.View>()
-    /** The card whose picture is free to be moved and zoomed (its lock open), or empty. */
-    private var photoFree = ""
-    /** The room the picture has: right of the cameras, the panel's whole height. */
-    private val photoRoom = RectF()
-    // The fingers on a free picture: the first's last place, and how far apart two were.
-    private var photoLastX = 0f
-    private var photoLastY = 0f
-    private var photoSpan = 0f
-    private var photoMoved = false
-
-    fun photoView(key: String, view: SharedPhotos.View) { photoViews[key] = view; snap.view(key, view) }
+    fun photoView(key: String, view: SharedPhotos.View) { snap.view(key, view) }
 
     /** MAGIC SNAP: what is shared to the back, on a panel of its own above the clock page (SnapPanel). */
     private val snap: SnapPanel by lazy {
@@ -3627,58 +3565,6 @@ class RearDialView(context: Context) : View(context) {
     /** Two quick touches on a picture of Rear Moments: its to look closer with, not the back's sleep. */
     fun snapDoubleTap(x: Float, y: Float): Boolean = snap.doubleTap(x, y, SystemClock.uptimeMillis())
     private fun snapOn(): Boolean = !aod && !locked && !ambient && snap.hasItems
-
-    private fun photoHere(): LiveActivities.Live? = lives.getOrNull(livePager.page)?.takeIf { it.photo.isNotEmpty() }
-
-    /** The free picture under the fingers: one drags it, two pinch it. True while it has them. */
-    private fun photoTouch(event: android.view.MotionEvent): Boolean {
-        val live = photoHere()?.takeIf { it.key == photoFree } ?: return false
-        val bmp = pictureOf(live.photo) ?: return false
-        val a = photoRoom
-        var v = SharedPhotos.held(photoViews[live.key] ?: SharedPhotos.View(), bmp.width, bmp.height, a.width(), a.height())
-        when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> { photoLastX = event.x; photoLastY = event.y; photoSpan = 0f; photoMoved = false }
-            android.view.MotionEvent.ACTION_POINTER_DOWN, android.view.MotionEvent.ACTION_POINTER_UP -> {
-                // Another finger down, or one up: measured afresh, so nothing jumps.
-                photoSpan = 0f
-                val keep = if (event.actionMasked == android.view.MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0) 1 else 0
-                photoLastX = event.getX(keep.coerceAtMost(event.pointerCount - 1)); photoLastY = event.getY(keep.coerceAtMost(event.pointerCount - 1))
-                photoMoved = true
-            }
-            android.view.MotionEvent.ACTION_MOVE -> {
-                if (event.pointerCount >= 2) {
-                    val mx = (event.getX(0) + event.getX(1)) / 2f; val my = (event.getY(0) + event.getY(1)) / 2f
-                    val span = Math.hypot((event.getX(0) - event.getX(1)).toDouble(), (event.getY(0) - event.getY(1)).toDouble()).toFloat()
-                    if (photoSpan > 0f && span > 0f) {
-                        // About the point between the fingers: what is under them stays under them.
-                        val px = v.cx * bmp.width + (mx - a.centerX()) / v.scale
-                        val py = v.cy * bmp.height + (my - a.centerY()) / v.scale
-                        val s = v.scale * span / photoSpan
-                        val held = SharedPhotos.held(v.copy(scale = s), bmp.width, bmp.height, a.width(), a.height()).scale
-                        v = SharedPhotos.View(held, (px - (mx - a.centerX()) / held) / bmp.width, (py - (my - a.centerY()) / held) / bmp.height)
-                    }
-                    photoSpan = span
-                    photoLastX = event.getX(0); photoLastY = event.getY(0)
-                    photoMoved = true
-                } else {
-                    val dx = event.x - photoLastX; val dy = event.y - photoLastY
-                    if (Math.abs(event.x - liveDownX) + Math.abs(event.y - liveDownY) > DRAG_SLOP) photoMoved = true
-                    v = v.copy(cx = v.cx - dx / v.scale / bmp.width, cy = v.cy - dy / v.scale / bmp.height)
-                    photoLastX = event.x; photoLastY = event.y
-                }
-                photoViews[live.key] = SharedPhotos.held(v, bmp.width, bmp.height, a.width(), a.height())
-                invalidate()
-            }
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                photoViews[live.key]?.let { onPhotoView?.invoke(live.key, it) }
-                // A touch that went nowhere is a tap: on the lock or the cross, they answer.
-                if (!photoMoved && event.actionMasked == android.view.MotionEvent.ACTION_UP) liveTap(event.x, event.y, SystemClock.uptimeMillis())
-                liveGesture = false
-                invalidate()
-            }
-        }
-        return true
-    }
 
     /** When something shared last arrived (uptime), 0 for not lately: [drawShareArrival] runs from it. */
     private var shareArriveAt = 0L
@@ -3732,7 +3618,7 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private var shareTilt = 0f
-    /** The next thing shared was shared on the back itself (RearActivity.EXTRA_LIVE_SHARE_DIRECT). */
+    /** The next thing shared was shared on the back itself (RearActivity.EXTRA_SNAP_SHARE_DIRECT). */
     var shareDirect = false
     private var shareMetal: android.graphics.RuntimeShader? = null
     private var shareChrome: android.graphics.RuntimeShader? = null
@@ -3828,1252 +3714,29 @@ class RearDialView(context: Context) : View(context) {
         livePaint.alpha = 255
     }
 
-    /** Words shared to the back: "Pinned" and its mark, then the words as large as they fit. */
-    private fun drawPinnedCard(canvas: Canvas, live: LiveActivities.Live, top: Float, here: Boolean) {
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        val left = Panel.CUTOUT_RIGHT + LIVE_PAD
-        val right = w - LIVE_PAD - 14f
-        if (here) { liveButtons.clear(); liveButtonsKey = live.key; liveSlideTrack.setEmpty(); liveSlideKey = "" }
-        livePaint.shader = null
-        // OURS, NOT THE 18 PRO'S (the owner, 2026-11-19: its amber bookmark and "Pinned" were a copy):
-        // the heading is the icon's own star, twice, and "Shared", in the ink the ground asks for —
-        // the ground being the app's violet, as every card's is its app's colour.
-        val my = LIVE_TOP + LIVE_ICON / 2f
-        val ink = liveInkAt(left, right, h / 2f) or (0xFF shl 24)
-        livePaint.style = Paint.Style.FILL
-        livePaint.color = ink
-        // ITS HEAD IS AN APP'S, AS EVERY LIVE CARD'S (the owner, 2026-11-19, in place of the stars):
-        // the icon and name of the app the words were shared out of; this app's own when none is known.
-        val iconOf = live.iconPkg.ifEmpty { live.pkg }
-        iconFor(iconOf)?.let { icon ->
-            icon.setBounds(left.toInt(), LIVE_TOP.toInt(), (left + LIVE_ICON).toInt(), (LIVE_TOP + LIVE_ICON).toInt())
-            icon.alpha = 255
-            icon.draw(canvas)
-        }
-        val nameLeft = left + LIVE_ICON + 16f
-        extras.textAlign = Paint.Align.LEFT
-        extras.textSize = typed(LIVE_NAME)
-        extras.color = ink
-        extras.alpha = 0xE6
-        canvas.drawText(noticeClip(live.app.ifEmpty { "New Rear UI" }, extras, right - nameLeft - 210f), nameLeft, my + LIVE_NAME * 0.34f, extras)
-        extras.alpha = 0xFF
-        // The words: the largest size at which all of them stand in the room, down to a floor; past
-        // that, as many lines as there is room for and the last cut short.
-        val bodyTop = LIVE_TOP + LIVE_ICON + 22f
-        val bodyBottom = h - 34f
-        val room = right - left
-        var size = PINNED_TEXT_MAX
-        var lines: List<String>
-        while (true) {
-            extras.textSize = typed(size)
-            val fit = ((bodyBottom - bodyTop) / (size * PINNED_LINE)).toInt().coerceAtLeast(1)
-            lines = pinnedLines(live.text, room, if (size <= PINNED_TEXT_MIN) fit else 99)
-            if (lines.size <= fit || size <= PINNED_TEXT_MIN) { lines = lines.take(fit); break }
-            size = (size - 4f).coerceAtLeast(PINNED_TEXT_MIN)
-        }
-        val step = size * PINNED_LINE
-        var y = bodyTop + ((bodyBottom - bodyTop - lines.size * step) / 2f).coerceAtLeast(0f)
-        extras.textSize = typed(size)
-        extras.color = ink
-        for (line in lines) { y += step; canvas.drawText(line, left, y - step * 0.24f, extras) }
-        // Its cross, as a picture's.
-        val d = PHOTO_BUTTON
-        liveBox.set(w - 30f - d, h - 26f - d, w - 30f, h - 26f)
-        val pane = config.theme.isGlass && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList() &&
-            drawGlassPane(canvas, liveBox, d / 2f, Glass.TINT, source = liveGroundNode)
-        livePaint.shader = null
-        livePaint.style = Paint.Style.FILL
-        if (!pane) {
-            livePaint.color = 0x99000000.toInt()
-            canvas.drawOval(liveBox, livePaint)
-        }
-        if (here) liveButtons.add(RectF(liveBox.left - 8f, liveBox.top - 8f, liveBox.right + 8f, liveBox.bottom + 8f) to PHOTO_CLOSE)
-        livePaint.color = 0xFFFFFFFF.toInt()
-        livePaint.style = Paint.Style.STROKE
-        livePaint.strokeWidth = 4f
-        livePaint.strokeCap = Paint.Cap.ROUND
-        canvas.drawLine(liveBox.centerX() - 9f, liveBox.centerY() - 9f, liveBox.centerX() + 9f, liveBox.centerY() + 9f, livePaint)
-        canvas.drawLine(liveBox.centerX() + 9f, liveBox.centerY() - 9f, liveBox.centerX() - 9f, liveBox.centerY() + 9f, livePaint)
-        livePaint.style = Paint.Style.FILL
-    }
-
-    /** [text] in lines [room] wide in [extras] as it is set: its own line breaks kept, long lines broken at spaces; no more than [max], the last cut short. */
-    private fun pinnedLines(text: String, room: Float, max: Int): List<String> {
-        val out = ArrayList<String>()
-        for (para in text.trim().split('\n')) {
-            var rest = para.trim()
-            if (rest.isEmpty()) continue
-            while (rest.isNotEmpty()) {
-                if (out.size == max - 1) { out += noticeClip(rest, extras, room); return out }
-                val n = extras.breakText(rest, true, room, null)
-                if (n >= rest.length) { out += rest; break }
-                val cut = rest.lastIndexOf(' ', n).takeIf { it > n / 2 } ?: n
-                out += rest.substring(0, cut).trim()
-                rest = rest.substring(cut).trim()
-            }
-            if (out.size >= max) return out
-        }
-        return out
-    }
-
-    /** A picture's card: the picture in its room, and over it a lock and a cross. */
-    private fun drawPhotoCard(canvas: Canvas, live: LiveActivities.Live, here: Boolean) {
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        val a = photoRoom
-        a.set(Panel.CUTOUT_RIGHT.toFloat(), 0f, w, h)
-        if (here) { liveButtons.clear(); liveButtonsKey = live.key; liveSlideTrack.setEmpty(); liveSlideKey = "" }
-        val bmp = pictureOf(live.photo)
-        livePaint.shader = null
-        livePaint.style = Paint.Style.FILL
-        // BLACK ALL THE WAY TO THE CAMERAS (the owner, 2026-11-19): the picture's bars and the room
-        // beside the lenses are one black, not black bars by the panel's grey ground.
-        livePaint.color = 0xFF000000.toInt()
-        canvas.drawRect(0f, 0f, w, h, livePaint)
-        fun picture(c: Canvas) {
-            if (bmp == null) return
-            val v = SharedPhotos.held(photoViews[live.key] ?: SharedPhotos.View(), bmp.width, bmp.height, a.width(), a.height())
-            c.save()
-            c.clipRect(a)
-            // Black where the picture does not reach (the whole of it shown, it stands in the middle).
-            livePaint.shader = null
-            livePaint.style = Paint.Style.FILL
-            livePaint.color = 0xFF000000.toInt()
-            c.drawRect(a, livePaint)
-            c.translate(a.centerX(), a.centerY())
-            c.scale(v.scale, v.scale)
-            c.translate(-v.cx * bmp.width, -v.cy * bmp.height)
-            c.drawBitmap(bmp, 0f, 0f, livePhotoPaint)
-            c.restore()
-        }
-        picture(canvas)
-        // IN GLASS ITS BUTTONS ARE THE APP'S GLASS BUTTONS (the owner, 2026-11-19): panes that bend
-        // what is behind them — which here is the picture, so the ground they bend has it on it.
-        val glassy = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.LIVE_ACTIVITIES, config.glassOnSliders) && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList()
-        val behind = if (glassy) litGround(canvas, liveGroundNode) { into -> picture(into) } else null
-        // The lock at the bottom right, the cross beside it: on discs dark enough to stand on any
-        // picture. Shut, the picture is as it is and the card turns and slides as any other; open,
-        // one finger moves the picture and two zoom it, until it is shut again.
-        // ITS BUTTONS COME AND GO AT A TOUCH OF THE PICTURE, fading, as a gallery's do.
-        val chrome = if (here) photoChromeNow(frameNowMs) else if (photoChromeTo > 0.5f) 1f else 0f
-        if (chrome <= 0.02f) return
-        val chromeLayer = if (chrome < 0.99f) canvas.saveLayerAlpha(0f, 0f, w, h, (255 * chrome).toInt()) else -1
-        val free = live.key == photoFree
-        val d = PHOTO_BUTTON
-        val by = h - 26f - d
-        var paned = false
-        fun disc(x: Float, id: Int, lit: Boolean): RectF {
-            liveBox.set(x, by, x + d, by + d)
-            paned = glassy && drawGlassPane(canvas, liveBox, d / 2f, if (lit) Glass.THUMB_TINT else Glass.TINT, source = behind ?: liveGroundNode, held = lit)
-            livePaint.shader = null
-            if (!paned) {
-                livePaint.style = Paint.Style.FILL
-                livePaint.color = if (lit) 0xF2FFFFFF.toInt() else 0x99000000.toInt()
-                canvas.drawOval(liveBox, livePaint)
-            }
-            if (here) liveButtons.add(RectF(liveBox.left - 8f, liveBox.top - 8f, liveBox.right + 8f, liveBox.bottom + 8f) to id)
-            return liveBox
-        }
-        val lock = disc(w - 30f - d, PHOTO_LOCK, free)
-        // On glass its mark is white either way (the pane says whether it is held); flat, dark on the lit disc.
-        val ink = if (free && !paned) 0xFF101010.toInt() else 0xFFFFFFFF.toInt()
-        val cx = lock.centerX(); val cy = lock.centerY()
-        livePaint.color = ink
-        livePaint.style = Paint.Style.FILL
-        liveBox2.set(cx - 11f, cy - 2f, cx + 11f, cy + 14f)
-        canvas.drawRoundRect(liveBox2, 4f, 4f, livePaint)
-        livePaint.style = Paint.Style.STROKE
-        livePaint.strokeWidth = 3.5f
-        livePaint.strokeCap = Paint.Cap.ROUND
-        // The shackle: over both sides shut, lifted off one side open.
-        liveBox2.set(cx - 7f, cy - 15f, cx + 7f, cy + 3f)
-        if (free) { canvas.save(); canvas.rotate(-32f, cx - 7f, cy - 2f) }
-        canvas.drawArc(liveBox2, 180f, 180f, false, livePaint)
-        if (free) canvas.restore() else { canvas.drawLine(cx - 7f, cy - 6f, cx - 7f, cy - 2f, livePaint); canvas.drawLine(cx + 7f, cy - 6f, cx + 7f, cy - 2f, livePaint) }
-        val close = disc(w - 30f - d - 14f - d, PHOTO_CLOSE, false)
-        livePaint.color = 0xFFFFFFFF.toInt()
-        livePaint.style = Paint.Style.STROKE
-        livePaint.strokeWidth = 4f
-        canvas.drawLine(close.centerX() - 9f, close.centerY() - 9f, close.centerX() + 9f, close.centerY() + 9f, livePaint)
-        canvas.drawLine(close.centerX() + 9f, close.centerY() - 9f, close.centerX() - 9f, close.centerY() + 9f, livePaint)
-        livePaint.style = Paint.Style.FILL
-        if (chromeLayer != -1) canvas.restoreToCount(chromeLayer)
-        // Not to be pressed while they are all but gone.
-        if (here && chrome < 0.5f) liveButtons.clear()
-    }
-
-    /** A picture's buttons: shown (1) or put away (0), and the fade between. */
-    private var photoChromeFrom = 1f
-    private var photoChromeTo = 1f
-    private var photoChromeAt = 0L
-    private fun photoChromeNow(nowMs: Long): Float {
-        if (photoChromeAt == 0L) return photoChromeTo
-        val t = (nowMs - photoChromeAt) / PHOTO_CHROME_MS
-        if (t >= 1f) { photoChromeAt = 0L; return photoChromeTo }
-        animating = true
-        return photoChromeFrom + (photoChromeTo - photoChromeFrom) * t.coerceIn(0f, 1f)
-    }
-    private fun photoChrome(show: Boolean, nowMs: Long) {
-        val to = if (show) 1f else 0f
-        if (to == photoChromeTo) return
-        photoChromeFrom = photoChromeNow(nowMs); photoChromeTo = to; photoChromeAt = nowMs
-        invalidate()
-    }
-
-    /** A tap on the live panel at rest: on a button, it is pressed. */
-    private fun liveTap(x: Float, y: Float, now: Long): Boolean {
-        if (side.settling || livePager.animating()) return false
-        val hit = liveButtons.firstOrNull { it.first.contains(x, y) }
-        if (hit == null) {
-            // On a picture and not on a button: its buttons go, or come back.
-            if (photoHere() == null) return false
-            photoChrome(photoChromeTo < 0.5f, now)
-            return true
-        }
-        // Not the same button again before the app has had time to answer the last press: pressed
-        // over and over, a call's speaker button ran ahead of its own notification and stuck.
-        if (hit.second == PHOTO_LOCK) {
-            photoFree = if (photoFree == liveButtonsKey) "" else liveButtonsKey
-            invalidate()
-            return true
-        }
-        if (hit.second == PHOTO_CLOSE) {
-            val key = liveButtonsKey
-            if (photoFree == key) photoFree = ""
-            photoViews.remove(key)
-            onPhotoClosed?.invoke(key)
-            removeLive(key)
-            // Closed on purpose: no waiting to see whether it comes back (reapLeaving).
-            liveWaiting[key]?.let { liveWaiting[key] = Leaving(0L, it.out, it.backKey) }
-            return true
-        }
-        if (hit.second == livePressed && now - livePressedAt < LIVE_PRESS_AGAIN_MS) return true
-        livePressed = hit.second; livePressedAt = now
-        if (liveButtonsKey == urgentKey) urgentActed = true
-        onLiveAction?.invoke(liveButtonsKey, hit.second)
-        return true
-    }
-
-    /** The live activities are on: switched on, or shown made-up in the settings' preview ([demoLive]). */
-    private val liveSwitched: Boolean get() = config.liveActivities || liveDemo
-    private var liveDemo = false
-    private var liveDemoLeaving = false
-    private var liveDemoTurnAt = 0L
-
-    /**
-     * THE SETTINGS' PREVIEW ONLY: the live activities' panel in, with made-up cards on it — a
-     * ride, a timer, a download — whatever the switch says, so what the switch is for is seen
-     * beside it (the owner, 2026-11-16). Off: the panel out again, and the cards gone with it.
-     */
-    fun demoLive(on: Boolean) {
-        val now = SystemClock.uptimeMillis()
-        if (on) {
-            liveDemoLeaving = false
-            if (liveDemo && side.heading) return
-            liveDemo = true
-            if (lives.none { it.key.startsWith(DEMO_LIVE) }) {
-                // Apps that are not there, with icons drawn for them (DemoIcon).
-                val ride = 0xFF2F6FEB.toInt(); val timer = 0xFFE8590C.toInt(); val files = 0xFF2F9E44.toInt()
-                icons["${DEMO_LIVE}ride"] = DemoIcon(ride, DemoIcon.Kind.RIDE)
-                icons["${DEMO_LIVE}timer"] = DemoIcon(timer, DemoIcon.Kind.TIMER)
-                icons["${DEMO_LIVE}files"] = DemoIcon(files, DemoIcon.Kind.DOWNLOAD)
-                lives = listOf(
-                    LiveActivities.Live("${DEMO_LIVE}ride", "${DEMO_LIVE}ride", "Ride", "Pick up in 4 min", "B 123 ABC · White Toyota Corolla", progress = 0.35f, color = ride),
-                    LiveActivities.Live("${DEMO_LIVE}timer", "${DEMO_LIVE}timer", "Timer", "Pasta", "Ends at 19:42", timerBase = System.currentTimeMillis() + 9 * 60_000L, countDown = true,
-                        color = timer, actions = listOf("Pause", "Stop"), actionIds = listOf(0, 1), slideLeft = 0, slideRight = 1),
-                    LiveActivities.Live("${DEMO_LIVE}download", "${DEMO_LIVE}files", "Files", "Downloading", "holiday-photos.zip", progress = 0.62f,
-                        color = files, actions = listOf("Cancel"), actionIds = listOf(0), slideRight = 0),
-                ) + lives
-            }
-            livePager.pages = lives.size
-            livePager.jumpTo(0)
-            liveDemoTurnAt = 0L
-            side.show(true, now)
-        } else if (liveDemo && !liveDemoLeaving) {
-            liveDemoLeaving = true
-            side.show(false, now)
-        }
-        invalidate()
-    }
-
-    /**
-     * XIAOMI'S BACK, FROM ITS STRIP DOWN THE RIGHT EDGE, IS THE LIVE PANEL'S WAY IN AND OUT (the
-     * owner, 2026-11-16: "I need to go a bit to the left in order to open that panel"). That
-     * strip is Xiaomi's window, over ours: a finger landing on it never reaches this view, and
-     * nothing of ours can switch it off (its own launcher, guide and games only). What does reach
-     * us is the Back it sends at the lift — so a swipe in from the very edge brings the panel in,
-     * and one more takes it out. False where the live panel may not come.
-     */
+    /** Edge Back closes Rear Moments if open. */
     fun edgeBack(): Boolean {
         if (snap.open) { snap.close(SystemClock.uptimeMillis()); return true }
-        if (!liveOn()) return false
-        side.show(!side.heading, SystemClock.uptimeMillis())
-        invalidate()
-        return true
+        return false
     }
 
-    /** A live activity as its notification has it now: its card comes, or changes. */
-    fun showLive(live: LiveActivities.Live) {
-        if (live.key.isEmpty()) return
-        // What is shared to the back is not a live activity: it goes to its own panel (SnapPanel).
-        if (live.photo.isNotEmpty() || live.pinned) {
-            val now = SystemClock.uptimeMillis()
-            if (live.showNow) {
-                // From the front, the card comes out after the front's has gone in; shared on the
-                // back itself, there is no front card to wait for.
-                shareArriveAt = now - if (shareDirect) SHARE_DELAY_MS else 0L
-                onShowNow?.invoke()
-                // Under it, the clock page: where it is put away to.
-                if (!aod && pager.page != clockPage) pager.goTo(clockPage, now)
-            }
-            shareDirect = false
-            snap.show(live, live.showNow, now)
-            invalidate()
-            return
-        }
-        // BACK WHILE IT WAS LEAVING: its notification was taken down and put up again as another
-        // (an alarm snoozed: the clock's ringing one goes, "Snoozed until 21:36" comes under the
-        // same key). The panel was already moving off it — it turns back, and the card is what it
-        // has become, in place (the owner, 2026-11-16).
-        val returning = liveLeaving.remove(live.key)
-        // Back before the panel had moved: nothing to turn back from.
-        val moved = returning && liveWaiting.remove(live.key) == null
-        val came = live.urgent && lives.none { it.key == live.key && it.urgent }
-        if (came && urgentKey.isEmpty()) {
-            // What the panel was showing, to go back to when it is over with nobody answering.
-            urgentKey = live.key
-            urgentActed = false
-            urgentSideIn = side.heading
-            urgentPageKey = lives.getOrNull(livePager.page)?.key.orEmpty()
-        }
-        lives = LiveActivities.with(lives, live)
-        if (came && urgentKey == live.key) {
-            onUrgent?.invoke(live.wasDark)
-            toUrgent()
-        }
-        if ((live.photo.isNotEmpty() || live.pinned) && live.showNow && config.liveActivities) {
-            // From the front, the card comes out after the front's has gone in; shared on the back
-            // itself, there is no front card to wait for.
-            shareArriveAt = SystemClock.uptimeMillis() - if (shareDirect) SHARE_DELAY_MS else 0L
-            shareDirect = false
-            photoChromeFrom = 1f; photoChromeTo = 1f; photoChromeAt = 0L
+    /** Show a shared photo or pinned note in Rear Moments (SnapPanel). */
+    fun showSnap(item: SnapPanel.Item) {
+        if (item.key.isEmpty()) return
+        val now = SystemClock.uptimeMillis()
+        if (item.showNow) {
+            shareArriveAt = now - if (shareDirect) SHARE_DELAY_MS else 0L
             onShowNow?.invoke()
-            val now = SystemClock.uptimeMillis()
-            livePager.pages = lives.size
-            lives.indexOfFirst { it.key == live.key }.takeIf { it >= 0 }?.let { livePager.goTo(it, now) }
-            if (!side.heading) side.show(true, now)
+            if (!aod && pager.page != clockPage) pager.goTo(clockPage, now)
         }
-        if (moved && liveOn()) {
-            val now = SystemClock.uptimeMillis()
-            livePager.pages = lives.size
-            lives.indexOfFirst { it.key == live.key }.takeIf { it >= 0 }?.let { livePager.goTo(it, now) }
-            if (!side.heading) side.show(true, now)
-        }
+        shareDirect = false
+        snap.show(item, item.showNow, now)
         invalidate()
     }
 
-    // An alarm ringing or a call coming in has the back (LiveActivities.Live.urgent): whose it
-    // is, whether its slider or a button was used here, and what the panel showed before.
-    private var urgentKey = ""
-    private var urgentActed = false
-    private var urgentSideIn = false
-    private var urgentPageKey = ""
-    /** One has come: the back is to be lit and past its slider. Whether it was dark. */
+    /** An external alarm or timer is ringing: the back wakes and clears the slider. */
     var onUrgent: ((wasDark: Boolean) -> Unit)? = null
-    /** It is over. [answered]: by its slider or a button here; else it ran out, or was answered elsewhere. */
-    var onUrgentGone: ((answered: Boolean) -> Unit)? = null
-    val urgentShowing: Boolean get() = urgentKey.isNotEmpty() || widgetsRenderer.isAnyRinging(config)
-
-    /** The live activities' panel in, on the card of the alarm or call that has the back. */
-    private fun toUrgent() {
-        val i = lives.indexOfFirst { it.key == urgentKey }
-        if (i < 0 || !liveSwitched) return
-        val now = SystemClock.uptimeMillis()
-        // MAGIC SNAP IS OVER THE LIVE PANEL, and takes its touches: left down, a call rang under a
-        // shared picture with nothing to answer it by (the owner, 2026-11-22). It is put away.
-        if (snap.open) snap.close(now)
-        livePager.pages = lives.size
-        livePager.goTo(i, now)
-        if (!side.heading) side.show(true, now)
-    }
-
-    /** Its notification has gone: so has its card. */
-    fun removeLive(key: String) {
-        if (snap.has(key)) { snap.remove(key); return }
-        val i = lives.indexOfFirst { it.key == key }
-        if (i < 0 || key in liveLeaving) return
-        val now = SystemClock.uptimeMillis()
-        val urgent = key == urgentKey
-        val asWas = urgent && !urgentActed
-        if (urgent) urgentKey = ""
-        // IT GOES NICELY (the owner, 2026-11-16), where its card is the one being looked at: to
-        // the card after it, or before; with no other, the panel slides back out to the page it
-        // was pulled in over — and only then is the card taken away. An alarm or call that
-        // nobody answered here goes back to what the panel showed before it.
-        val shown = liveOn() && side.heading && livePager.page == i
-        if (!shown) {
-            dropLive(key)
-        } else {
-            // NOT YET. The clock takes an alarm's notification down and puts "Snoozed until" up in
-            // its place a moment later, and the panel had set off for the page behind and come
-            // back — half a second of the clock page in the middle of a snooze (the owner,
-            // 2026-11-16). It waits [LIVE_LEAVE_WAIT_MS] to see whether the card comes back
-            // (showLive), and only then goes (reapLeaving).
-            liveLeaving.add(key)
-            liveWaiting[key] = Leaving(now, asWas && !urgentSideIn, if (asWas) urgentPageKey else "")
-        }
-        if (urgent) onUrgentGone?.invoke(urgentActed)
-        invalidate()
-    }
-
-    /** The cards whose notifications have gone, still drawn while the panel moves off them. */
-    private val liveLeaving = HashSet<String>()
-    /** Those of them still standing where they were, to see whether they come back: since when, and where the panel goes when they have not. */
-    private class Leaving(val at: Long, val out: Boolean, val backKey: String)
-    private val liveWaiting = HashMap<String, Leaving>()
-
-    /** The wait is over for [key]'s card: the panel moves off it. */
-    private fun leaveLive(key: String, how: Leaving, now: Long) {
-        val i = lives.indexOfFirst { it.key == key }
-        if (i < 0) return
-        val back = if (how.backKey.isNotEmpty()) lives.indexOfFirst { it.key == how.backKey && it.key != key } else -1
-        val others = lives.count { it.key !in liveLeaving }
-        when {
-            how.out || others == 0 -> side.show(false, now)
-            back >= 0 -> livePager.goTo(back, now)
-            i + 1 < lives.size -> livePager.goTo(i + 1, now)
-            else -> livePager.goTo(i - 1, now)
-        }
-    }
-
-    /** [key]'s card out of the list, the page that is showing left the one it is. */
-    private fun dropLive(key: String) {
-        liveLeaving.remove(key)
-        liveWaiting.remove(key)
-        val i = lives.indexOfFirst { it.key == key }
-        if (i < 0) return
-        val page = livePager.page
-        lives = lives.filterNot { it.key == key }
-        livePager.pages = maxOf(1, lives.size)
-        if (i < page) livePager.jumpTo(page - 1)
-    }
-
-    /** The cards that were leaving and have been left: the panel out, or at rest on another. */
-    private fun reapLeaving() {
-        if (liveLeaving.isEmpty()) return
-        val out = !liveOn() || (!side.heading && !side.settling && !side.dragging)
-        for (key in liveLeaving.toList()) {
-            val i = lives.indexOfFirst { it.key == key }
-            val waiting = liveWaiting[key]
-            if (waiting != null && i >= 0 && !out) {
-                // Still to see whether it comes back; then on its way.
-                if (frameNowMs - waiting.at < LIVE_LEAVE_WAIT_MS) continue
-                liveWaiting.remove(key)
-                leaveLive(key, waiting, frameNowMs)
-                continue
-            }
-            if (i < 0 || out || (!livePager.animating() && livePager.page != i)) dropLive(key)
-        }
-        animating = true
-    }
-
-    /** Whether the live activities' panel may be brought in: switched on, the page awake and whole. */
-    /** The live activities' panel is the one showing: in, or most of the way, with something on it. */
-    val liveShowing: Boolean
-        get() = liveOn() && lives.isNotEmpty() && side.position(SystemClock.uptimeMillis()) > 0.5f
-
-    private fun liveOn(): Boolean = liveSwitched && !aod && !locked && !ambient
-
-    /**
-     * A finger on the live activities' panel while it is in: across takes it out again, up and
-     * down turns its pages. False when it is not in, and the page under it has the finger.
-     */
-    private fun liveTouch(event: android.view.MotionEvent): Boolean {
-        val now = SystemClock.uptimeMillis()
-        if (liveGesture && liveAxis == 4 && event.actionMasked != android.view.MotionEvent.ACTION_DOWN) return photoTouch(event)
-        when (event.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> {
-                liveGesture = liveOn() && side.position(now) > 0.5f && !side.dragging
-                if (!liveGesture) return false
-                liveAxis = 0
-                liveDownX = event.x; liveDownY = event.y
-                // A picture whose lock is open has them, and the panel neither turns nor slides.
-                if (photoFree.isNotEmpty() && photoHere()?.key != photoFree) photoFree = ""
-                if (photoFree.isNotEmpty() && !side.settling && !livePager.animating()) { liveAxis = 4; return photoTouch(event) }
-                if (liveSlideGrab(event.x, event.y, now)) { liveAxis = 3; invalidate(); return true }
-                livePager.onDown(event.y, now)
-                return true
-            }
-            android.view.MotionEvent.ACTION_MOVE -> {
-                if (!liveGesture) return false
-                if (liveAxis == 3) {
-                    val t = liveSlideTravel()
-                    if (t > 0f) liveSlide = (liveSlideGrabFrom + (event.x - liveSlideGrabX) / t).coerceIn(-1f, 1f)
-                    invalidate()
-                    return true
-                }
-                val dx = Math.abs(event.x - liveDownX)
-                val dy = Math.abs(event.y - liveDownY)
-                if (liveAxis == 0 && maxOf(dx, dy) >= DRAG_SLOP) {
-                    liveAxis = if (dx > dy) 1 else 2
-                    if (liveAxis == 1) side.grab(liveDownX, now)
-                }
-                if (liveAxis == 1) side.drag(event.x, now)
-                else if (liveAxis == 2 && livePager.enabled()) livePager.onMove(event.y, now)
-                invalidate()
-                return true
-            }
-            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                if (!liveGesture) return false
-                if (liveAxis == 3) { liveSlideRelease(now); liveGesture = false; invalidate(); return true }
-                if (liveAxis == 1) side.release(event.x, now)
-                livePager.onUp(now)
-                if (liveAxis == 0 && event.actionMasked == android.view.MotionEvent.ACTION_UP) liveTap(event.x, event.y, now)
-                liveGesture = false
-                invalidate()
-                return true
-            }
-        }
-        return liveGesture
-    }
-
-    /**
-     * The live activities' panel, as far in from the right as it is: one card a page, up and
-     * down. With something live and the panel out, a small bar at the right edge says so.
-     */
-    private enum class LivePart { ALL, GROUND, CARDS }
-
-    /**
-     * The colour the panel's ground is made of now: the card's app's, run to the next one's as the
-     * cards turn — and with nothing live, none: the same flowing ground in white, grey and black
-     * (the owner, 2026-11-12: not a black panel).
-     */
-    private fun liveGroundNow(off: Float, h: Float): Int {
-        if (lives.isEmpty()) return LIVE_GROUND_PLAIN
-        val at = (off / h).coerceIn(0f, (lives.size - 1).toFloat())
-        val first = at.toInt().coerceIn(0, lives.size - 1)
-        val next = (first + 1).coerceAtMost(lives.size - 1)
-        return blended(liveColour(lives[first]), liveColour(lives[next]), at - first)
-    }
-
-    private fun drawLivePanel(canvas: Canvas, part: LivePart = LivePart.ALL) {
-        if (!liveSwitched) return
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        side.at(frameNowMs)
-        livePager.advance(frameNowMs)
-        reapLeaving()
-        // The preview's made-up cards turn by themselves, one every [DEMO_LIVE_TURN_MS], round
-        // and round (the owner, 2026-11-16).
-        if (liveDemo && !liveDemoLeaving && lives.size > 1) {
-            animating = true
-            if (liveDemoTurnAt == 0L) liveDemoTurnAt = frameNowMs
-            if (frameNowMs - liveDemoTurnAt >= DEMO_LIVE_TURN_MS && !livePager.animating() && !side.settling) {
-                liveDemoTurnAt = frameNowMs
-                livePager.goTo((livePager.page + 1) % lives.size, frameNowMs, if (livePager.page == lives.size - 1) PAGE_SETTLE_MS * 1.4f else 0f)
-            }
-        }
-        // The preview's made-up cards, once the panel has slid out with them on it.
-        if (liveDemoLeaving && !side.heading && !side.settling) {
-            liveDemoLeaving = false
-            liveDemo = false
-            lives = lives.filterNot { it.key.startsWith(DEMO_LIVE) }
-        }
-        val p = liveIn()
-        if (side.settling || side.dragging) animating = true
-        if (part == LivePart.GROUND) {
-            // Over the whole panel where it is, as much of it as the panel is in.
-            if (p <= 0.001f) return
-            val layer = canvas.saveLayerAlpha(0f, 0f, w, h, (255 * p).toInt().coerceIn(0, 255))
-            livePaint.shader = null
-            livePaint.style = Paint.Style.FILL
-            livePaint.color = 0xFF000000.toInt()
-            canvas.drawRect(0f, 0f, w, h, livePaint)
-            run {
-                val colour = liveGroundNow(livePager.advance(frameNowMs), h)
-                val seconds = (frameNowMs % 3_600_000L) / 1000f
-                val ground = LiveGround.frame(w, h, colour, seconds, LIVE_GROUND_SEED)
-                if (ground != null) canvas.drawRect(0f, 0f, w, h, ground)
-                else { livePaint.color = scaled(colour, 0.22f); canvas.drawRect(0f, 0f, w, h, livePaint) }
-            }
-            canvas.restoreToCount(layer)
-            return
-        }
-        val bare = part == LivePart.CARDS
-        if (p <= 0.001f) {
-            // Something is live: a bar at the right edge, where the swipe starts.
-            if (lives.isNotEmpty() && liveOn()) {
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                livePaint.color = (accentOf(lives.first().pkg) and 0x00FFFFFF) or (0xCC shl 24)
-                canvas.drawRoundRect(w - LIVE_MARK_W - 4f, h / 2f - LIVE_MARK_H / 2f, w - 4f, h / 2f + LIVE_MARK_H / 2f, LIVE_MARK_W / 2f, LIVE_MARK_W / 2f, livePaint)
-            }
-            return
-        }
-        livePager.pages = maxOf(1, lives.size)
-        val off = livePager.advance(frameNowMs)
-        if (livePager.animating()) animating = true
-        // WHAT IS GLASS ON THE CARDS BENDS THE CARDS TOO, not only the ground (the owner,
-        // 2026-11-12: "i can't see the text behind, thru these glass arrows"). So the cards are
-        // drawn into a picture of their own, the arrows held back; that picture on the ground is
-        // what the arrows bend, drawn after it and over it.
-        if (bare && config.theme.isGlass && canvas is android.graphics.RecordingCanvas) {
-            pendingArrows.clear()
-            liveCardsNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-            val cards = liveCardsNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-            arrowDefer = true
-            try { drawLiveCards(cards, p, off, bare) } finally { arrowDefer = false; liveCardsNode.endRecording() }
-            liveBackNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-            val back = liveBackNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-            try {
-                if (liveGroundNode.hasDisplayList()) back.drawRenderNode(liveGroundNode)
-                back.drawRenderNode(liveCardsNode)
-            } finally {
-                liveBackNode.endRecording()
-            }
-            canvas.drawRenderNode(liveCardsNode)
-            for (a in pendingArrows) {
-                canvas.save()
-                canvas.concat(a.matrix)
-                drawLiveArrow(canvas, a.key, a.picture, a.box, a.ink, liveBackNode)
-                canvas.restore()
-            }
-            pendingArrows.clear()
-        } else {
-            drawLiveCards(canvas, p, off, bare)
-        }
-    }
-
-    private class PendingArrow(
-        val matrix: android.graphics.Matrix, val box: android.graphics.RectF,
-        val key: String, val picture: android.graphics.Bitmap, val ink: Int,
-    )
-    private val pendingArrows = ArrayList<PendingArrow>(2)
-    private var arrowDefer = false
-    private val liveCardsNode = android.graphics.RenderNode("live-cards")
-    private val liveBackNode = android.graphics.RenderNode("live-ground-and-cards")
-
-    /** The live panel's cards, as far in as [p], turned to [off]: with their ground under them unless [bare]. */
-    private fun drawLiveCards(canvas: Canvas, p: Float, off: Float, bare: Boolean) {
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        canvas.save()
-        canvas.translate((1f - p) * w, 0f)
-        canvas.clipRect(0f, 0f, w, h)
-        livePaint.shader = null
-        livePaint.style = Paint.Style.FILL
-        livePaint.color = 0xFF000000.toInt()
-        if (!bare) canvas.drawRect(0f, 0f, w, h, livePaint)
-        val keepSize = extras.textSize; val keepAlign = extras.textAlign; val keepColor = extras.color
-        run {
-            // ONE GROUND FOR THE PANEL, NOT ONE A CARD (the owner, 2026-11-11): from one card to the
-            // next the ground stays where it is and its colour runs from the one app's to the
-            // other's; only what the cards say slides. With nothing live it is the same ground
-            // with no colour in it (liveGroundNow).
-            val colour = liveGroundNow(off, h)
-            liveGroundColour = colour
-            liveGroundSeconds = (frameNowMs % 3_600_000L) / 1000f
-            val ground = LiveGround.frame(w, h, colour, liveGroundSeconds, LIVE_GROUND_SEED)
-            ground?.let { liveProbe.ask(it, frameNowMs) }
-            // The ground by itself, for what is glass on the cards to bend (drawLiveArrow).
-            if (config.theme.isGlass && canvas is android.graphics.RecordingCanvas) {
-                liveGroundNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-                val g = liveGroundNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-                try {
-                    if (ground != null) g.drawRect(0f, 0f, w, h, ground) else g.drawColor(scaled(colour, 0.22f))
-                } finally {
-                    liveGroundNode.endRecording()
-                }
-            }
-            if (ground != null) {
-                if (!bare) canvas.drawRect(0f, 0f, w, h, ground)
-                animating = true
-            } else if (!bare) {
-                livePaint.color = scaled(colour, 0.22f)
-                canvas.drawRect(0f, 0f, w, h, livePaint)
-            }
-            if (lives.isEmpty()) {
-                val cx = (Panel.CUTOUT_RIGHT + w) / 2f
-                extras.textSize = typed(24f)
-                extras.textAlign = Paint.Align.CENTER
-                extras.color = liveInkAt(cx - 130f, cx + 130f, h / 2f) or (0xFF shl 24)
-                extras.alpha = 0xB0
-                canvas.drawText("No live activities", cx, h / 2f + 8f, extras)
-                extras.alpha = 0xFF
-            }
-            // (What is shared arrives on its own panel now: SnapPanel.)
-            val landing = -1
-            if (landing != -2) {
-                for ((i, live) in lives.withIndex()) {
-                    val top = i * h - off
-                    if (top <= -h || top >= h) continue
-                    canvas.save()
-                    canvas.translate(0f, top)
-                    drawLiveCard(canvas, live, top, here = i == livePager.page)
-                    canvas.restore()
-                }
-            }
-
-            // Which page of how many, down the right edge.
-            if (lives.size > 1) {
-                val at = off / h
-                for (i in lives.indices) {
-                    val near = (1f - Math.abs(i - at)).coerceIn(0f, 1f)
-                    livePaint.color = liveInkAt(w - 30f, w - 6f, h / 2f) or ((70 + (185 * near).toInt()) shl 24)
-                    canvas.drawCircle(w - 18f, h / 2f + (i - (lives.size - 1) / 2f) * 16f, 3.5f, livePaint)
-                }
-            }
-        }
-        extras.textSize = keepSize; extras.textAlign = keepAlign; extras.color = keepColor
-        canvas.restore()
-    }
-
-    /**
-     * One live activity's card, a page of the panel, at the canvas's origin.
-     *
-     * THREE BANDS. Across the top, who it is: the app's icon and name, and the time.
-     * In the middle, what it says, large: the title on up to two lines and a line or two under
-     * it, the block standing in the middle of the room it has. Along the bottom, how far along:
-     * a timer's figures, a progress with a bead at its head, and the notification's own
-     * picture (a turn's arrow) at the right — big, in the middle, when there is no progress to
-     * stand beside. The ground under it is the panel's (drawLivePanel), not the card's.
-     */
-    private fun drawLiveCard(canvas: Canvas, live: LiveActivities.Live, top: Float, here: Boolean = false) {
-        if (live.photo.isNotEmpty()) { drawPhotoCard(canvas, live, here); return }
-        if (live.pinned) { drawPinnedCard(canvas, live, top, here); return }
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        val accent = liveColour(live)
-        // WHAT IS WRITTEN AND DRAWN ON IT GOES BY HOW LIGHT THE GROUND IS (the owner, 2026-11-11):
-        // white on a dark ground, black on a light one, crossing over between.
-        // EACH PIECE BY THE GROUND IT STANDS ON, not one ink for the card (the owner, 2026-11-11):
-        // the ground is lighter in some places than others and moves, so the name, the title,
-        // the lines under it and the bottom band each ask how light it is under them. [ink] is
-        // the piece's being drawn now.
-        var ink = 0xFFFFFF
-        fun inked(alpha: Int) = ink or (alpha shl 24)
-        fun inkFor(l: Float, r: Float, y: Float) { ink = liveInkAt(l, r, y + top) }
-        livePaint.shader = null
-        livePaint.style = Paint.Style.FILL
-        val left = Panel.CUTOUT_RIGHT + LIVE_PAD
-        val right = w - LIVE_PAD - 14f
-
-        // ---- who: the app, the time ----
-        val iconOf = live.iconPkg.ifEmpty { live.pkg }
-        iconFor(iconOf)?.let { icon ->
-            icon.setBounds(left.toInt(), LIVE_TOP.toInt(), (left + LIVE_ICON).toInt(), (LIVE_TOP + LIVE_ICON).toInt())
-            icon.alpha = 255
-            icon.draw(canvas)
-        }
-        val nameLeft = left + LIVE_ICON + 16f
-        extras.textAlign = Paint.Align.LEFT
-        // As tall as the icon it stands beside (the owner, 2026-11-11: it was small).
-        extras.textSize = typed(LIVE_NAME)
-        inkFor(nameLeft, nameLeft + 260f, LIVE_TOP + LIVE_ICON / 2f)
-        extras.color = inked(0xE6)
-        // Beside the icon, level with its middle. No "LIVE" mark here (the owner, 2026-11-11): the
-        // card being on this panel says it.
-        canvas.drawText(noticeClip(live.app, extras, right - nameLeft - 210f), nameLeft, LIVE_TOP + LIVE_ICON / 2f + LIVE_NAME * 0.34f, extras)
-
-        // ---- how far along: what the bottom band holds ----
-        val hasBar = live.progress >= 0f || live.indeterminate
-        val timer = if (live.timerBase > 0L) LiveActivities.timer(live.timerBase, live.countDown, System.currentTimeMillis()) else null
-        if (timer != null) animating = true
-        // A PHOTOGRAPH IS NOT AN ARROW (the owner, 2026-11-12, of Bolt's car): it stands on the
-        // progress bar at the right, whole, at about its own size — tried first behind everything
-        // and partly off the card, then moved up here. A picture in one flat white (a turn's
-        // arrow) keeps its place among the words, as before.
-        val shot = pictureOf(live.picture)
-        val photo = shot != null && !liveIsMono(shot)
-        val photoH = if (shot != null && photo) shot.height.toFloat().coerceIn(h * LIVE_PHOTO_MIN, h * LIVE_PHOTO_MAX) else 0f
-        val photoW = if (shot != null && photo) photoH * shot.width / shot.height else 0f
-        val picture = if (photo) null else shot
-        // ITS BUTTONS ALONG THE VERY BOTTOM, and everything else that much higher.
-        val over = live.slides && live.topActions.isNotEmpty()
-        val lift = (if (live.slides) LIVE_SLIDE_H + LIVE_ACTION_GAP else if (live.actions.isEmpty()) 0f else LIVE_ACTION_H + LIVE_ACTION_GAP) +
-            if (over) LIVE_TOP_H + LIVE_ACTION_GAP else 0f
-        val barY = h - LIVE_BAR_BOTTOM - lift
-        if (here) {
-            liveButtons.clear(); liveButtonsKey = live.key
-            // Another card's slider, or this one's become another (a call answered: two ends, then one).
-            val sig = if (live.slides) "${live.key}|${live.slideLeft}|${live.slideRight}" else ""
-            val rest = if (live.oneWay) -1f else 0f
-            if (sig != liveSlideSig) {
-                if (live.slides && live.key == liveSlideKey && sig.isNotEmpty() && liveSlideSig.startsWith(live.key + "|")) {
-                    // THE SAME CARD'S SLIDER BECOME ANOTHER, SMOOTHLY (the owner, 2026-11-16, of a
-                    // call answered): the knob goes from where it was carried to where the new
-                    // one's rests, the new words come up, and the button beside it comes in.
-                    liveSlideBackFrom = liveSlideNow(frameNowMs)
-                    liveSlideBackAt = frameNowMs
-                    liveMorphAt = frameNowMs
-                } else { liveSlide = 0f; liveSlideBackAt = 0L; liveMorphAt = 0L }
-                liveSlideHeld = false; liveSlideSent = 0L; liveSlideSig = sig
-            }
-            liveSlideRest = rest
-            liveSlideKey = if (live.slides) live.key else ""
-            if (!live.slides) liveSlideTrack.setEmpty()
-        }
-        if (over) {
-            // PLAIN BUTTONS OVER THE SLIDER, small, from the left: a call's "Dismiss".
-            val bottom = h - LIVE_ACTION_BOTTOM - LIVE_SLIDE_H - LIVE_ACTION_GAP
-            extras.textSize = typed(LIVE_TOP_TEXT)
-            extras.textAlign = Paint.Align.CENTER
-            var x = left
-            for ((i, name) in live.topActions.withIndex()) {
-                val wide = (extras.measureText(name) + 44f).coerceAtMost((right - left) / 2f)
-                liveBox.set(x, bottom - LIVE_TOP_H, x + wide, bottom)
-                inkFor(liveBox.left, liveBox.right, liveBox.centerY())
-                val id = live.topActionIds.getOrElse(i) { -1 }
-                val lit = here && id == livePressed && frameNowMs - livePressedAt < LIVE_ACTION_LIT_MS
-                if (lit) animating = true
-                val pane = config.theme.isGlass && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList() &&
-                    drawGlassPane(canvas, liveBox, LIVE_TOP_H / 2f, reactive(Glass.TINT, liveBox), source = liveGroundNode, held = lit)
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                if (!pane) {
-                    livePaint.color = inked(if (lit) 0x66 else 0x26)
-                    canvas.drawRoundRect(liveBox, LIVE_TOP_H / 2f, LIVE_TOP_H / 2f, livePaint)
-                }
-                extras.color = inked(0xF2)
-                canvas.drawText(noticeClip(name, extras, wide - 28f), liveBox.centerX(), liveBox.centerY() + LIVE_TOP_TEXT * 0.34f, extras)
-                // Not "id >= 0": the call's Silence is a button of ours, numbered below 0 (LiveActivities.SILENCE).
-                if (here && id != -1) liveButtons.add(RectF(liveBox) to id)
-                x += wide + LIVE_ACTION_GAP
-            }
-            extras.textAlign = Paint.Align.LEFT
-        }
-        if (live.slides) {
-            // ITS SLIDER: the lock's own. Two actions: the knob in the middle and an end either
-            // side, what each does written at it, going out as the knob comes over it. One: the
-            // knob at the left and what it does written along the track, as the lock's is.
-            val bottom = h - LIVE_ACTION_BOTTOM
-            // A BUTTON BESIDE IT, at the far right: a round one, an icon and no word (a call's
-            // speaker). Lit while what it switches is on.
-            val morph = if (here) liveMorph(frameNowMs) else 1f
-            // IT COMES AND GOES SLIDING (the owner, 2026-11-16): gone, it slides off to the right and
-            // fades while the slider lengthens over the room it leaves; come, the other way.
-            val sideWant = if (live.sideAction != -1) 1f else 0f
-            if (here) {
-                if (liveSideKey != live.key) { liveSideKey = live.key; liveSideFrom = sideWant; liveSideTo = sideWant; liveSideAt = 0L }
-                else if (sideWant != liveSideTo) { liveSideFrom = liveSideNow(frameNowMs); liveSideTo = sideWant; liveSideAt = frameNowMs }
-                if (live.sideAction != -1) liveSideKind = live.sideKind
-            }
-            val sideT = if (here) liveSideNow(frameNowMs) else sideWant
-            val sideW = (LIVE_SLIDE_H + LIVE_ACTION_GAP) * sideT
-            if (sideT > 0.02f) {
-                val away = (1f - sideT) * (LIVE_SLIDE_H + LIVE_ACTION_GAP)
-                liveBox.set(right - LIVE_SLIDE_H + away, bottom - LIVE_SLIDE_H, right + away, bottom)
-                inkFor(liveBox.left, liveBox.right, liveBox.centerY())
-                // ON AND OFF UNLIKE EACH OTHER (the owner, 2026-11-16: "too similar"). On: a full
-                // disc of the ink, the speaker dark on it with its waves. Off: the track's own
-                // quiet ground, the speaker faint, no waves, and a stroke across it.
-                val cross = (if (live.sideAction != -1) live.sideKind else liveSideKind) == LiveActivities.SIDE_CLOSE
-                val on = live.sideOn && !cross && live.sideAction != -1
-                // What it shows fades with its coming and going, and with the slider's own change.
-                @Suppress("NAME_SHADOWING") val morph = morph * sideT
-                val pressed = here && live.sideAction == livePressed && frameNowMs - livePressedAt < LIVE_ACTION_LIT_MS
-                if (pressed) animating = true
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                // ON AND OFF RUN INTO EACH OTHER (the owner, 2026-11-16: not "instant full white and
-                // icon change"): the bright disc comes up over the quiet ground and goes down again,
-                // the handset fading out as the speaker fades in, and back.
-                if (here) {
-                    val want = if (on) 1f else 0f
-                    if (liveOnKey != live.key) { liveOnKey = live.key; liveOnFrom = want; liveOnTo = want; liveOnAt = 0L }
-                    else if (want != liveOnTo) { liveOnFrom = liveOnNow(frameNowMs); liveOnTo = want; liveOnAt = frameNowMs }
-                }
-                val lit = if (here) liveOnNow(frameNowMs) else if (on) 1f else 0f
-                // The quiet ground under it, always: glass where there is glass (with saveLayerAlpha while sliding).
-                val sideLayer = if (sideT < 0.999f && lit < 0.999f && config.theme.isGlass) {
-                    canvas.saveLayerAlpha(liveBox.left - 8f, liveBox.top - 8f, liveBox.right + 8f, liveBox.bottom + 8f, (sideT * 255f).toInt().coerceIn(0, 255))
-                } else -1
-                val pane = try {
-                    lit < 0.999f && config.theme.isGlass && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList() &&
-                        drawGlassPane(canvas, liveBox, liveBox.height() / 2f, reactive(Glass.TINT, liveBox), source = liveGroundNode, held = pressed)
-                } finally {
-                    if (sideLayer >= 0) canvas.restoreToCount(sideLayer)
-                }
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                if (!pane && lit < 0.999f) {
-                    livePaint.color = inked(((if (pressed) 0x55 else 0x26) * sideT).toInt())
-                    canvas.drawRoundRect(liveBox, liveBox.height() / 2f, liveBox.height() / 2f, livePaint)
-                }
-                if (lit > 0.001f) {
-                    livePaint.color = inked((0xF2 * morph * lit).toInt())
-                    canvas.drawRoundRect(liveBox, liveBox.height() / 2f, liveBox.height() / 2f, livePaint)
-                }
-                val light = inked(0xFF) and 0xFFFFFF
-                val dark = if (ink == 0xFFFFFF) 0x101010 else 0xF4F4F4
-                val mx = liveBox.centerX() - 5f; val my = liveBox.centerY()
-                if (cross) {
-                    // A cross and nothing else.
-                    livePaint.color = light or ((0xF2 * morph).toInt() shl 24)
-                    livePaint.style = Paint.Style.STROKE
-                    livePaint.strokeWidth = 4.5f
-                    livePaint.strokeCap = Paint.Cap.ROUND
-                    val cx0 = liveBox.centerX()
-                    canvas.drawLine(cx0 - 11f, my - 11f, cx0 + 11f, my + 11f, livePaint)
-                    canvas.drawLine(cx0 + 11f, my - 11f, cx0 - 11f, my + 11f, livePaint)
-                    livePaint.style = Paint.Style.FILL
-                } else {
-                    if (lit > 0.001f) {
-                        // The speaker, dark on the disc: its box and cone, and two waves.
-                        livePaint.style = Paint.Style.FILL
-                        livePaint.color = dark or ((0xFF * morph * lit).toInt() shl 24)
-                        liveMark.rewind()
-                        liveMark.moveTo(mx - 13f, my - 6f); liveMark.lineTo(mx - 6f, my - 6f); liveMark.lineTo(mx + 3f, my - 14f)
-                        liveMark.lineTo(mx + 3f, my + 14f); liveMark.lineTo(mx - 6f, my + 6f); liveMark.lineTo(mx - 13f, my + 6f); liveMark.close()
-                        canvas.drawPath(liveMark, livePaint)
-                        livePaint.style = Paint.Style.STROKE
-                        livePaint.strokeWidth = 3.5f
-                        livePaint.strokeCap = Paint.Cap.ROUND
-                        liveBox2.set(mx - 2f, my - 8f, mx + 14f, my + 8f); canvas.drawArc(liveBox2, -50f, 100f, false, livePaint)
-                        liveBox2.set(mx - 8f, my - 15f, mx + 22f, my + 15f); canvas.drawArc(liveBox2, -50f, 100f, false, livePaint)
-                    }
-                    if (lit < 0.999f) {
-                        // NOT ON THE SPEAKER: A HANDSET, not a speaker struck out (the owner, 2026-11-16) —
-                        // where the call is heard now, not what is off. Its two ends and the bow between.
-                        val hx = liveBox.centerX()
-                        livePaint.color = light or ((0xF2 * morph * (1f - lit)).toInt() shl 24)
-                        canvas.save()
-                        canvas.rotate(-135f, hx, my)
-                        // Its own middle onto the button's: drawn about the bow's centre it stood up and
-                        // to the right of it (measured off the back, 2026-11-16: 4 px and 5).
-                        canvas.translate(0f, -6.5f)
-                        livePaint.style = Paint.Style.STROKE
-                        livePaint.strokeWidth = 5.5f
-                        livePaint.strokeCap = Paint.Cap.ROUND
-                        liveBox2.set(hx - 15f, my - 6f, hx + 15f, my + 24f)
-                        canvas.drawArc(liveBox2, 205f, 130f, false, livePaint)
-                        livePaint.style = Paint.Style.FILL
-                        liveBox2.set(hx - 19f, my + 1f, hx - 8f, my + 12f); canvas.drawRoundRect(liveBox2, 4f, 4f, livePaint)
-                        liveBox2.set(hx + 8f, my + 1f, hx + 19f, my + 12f); canvas.drawRoundRect(liveBox2, 4f, 4f, livePaint)
-                        canvas.restore()
-                    }
-                }
-                livePaint.style = Paint.Style.FILL
-                livePaint.alpha = 0xFF
-                if (here && live.sideAction != -1) liveButtons.add(RectF(liveBox) to live.sideAction)
-            }
-            liveBox.set(left, bottom - LIVE_SLIDE_H, right - sideW, bottom)
-            if (here) liveSlideTrack.set(liveBox)
-            // Carried to an end and nothing came of it (the notification is still there): let go of it.
-            if (here && liveSlideSent > 0L && frameNowMs - liveSlideSent > LIVE_SLIDE_SENT_MS) {
-                liveSlideSent = 0L; liveSlideBackFrom = liveSlide; liveSlideBackAt = frameNowMs
-            }
-            val at = if (here) liveSlideNow(frameNowMs) else if (live.oneWay) -1f else 0f
-            if (here && liveSlideSent > 0L) animating = true
-            inkFor(left, right, liveBox.centerY())
-            // In glass, the lock slider's own: a pane for the track and a held one for the knob,
-            // bending the panel's ground (the owner, 2026-11-16).
-            val glassy = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.LIVE_ACTIVITIES, config.glassOnSliders) && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList()
-            if (!glassy || !drawGlassPane(canvas, liveBox, LIVE_SLIDE_H / 2f, reactive(Glass.TINT, liveBox), source = liveGroundNode)) {
-                livePaint.color = inked(0x26)
-                canvas.drawRoundRect(liveBox, LIVE_SLIDE_H / 2f, LIVE_SLIDE_H / 2f, livePaint)
-            }
-            val thumbH = LIVE_SLIDE_H - 2f * LockSlider.PAD
-            val thumbW = thumbH * LockSlider.THUMB_ASPECT
-            val travel = (liveBox.width() - 2f * LockSlider.PAD - thumbW) / 2f
-            val cx = liveBox.centerX() + at * travel
-            val cy = liveBox.centerY()
-            extras.textSize = typed(LIVE_ACTION_TEXT)
-            val room = travel - 34f
-            val nameL = live.actions.getOrNull(live.actionIds.indexOf(live.slideLeft)).orEmpty()
-            val nameR = live.actions.getOrNull(live.actionIds.indexOf(live.slideRight)).orEmpty()
-            liveTrackBox.set(liveBox)
-            // What each end does, written at it. Plain: going out as the knob comes over it. In
-            // glass they stay, and the knob shows them through itself in the accent — the lock
-            // slider's own trick ([reveal]: the copy the knob bends).
-            fun names(c: Canvas, reveal: Boolean) {
-                fun shade(fade: Float, tint: Int = 0) = when {
-                    // In the app's own colour, the one the card's ground is made of (the owner,
-                    // 2026-11-16) — lifted where it is too dark to be read through the glass. Or
-                    // in the end's own, where it has one (a call's: green to answer, red to end).
-                    reveal && morph < 1f -> 0
-                    reveal && tint != 0 -> tint or (0xFF shl 24)
-                    reveal -> (0.299f * (accent shr 16 and 0xFF) + 0.587f * (accent shr 8 and 0xFF) + 0.114f * (accent and 0xFF)).let { l ->
-                        blended(accent and 0xFFFFFF, 0xFFFFFF, ((150f - l) / 255f).coerceIn(0f, 0.6f)) or (0xFF shl 24)
-                    }
-                    glassy -> inked((0xE6 * morph).toInt())
-                    else -> inked((0xE6 * fade * morph).toInt().coerceIn(0, 255))
-                }
-                val base = cy + LIVE_ACTION_TEXT * 0.34f
-                extras.textSize = typed(LIVE_ACTION_TEXT)
-                if (live.oneWay) {
-                    // In the middle of what is left of the track beside the resting knob.
-                    extras.textAlign = Paint.Align.CENTER
-                    extras.color = shade(1f - (at + 1f) / 2f * 1.6f, live.slideRightTint)
-                    val from = liveTrackBox.left + LockSlider.PAD + thumbW
-                    c.drawText(noticeClip(nameR, extras, liveTrackBox.right - from - 40f), (from + liveTrackBox.right) / 2f, base, extras)
-                } else {
-                    extras.textAlign = Paint.Align.LEFT
-                    extras.color = shade(1f + minOf(at, 0f), live.slideLeftTint)
-                    c.drawText(noticeClip(nameL, extras, room), liveTrackBox.left + 30f, base, extras)
-                    extras.textAlign = Paint.Align.RIGHT
-                    extras.color = shade(1f - maxOf(at, 0f), live.slideRightTint)
-                    c.drawText(noticeClip(nameR, extras, room), liveTrackBox.right - 30f, base, extras)
-                }
-                extras.textAlign = Paint.Align.LEFT
-            }
-            names(canvas, reveal = false)
-            // What the knob bends: the ground, the track's own body, and the words in the accent.
-            val layer = if (glassy) litGround(canvas, liveGroundNode) { into ->
-                panePaint.shader = null
-                panePaint.style = Paint.Style.FILL
-                panePaint.color = config.glassStyle?.let { styledTint(it, liveTrackBox) } ?: Glass.TINT
-                into.drawRoundRect(liveTrackBox, LIVE_SLIDE_H / 2f, LIVE_SLIDE_H / 2f, panePaint)
-                (config.glassStyle ?: com.newrearui.launcher.data.GlassStyle.DEFAULT).takeIf { it.opaqueness > 0.004f }?.let { gs ->
-                    val alpha = Math.round(gs.opaqueness.coerceIn(0f, 1f) * 255f).coerceIn(0, 255)
-                    panePaint.color = (gs.opaqueColor and 0x00FFFFFF) or (alpha shl 24)
-                    into.drawRoundRect(liveTrackBox, LIVE_SLIDE_H / 2f, LIVE_SLIDE_H / 2f, panePaint)
-                }
-                names(into, reveal = true)
-            } else null
-            // Swelling while it is held, as the lock's knob does.
-            // Easing up and down as the lock's does, and staying big at the end it was carried
-            // to (the owner, 2026-11-16: it grew at once).
-            val big = here && (liveSlideHeld || liveSlideSent > 0L)
-            if (here && big != (livePressTo == 1f)) {
-                livePressFrom = livePress(frameNowMs); livePressTo = if (big) 1f else 0f; livePressAt = frameNowMs
-            }
-            val grow = if (here) 1f + (LockSlider.PRESSED_SCALE - 1f) * livePress(frameNowMs) else 1f
-            liveBox.set(cx - thumbW * grow / 2f, cy - thumbH * grow / 2f, cx + thumbW * grow / 2f, cy + thumbH * grow / 2f)
-            val paned = glassy && drawGlassPane(canvas, liveBox, liveBox.height() / 2f, Glass.THUMB_TINT, source = layer ?: liveGroundNode, held = true)
-            if (!paned) {
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                livePaint.color = inked(0xF2)
-                canvas.drawRoundRect(liveBox, liveBox.height() / 2f, liveBox.height() / 2f, livePaint)
-            }
-            livePaint.shader = null
-            livePaint.color = if (paned) inked(0xFF) else (if (ink == 0xFFFFFF) 0x101010 else 0xF4F4F4) or (0xFF shl 24)
-            livePaint.style = Paint.Style.STROKE
-            livePaint.strokeWidth = 4f
-            livePaint.strokeCap = Paint.Cap.ROUND
-            for (dir in if (live.oneWay) intArrayOf(1) else intArrayOf(-1, 1)) {
-                val tip = if (live.oneWay) cx + 6f else cx + dir * 22f
-                canvas.drawLine(tip - dir * 9f, cy - 9f, tip, cy, livePaint)
-                canvas.drawLine(tip - dir * 9f, cy + 9f, tip, cy, livePaint)
-            }
-            livePaint.style = Paint.Style.FILL
-        } else if (live.actions.isNotEmpty()) {
-            val n = live.actions.size
-            val each = (right - left - (n - 1) * LIVE_ACTION_GAP) / n
-            val bottom = h - LIVE_ACTION_BOTTOM
-            extras.textAlign = Paint.Align.CENTER
-            extras.textSize = typed(LIVE_ACTION_TEXT)
-            for ((i, name) in live.actions.withIndex()) {
-                val l = left + i * (each + LIVE_ACTION_GAP)
-                liveBox.set(l, bottom - LIVE_ACTION_H, l + each, bottom)
-                inkFor(l, l + each, bottom - LIVE_ACTION_H / 2f)
-                val id = live.actionIds.getOrElse(i) { i }
-                val lit = here && id == livePressed && frameNowMs - livePressedAt < LIVE_ACTION_LIT_MS
-                if (lit) animating = true
-                val pane = config.theme.isGlass && canvas is android.graphics.RecordingCanvas && liveGroundNode.hasDisplayList() &&
-                    drawGlassPane(canvas, liveBox, LIVE_ACTION_H / 2f, reactive(Glass.TINT, liveBox), source = liveGroundNode, held = lit)
-                livePaint.shader = null
-                livePaint.style = Paint.Style.FILL
-                if (!pane) {
-                    livePaint.color = inked(if (lit) 0x66 else 0x26)
-                    canvas.drawRoundRect(liveBox, LIVE_ACTION_H / 2f, LIVE_ACTION_H / 2f, livePaint)
-                }
-                extras.color = inked(0xF2)
-                canvas.drawText(noticeClip(name, extras, each - 28f), liveBox.centerX(), liveBox.centerY() + LIVE_ACTION_TEXT * 0.34f, extras)
-                if (here) liveButtons.add(RectF(liveBox) to id)
-            }
-            extras.textAlign = Paint.Align.LEFT
-        }
-        val footer = hasBar || timer != null
-
-        // ---- what it says: the title, and a line or two, in the middle of their room ----
-        val bigPicture = picture != null && !hasBar
-        // A picture wider than it is tall gets the width for it, up to half as much again: at the
-        // square's width a car was half the square's height.
-        val bigW = if (picture != null && picture.height > 0)
-            (LIVE_PICTURE_BIG * picture.width / picture.height).coerceIn(LIVE_PICTURE_BIG, LIVE_PICTURE_BIG * 1.5f)
-        else LIVE_PICTURE_BIG
-        val room = right - left - if (bigPicture) bigW + 24f else if (photo) photoW + 24f else 0f
-        if (shot != null && photo) {
-            val foot = barY - LIVE_BAR_H / 2f - LIVE_PHOTO_GAP
-            liveBox.set(right - photoW, foot - photoH, right, foot)
-            canvas.drawBitmap(shot, null, liveBox, livePhotoPaint)
-        }
-        extras.textAlign = Paint.Align.LEFT
-        val bodyTop = LIVE_TOP + LIVE_ICON + 18f
-        val bodyBottom = if (footer) barY - (if (timer != null) 62f else 30f) else h - 34f - lift
-        var titleLines = emptyList<String>()
-        var textLines = emptyList<String>()
-        var blockH = 0f
-        fun lay(titleRoom: Float, textRoom: Float) {
-            extras.textSize = typed(LIVE_TITLE)
-            titleLines = wrapped(live.title.ifBlank { live.app }, titleRoom, 2)
-            extras.textSize = typed(LIVE_TEXT)
-            textLines = wrapped(live.text, textRoom, if (titleLines.size > 1) 1 else 2)
-            blockH = titleLines.size * LIVE_TITLE_STEP + (if (textLines.isEmpty()) 0f else 8f + textLines.size * LIVE_TEXT_STEP)
-        }
-        lay(room, room)
-        var y = bodyTop + ((bodyBottom - bodyTop - blockH) / 2f).coerceAtLeast(0f)
-        // A COUNTDOWN WITH NOTHING ELSE TO SHOW IT BY HAS AN HOURGLASS (the owner, 2026-11-16: a
-        // snoozed alarm's, and the clock's timer's): at the right, UNDER the words — they keep the
-        // card's whole width — in a square it has room to turn in, as big as the room under them
-        // lets it be. The words go up for it where they stood too low.
-        var glassBox = 0f
-        val glassFoot = h - 48f - lift
-        if (timer != null && live.countDown && !hasBar && shot == null) {
-            glassBox = ((glassFoot - (bodyTop + blockH) - 4f) / LIVE_HOURGLASS_ROOM).coerceAtMost(LIVE_HOURGLASS)
-            if (glassBox >= LIVE_HOURGLASS_MIN) y = minOf(y, glassFoot - LIVE_HOURGLASS_ROOM * glassBox - 4f - blockH).coerceAtLeast(bodyTop)
-            else glassBox = 0f
-        }
-        if (photo) {
-            // A PHOTOGRAPH STANDS AT THE BOTTOM, NOT DOWN THE WHOLE SIDE (the owner, 2026-11-16, of
-            // Uber's wide car: "Pick up …" on two lines of five letters, the plate cut short). The
-            // words have the card's whole width and the room above it, where they fit there; only
-            // when they do not are they beside it, in the room it leaves.
-            val over = barY - LIVE_BAR_H / 2f - LIVE_PHOTO_GAP - photoH - 10f
-            lay(right - left, right - left)
-            if (bodyTop + blockH <= over) y = bodyTop + (over - bodyTop - blockH) / 2f
-            else lay(room, room)
-        }
-        extras.textSize = typed(LIVE_TITLE)
-        inkFor(left, left + room * 0.7f, y + titleLines.size * LIVE_TITLE_STEP / 2f)
-        extras.color = inked(0xFF)
-        for (line in titleLines) { y += LIVE_TITLE_STEP; canvas.drawText(line, left, y - 10f, extras) }
-        if (textLines.isNotEmpty()) {
-            y += 8f
-            extras.textSize = typed(LIVE_TEXT)
-            inkFor(left, left + room * 0.7f, y + textLines.size * LIVE_TEXT_STEP / 2f)
-            extras.color = inked(0xD6)
-            for (line in textLines) { y += LIVE_TEXT_STEP; canvas.drawText(line, left, y - 9f, extras) }
-        }
-        if (bigPicture && picture != null) {
-            val cy = (bodyTop + bodyBottom) / 2f
-            liveBox.set(right - bigW, cy - LIVE_PICTURE_BIG / 2f, right, cy + LIVE_PICTURE_BIG / 2f)
-            inkFor(liveBox.left, liveBox.right, cy)
-            if (!drawLiveArrow(canvas, live.key, picture, liveBox, ink)) {
-                fitLiveBox(picture, alignRight = true)
-                canvas.drawBitmap(picture, null, liveBox, inkedPaint(picture, ink))
-            }
-        }
-
-        if (glassBox > 0f) {
-            // Standing on the line the figures stand on; its empty edge hangs past the card's margin.
-            val gx = (right + glassBox * 0.16f).coerceAtMost(w - 6f) - glassBox / 2f
-            val gy = glassFoot - LIVE_HOURGLASS_FOOT * glassBox
-            inkFor(gx - glassBox * 0.3f, gx + glassBox * 0.3f, gy)
-            // The sand in the app's own colour, lifted towards the ink so it stands off a ground
-            // that is made of that colour.
-            hourglass.draw(
-                canvas, gx, gy, glassBox, (frameNowMs % (Hourglass.LOOP * 1000f).toLong()) / 1000f,
-                line = inked(0xE6), hot = blended(accent and 0xFFFFFF, ink, 0.62f), base = blended(accent and 0xFFFFFF, ink, 0.28f),
-            )
-            animating = true
-        }
-
-        // ---- the bottom band ----
-        inkFor(left, right, barY)
-        var barRight = right
-        if (picture != null && hasBar) {
-            liveBox.set(right - LIVE_PICTURE, barY - LIVE_PICTURE / 2f, right, barY + LIVE_PICTURE / 2f)
-            ink = liveInkAt(liveBox.left, liveBox.right, barY + top)
-            if (!drawLiveArrow(canvas, live.key, picture, liveBox, ink)) {
-                fitLiveBox(picture, alignRight = true)
-                canvas.drawBitmap(picture, null, liveBox, inkedPaint(picture, ink))
-            }
-            inkFor(left, right - LIVE_PICTURE, barY)
-            barRight = right - LIVE_PICTURE - 20f
-        }
-        if (timer != null) {
-            extras.textSize = typed(34f)
-            extras.color = inked(0xFF)
-            extras.textAlign = Paint.Align.LEFT
-            canvas.drawText(timer, left, if (hasBar) barY - 24f else h - 44f - lift, extras)
-        }
-        val total = live.segLengths.sum()
-        if (hasBar && live.segLengths.size > 1 && total > 0 && live.progress >= 0f) {
-            // IN STRETCHES OF ITS OWN, EACH ITS OWN COLOUR, as the notification has it (the owner,
-            // 2026-11-11, of Maps' route coloured by its traffic): one after another with a gap
-            // between, and whatever rides its head — Maps' arrow — where it has got to.
-            val span = barRight - left
-            var x = left
-            for ((i, len) in live.segLengths.withIndex()) {
-                val wide = span * len / total
-                val c = live.segColors.getOrNull(i) ?: 0
-                livePaint.color = if (c == 0) inked(0xF2) else c or (0xFF shl 24)
-                val l = if (i == 0) x else x + LIVE_SEG_GAP / 2f
-                val r = if (i == live.segLengths.lastIndex) x + wide else x + wide - LIVE_SEG_GAP / 2f
-                if (r > l) canvas.drawRoundRect(l, barY - LIVE_BAR_H / 2f, r, barY + LIVE_BAR_H / 2f, LIVE_BAR_H / 2f, LIVE_BAR_H / 2f, livePaint)
-                x += wide
-            }
-            val head = left + span * ease("live:${live.key}", live.progress.coerceIn(0f, 1f), 400f)
-            val rider = pictureOf(live.tracker)
-            if (rider != null) {
-                liveBox.set(head - LIVE_RIDER / 2f, barY - LIVE_RIDER / 2f, head + LIVE_RIDER / 2f, barY + LIVE_RIDER / 2f)
-                fitLiveBox(rider, alignRight = false)
-                canvas.drawBitmap(rider, null, liveBox, null)
-            } else {
-                livePaint.color = inked(0xFF)
-                canvas.drawCircle(head, barY, LIVE_BEAD, livePaint)
-                livePaint.color = accent or (0xFF shl 24)
-                canvas.drawCircle(head, barY, LIVE_BEAD - 4f, livePaint)
-            }
-        } else if (hasBar) {
-            livePaint.color = inked(0x33)
-            liveBox.set(left, barY - LIVE_BAR_H / 2f, barRight, barY + LIVE_BAR_H / 2f)
-            canvas.drawRoundRect(liveBox, LIVE_BAR_H / 2f, LIVE_BAR_H / 2f, livePaint)
-            livePaint.color = inked(0xF2)
-            if (live.indeterminate && live.progress < 0f) {
-                // No amount to show: a length of light going along it.
-                animating = true
-                val t = (frameNowMs % 1600L) / 1600f
-                val span = barRight - left
-                val a = left + (span + span * 0.3f) * t - span * 0.3f
-                liveBox.set(a.coerceIn(left, barRight), liveBox.top, (a + span * 0.3f).coerceIn(left, barRight), liveBox.bottom)
-                canvas.drawRoundRect(liveBox, LIVE_BAR_H / 2f, LIVE_BAR_H / 2f, livePaint)
-            } else {
-                val fill = ease("live:${live.key}", live.progress.coerceIn(0f, 1f), 400f)
-                val head = left + maxOf(LIVE_BAR_H, (barRight - left) * fill)
-                liveBox.set(left, liveBox.top, head, liveBox.bottom)
-                canvas.drawRoundRect(liveBox, LIVE_BAR_H / 2f, LIVE_BAR_H / 2f, livePaint)
-                // Whatever the app has riding its head (Uber's little car), in the bead's place.
-                val rider = pictureOf(live.tracker)
-                if (rider != null) {
-                    liveBox.set(head - LIVE_RIDER / 2f, barY - LIVE_RIDER / 2f, head + LIVE_RIDER / 2f, barY + LIVE_RIDER / 2f)
-                    fitLiveBox(rider, alignRight = false)
-                    canvas.drawBitmap(rider, null, liveBox, null)
-                    return
-                }
-                // The bead at its head: where it has got to, in the app's colour, ringed in white.
-                livePaint.color = inked(0xFF)
-                canvas.drawCircle(head, barY, LIVE_BEAD, livePaint)
-                livePaint.color = accent or (0xFF shl 24)
-                canvas.drawCircle(head, barY, LIVE_BEAD - 4f, livePaint)
-            }
-        }
-    }
-
-    /** [text] on no more than [lines] lines [room] wide in [extras] as it is set: broken at spaces, the last cut short with an ellipsis. */
-    private fun wrapped(text: String, room: Float, lines: Int): List<String> {
-        val out = ArrayList<String>(lines)
-        var rest = text.trim()
-        while (rest.isNotEmpty() && out.size < lines) {
-            if (out.size == lines - 1) { out += noticeClip(rest, extras, room); break }
-            val n = extras.breakText(rest, true, room, null)
-            if (n >= rest.length) { out += rest; break }
-            val cut = rest.lastIndexOf(' ', n).takeIf { it > n / 2 } ?: n
-            out += rest.substring(0, cut).trim()
-            rest = rest.substring(cut).trim()
-        }
-        return out
-    }
-
-    /** A live activity's picture, read from where the relay wrote it; again when the file has changed. */
-    /** [liveBox] drawn in to [bmp]'s own shape: no wider or taller than it was, its middle kept — or its right edge. */
-    private fun fitLiveBox(bmp: android.graphics.Bitmap, alignRight: Boolean) {
-        if (bmp.width <= 0 || bmp.height <= 0) return
-        val k = minOf(liveBox.width() / bmp.width, liveBox.height() / bmp.height)
-        val bw = bmp.width * k; val bh = bmp.height * k
-        val cy = liveBox.centerY()
-        val l = if (alignRight) liveBox.right - bw else liveBox.centerX() - bw / 2f
-        liveBox.set(l, cy - bh / 2f, l + bw, cy + bh / 2f)
-    }
+    val urgentShowing: Boolean get() = widgetsRenderer.isAnyRinging(config)
 
     private fun pictureOf(path: String): android.graphics.Bitmap? {
         if (path.isEmpty()) return null
@@ -5089,199 +3752,12 @@ class RearDialView(context: Context) : View(context) {
         return bmp
     }
 
-    /** The live panel's ground as it was last drawn: its colour and its clock (LiveGround.lightAt asks by them). */
-    private var liveGroundColour = 0xFF000000.toInt()
-    private var liveGroundSeconds = 0f
-
-    /**
-     * What is written on the live panel's ground from [l] to [r] at height [y] (the panel's own
-     * space): white where it is dark there, black where it is light, and between the two only
-     * over a narrow stretch — a grey ink reads on nothing. Asked at three points along it.
-     */
-    private val liveProbe = LiveGroundProbe(Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat())
-
-    private fun liveInkAt(l: Float, r: Float, y: Float): Int {
-        val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
-        var light = 0f
-        // By the ground as it is really drawn (LiveGroundProbe); by reckoning only until it has a reading.
-        for (k in 0..2) {
-            val x = l + (r - l) * k / 2f
-            light += liveProbe.lightAt(x, y) ?: LiveGround.lightAt(x, y, w, h, liveGroundColour, liveGroundSeconds, LIVE_GROUND_SEED)
-        }
-        return liveInk(light / 3f)
-    }
-
     /** The ink for a ground [light] light (0 to 1): white to black. */
     private fun liveInk(light: Float): Int {
         val x = ((light - LIVE_INK_FROM) / (LIVE_INK_TO - LIVE_INK_FROM)).coerceIn(0f, 1f)
         val v = (255 * (1f - x * x * (3f - 2f * x))).toInt().coerceIn(0, 255)
         return (v shl 16) or (v shl 8) or v
     }
-
-    /**
-     * The paint a live activity's picture is drawn with: one that is all white — a turn's arrow,
-     * as the relay writes it — takes [ink]; a picture with colours of its own is left as it is.
-     */
-    private val livePhotoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-    /** The live panel's ground alone, the panel's size: what the cards' glass bends. */
-    private val liveGroundNode = android.graphics.RenderNode("live-ground")
-
-    /** One live activity's arrow as glass: the form it is, the one it is coming from, and the steps between, made ready. */
-    private class ArrowGlass {
-        var seen: android.graphics.Bitmap? = null
-        var shape = 0
-        var to: FloatArray? = null
-        var from: FloatArray? = null
-        var startMs = 0L
-        var gen = 0
-        var frames = arrayOfNulls<android.graphics.Bitmap>(LiveArrow.STEPS + 1)
-    }
-    private val liveArrows = HashMap<String, ArrowGlass>()
-    private var arrowWork: java.util.concurrent.ExecutorService? = null
-    private fun arrowExecutor(): java.util.concurrent.ExecutorService =
-        arrowWork?.takeIf { !it.isShutdown }
-            ?: java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                Thread(r, "live-arrow").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
-            }.also { arrowWork = it }
-
-    /**
-     * What [picture] covers, fitted in the middle of a field's own room (LiveArrow.INNER in
-     * LiveArrow.SIZE) — TRACED AND DRAWN AGAIN AT THAT SIZE, not stretched to it: its outline
-     * (LiveArrow.outline) filled as a path, so the edge is the field's own sharpness. Any thread.
-     */
-    private fun arrowCoverage(picture: android.graphics.Bitmap): FloatArray {
-        val n = LiveArrow.SIZE
-        val pw = picture.width; val ph = picture.height
-        val src = IntArray(pw * ph)
-        picture.getPixels(src, 0, pw, 0, 0, pw, ph)
-        val loops = LiveArrow.outline(FloatArray(pw * ph) { (src[it] ushr 24) / 255f }, pw, ph)
-        val k = LiveArrow.INNER / maxOf(pw, ph).toFloat()
-        // A pixel's middle is at its whole number: half a pixel in, to stand where the picture stood.
-        val ox = (n - pw * k) / 2f + 0.5f * k; val oy = (n - ph * k) / 2f + 0.5f * k
-        val path = android.graphics.Path().apply { fillType = android.graphics.Path.FillType.EVEN_ODD }
-        for (loop in loops) {
-            path.moveTo(ox + loop[0] * k, oy + loop[1] * k)
-            for (p in 1 until loop.size / 2) path.lineTo(ox + loop[2 * p] * k, oy + loop[2 * p + 1] * k)
-            path.close()
-        }
-        val into = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
-        Canvas(into).drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE; style = Paint.Style.FILL })
-        val px = IntArray(n * n)
-        into.getPixels(px, 0, n, 0, 0, n, n)
-        into.recycle()
-        return FloatArray(n * n) { (px[it] ushr 24) / 255f }
-    }
-
-    /**
-     * A live activity's arrow in [box], AS GLASS (LiveArrow): bending the card's ground, tinted
-     * the [ink] the ground there asks for — and when the app sends another arrow, melting from
-     * the one into the other. False where there is no glass to draw with: the caller draws the
-     * picture as it came.
-     */
-    private fun drawLiveArrow(
-        canvas: Canvas, key: String, picture: android.graphics.Bitmap, box: android.graphics.RectF, ink: Int,
-        source: android.graphics.RenderNode = liveGroundNode,
-    ): Boolean {
-        val recorder = canvas as? android.graphics.RecordingCanvas ?: return false
-        if (!config.theme.isGlass || !source.hasDisplayList()) return false
-        // Held back until the cards are a picture it can bend (drawLivePanel).
-        if (arrowDefer) {
-            pendingArrows.add(PendingArrow(android.graphics.Matrix(canvas.getMatrix()), android.graphics.RectF(box), key, picture, ink))
-            return true
-        }
-        if (liveArrows.size > LiveActivities.MAX * 2) liveArrows.keys.retainAll(lives.map { it.key }.toSet() + key)
-        val st = liveArrows.getOrPut(key) { ArrowGlass() }
-        val n = LiveArrow.SIZE
-        val steps = LiveArrow.STEPS
-        if (st.seen !== picture) {
-            // The app posts its notification again at every metre, the same arrow each time: only
-            // another FORM is another arrow.
-            //
-            // MEASURED AND MADE READY OFF THIS THREAD, every step of the change, and the change
-            // begun only when they are (the owner, 2026-11-12: "it hiccups for a split second ...
-            // and only then does it start"). Done here, the frame the new arrow came in stood
-            // still for the measuring, with the change's clock already running.
-            st.seen = picture
-            val was = st.shape
-            // From where it is — part way between two, if it was caught changing.
-            val now = st.to
-            val standing = if (now == null) null else st.from?.let {
-                LiveArrow.between(it, now, LiveArrow.step((frameNowMs - st.startMs).toFloat()) / steps.toFloat())
-            } ?: now
-            arrowExecutor().execute {
-                val made = runCatching {
-                    val coverage = arrowCoverage(picture)
-                    val shape = LiveArrow.shape(coverage)
-                    if (standing != null && shape == was) return@runCatching null
-                    val next = SdfText.signed(coverage, n, n, LiveArrow.SPREAD)
-                    val frames = arrayOfNulls<android.graphics.Bitmap>(steps + 1)
-                    for (i in (if (standing == null) steps else 0)..steps) {
-                        val sd = if (standing == null || i == steps) next else LiveArrow.between(standing, next, i / steps.toFloat())
-                        frames[i] = android.graphics.Bitmap.createBitmap(SdfText.packSigned(sd, n, n, LiveArrow.SPREAD), n, n, android.graphics.Bitmap.Config.ARGB_8888)
-                    }
-                    Triple(shape, next, frames)
-                }.getOrNull() ?: return@execute
-                post {
-                    if (st.seen !== picture) return@post
-                    st.from = standing
-                    st.to = made.second
-                    st.shape = made.first
-                    st.frames = made.third
-                    st.gen++
-                    st.startMs = SystemClock.uptimeMillis()
-                    invalidate()
-                }
-            }
-        }
-        // Not measured yet, the first time: nothing for a frame or two, not the flat picture and then the glass.
-        val to = st.to ?: return true
-        val from = st.from
-        var i = if (from == null) steps else LiveArrow.step((frameNowMs - st.startMs).toFloat())
-        if (i >= steps) {
-            i = steps
-            // Over: the steps between are not needed again.
-            if (st.from != null) { st.from = null; java.util.Arrays.fill(st.frames, 0, steps, null) }
-        } else animating = true
-        val field = st.frames[i] ?: st.frames[steps] ?: return true
-        // In a few steps of grey, not every one: each tint is an effect kept.
-        val v = ((ink and 0xFF) + 25) / 51 * 51
-        // A FILM OF THE INK ON THE GLASS, NOT A COAT OF IT. At the clock's ninety-five per cent the
-        // wash was all there was to see — a flat arrow, "doesn't really look like glass" (the
-        // owner, 2026-11-12) — and the clock only gets away with it for the lamp at its edge. At
-        // this much the bevel's light and the ground bending through the middle still show.
-        val tint = (v shl 16) or (v shl 8) or v or ((LIVE_ARROW_TINT * 255f).toInt() shl 24)
-        val pad = LiveArrow.SPREAD
-        val side = minOf(box.width(), box.height())
-        canvas.save()
-        canvas.translate(box.centerX() - side / 2f, box.centerY() - side / 2f)
-        canvas.scale(side / LiveArrow.INNER, side / LiveArrow.INNER)
-        sdfRect.set(-pad, -pad, n - pad, n - pad)
-        val node = sdfGlass(canvas, source, field, "arrow:$key:${st.gen}:$i|$tint", tint)
-        recorder.drawRenderNode(node)
-        canvas.restore()
-        return true
-    }
-
-    /** Whether [picture] is all one flat white (an arrow, a glyph), not a photograph. */
-    private fun liveIsMono(picture: android.graphics.Bitmap): Boolean = liveMono.getOrPut(picture) {
-        val w = picture.width; val h = picture.height
-        val px = IntArray(w * h)
-        picture.getPixels(px, 0, w, 0, 0, w, h)
-        px.all { (it ushr 24) < 40 || ((it shr 16 and 0xFF) > 235 && (it shr 8 and 0xFF) > 235 && (it and 0xFF) > 235) }
-    }
-
-    private fun inkedPaint(picture: android.graphics.Bitmap, ink: Int): Paint? {
-        if (!liveIsMono(picture)) return null
-        if (liveInkFilterFor != ink) {
-            liveInkFilterFor = ink
-            liveInkPaint.colorFilter = android.graphics.PorterDuffColorFilter(ink or (0xFF shl 24), android.graphics.PorterDuff.Mode.SRC_IN)
-        }
-        return liveInkPaint
-    }
-    private val liveMono = java.util.WeakHashMap<android.graphics.Bitmap, Boolean>()
-    private val liveInkPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private var liveInkFilterFor = -1
 
     // ---- the clock on the live activities' panel ------------------------------------------
 
@@ -5377,26 +3853,12 @@ class RearDialView(context: Context) : View(context) {
      * clock fades as a picture's card comes to be the one shown, and comes back as it leaves.
      */
     private fun drawLiveClock(canvas: Canvas, under: android.graphics.RenderNode?) {
-        // (And on Rear Moments it goes and comes with a picture's buttons: SnapPanel.clockAway.)
-        val fade = maxOf(photoShare(), snap.clockAway(frameNowMs) * snapIn())
+        // On Rear Moments the small clock fades with a picture's buttons: SnapPanel.clockAway.
+        val fade = snap.clockAway(frameNowMs) * snapIn()
         if (fade >= 0.99f) { carryValid = false; return }
         val layer = if (fade > 0.01f) canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (255 * (1f - fade)).toInt()) else -1
         drawLiveClockOn(canvas, under)
         if (layer != -1) canvas.restoreToCount(layer)
-    }
-
-    /** How much of what the live panel shows now is a picture's card, 0 to 1: by the cards' turning, and by how far in the panel is. */
-    private fun photoShare(): Float {
-        if (lives.isEmpty()) return 0f
-        val p = liveIn()
-        if (p <= 0.001f) return 0f
-        val at = (livePager.advance(frameNowMs) / Panel.HEIGHT).coerceIn(0f, (lives.size - 1).toFloat())
-        val i = at.toInt().coerceIn(0, lives.size - 1)
-        val j = (i + 1).coerceAtMost(lives.size - 1)
-        fun one(k: Int) = if (lives[k].photo.isNotEmpty()) 1f else 0f
-        val amount = one(i) + (one(j) - one(i)) * (at - i)
-        val arrived = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
-        return amount * arrived * arrived * (3f - 2f * arrived)
     }
 
     private fun drawLiveClockOn(canvas: Canvas, under: android.graphics.RenderNode?) {
@@ -5438,7 +3900,7 @@ class RearDialView(context: Context) : View(context) {
             }
             return
         }
-        if (side.dragging || side.settling || snap.sliding || e >= 0.999f) carryValid = false
+        if (snap.sliding || e >= 0.999f) carryValid = false
         // WHERE THE FIGURES STOOD ON THE CLOCK PAGE IS ONLY WHERE THEY SET OFF FROM WHILE THAT PAGE
         // IS THE ONE UNDER THE PANEL. Always-on shows the clock page whatever page the panel was
         // on, and noted its figures; waking back to the live activities over the metrics page, the
@@ -5528,11 +3990,6 @@ class RearDialView(context: Context) : View(context) {
         extras.textSize = keepSize; extras.textAlign = keepAlign; extras.color = keepColor
         extras = keepPaint
     }
-
-    /** A live activity's colour: its notification's own where it names one, else its app icon's. */
-    private fun liveColour(live: LiveActivities.Live): Int =
-        // Words shared to the back are the app's own card: its accent, whatever was kept with them.
-        if (live.pinned) LOCK_REVEAL else if (live.color != 0) live.color or (0xFF shl 24) else accentOf(live.pkg)
 
     /** From [a] to [b], [t] of the way, opaque. */
     private fun blended(a: Int, b: Int, t: Float): Int {
@@ -5735,7 +4192,6 @@ class RearDialView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         video.sleep()
-        liveProbe.close()
         context.getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(tiltListener)
         tiltListening = false
         removeCallbacks(redrawTick)
@@ -5750,10 +4206,6 @@ class RearDialView(context: Context) : View(context) {
             context.getSystemService(android.hardware.SensorManager::class.java)
                 ?.unregisterListener(gravityListener)
         }
-        arrowWork?.shutdownNow()
-        arrowWork = null
-        liveArrows.clear()
-        pendingArrows.clear()
         pendingOver.clear()
         pendingRings.clear()
         pendingButtons.clear()
@@ -5827,6 +4279,10 @@ class RearDialView(context: Context) : View(context) {
         private set
     internal var recordingPreviewBlur: Boolean = false
     internal var onPreviewFrameDrawn: (() -> Unit)? = null
+    /** Called when idle AOD transitions between animating (needs 24 Hz) and static (1 Hz LTPO). */
+    var onAodAnimatingChanged: ((Boolean) -> Unit)? = null
+    private var lastReportedAodAnimating: Boolean = false
+    val isAodAnimating: Boolean get() = lastReportedAodAnimating
 
     override fun onDraw(canvas: Canvas) {
         if (!recordingPreviewBlur) {
@@ -5864,10 +4320,10 @@ class RearDialView(context: Context) : View(context) {
             animating = true
         }
         if (animating && displayAwake && !frozen(frameNowMs)) {
-            // Keep smooth 60/120Hz pacing while AOD badges or clock text squeezes animate;
-            // once settled, drop back to the power-saving cadence.
-            if (aod && !aodPeek && !locked && !badgesBusy(frameNowMs) &&
-                SystemClock.uptimeMillis() - aodSince >= AOD_POWER_SAVE_AFTER_MS
+            // Pace untouched settled AOD frames at 5 fps (AOD_DIM_FRAME_MS = 200ms);
+            // keep 60Hz only while actively interacting, peeking, or running badge/fade transitions.
+            if (aod && !aodPeek && !locked && !aodSliderShown && !badgesBusy(frameNowMs) &&
+                (aodFade(frameNowMs) >= 1f || SystemClock.uptimeMillis() - aodSince >= AOD_POWER_SAVE_AFTER_MS)
             ) {
                 postInvalidateDelayed(AOD_DIM_FRAME_MS)
             } else {
@@ -5930,6 +4386,11 @@ class RearDialView(context: Context) : View(context) {
         if (aod && locked && !lockExpiredSent && !lockGrabbed && lockSpringAt == 0L && displayAwake) {
             val left = (lockArmedAt + aodLockDurationMs() - SystemClock.uptimeMillis()).coerceAtLeast(16L)
             postDelayed(lockExpiryTick, left + 16L)
+        }
+        val aodMovingNow = aod && animating && displayAwake && !frozen(frameNowMs)
+        if (aodMovingNow != lastReportedAodAnimating) {
+            lastReportedAodAnimating = aodMovingNow
+            post { onAodAnimatingChanged?.invoke(aodMovingNow) }
         }
     }
 
@@ -6320,12 +4781,8 @@ class RearDialView(context: Context) : View(context) {
                 recordingScene = false
                 sceneNode.endRecording()
             }
-            // THE PAGE GOES OUT TO THE LEFT AS THE LIVE ACTIVITIES' PANEL COMES IN FROM THE RIGHT,
-            // the two side by side (the owner, 2026-11-11: not the panel sliding over a page that
-            // stays where it is).
-            val shift = liveShift()
             val drop = snapDrop()
-            if (shift <= 0f && drop <= 0f) {
+            if (drop <= 0f) {
                 clockStartsSeen = false
                 dialStartSeen = false
                 if (apart) recorder.drawRenderNode(baseNode)
@@ -6334,7 +4791,6 @@ class RearDialView(context: Context) : View(context) {
                 // The clock's figures, where they stand now: where they set off from if the page goes.
                 clockStartsValid = clockStartsSeen
                 dialStartValid = dialStartSeen
-                drawLivePanel(canvas)
                 return
             }
             // THE PAGE AS ONE PICTURE, moved as one. Its overlays are drawn at panel coordinates
@@ -6361,32 +4817,19 @@ class RearDialView(context: Context) : View(context) {
                 paneBackdrop = sceneNode
                 pageNode.endRecording()
             }
-            // And with the live activities' panel beside it, one picture again: what the clock's
-            // glass bends as it crosses from the one to the other.
             underNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
             val under = underNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
             try {
-                // THE GROUND DOES NOT SLIDE (the owner, 2026-11-11): the page's stays where it is and
-                // the live activities' comes up through it, as far as the panel is in; what stands
-                // on the two slides over that.
                 if (dimming) {
-                    // The page whole and where it is; the panel's ground over all of it, as much
-                    // as the panel is in; the cards sliding on that.
                     under.drawRenderNode(pageNode)
-                    drawLivePanel(under, part = LivePart.GROUND)
-                    // Rear Moments too: into always-on and out of it, it was not drawn at all here —
-                    // gone at once going in, and back only after everything else coming out.
                     snap.ground(under, frameNowMs)
-                    drawLivePanel(under, part = LivePart.CARDS)
                     snap.cards(under, frameNowMs)
                 } else {
                     if (apart) {
                         under.drawRenderNode(baseNode)
-                        drawLivePanel(under, part = LivePart.GROUND)
                         snap.ground(under, frameNowMs)
                     }
-                    drawPageAway(under, shift, drop)
-                    drawLivePanel(under, part = if (apart) LivePart.CARDS else LivePart.ALL)
+                    drawPageAway(under, 0f, drop)
                     snap.cards(under, frameNowMs)
                 }
             } finally {
@@ -6396,14 +4839,8 @@ class RearDialView(context: Context) : View(context) {
             drawLiveClock(canvas, underNode)
             return
         }
-        val shift = liveShift()
         val drop = snapDrop()
-        if ((shift > 0f || drop > 0f) && recorder != null && width > 0 && height > 0) {
-            // ORIGINAL, AS GLASS DOES IT (the owner, 2026-11-15: "they should have the same
-            // behaviour"). The ground does not slide: the page goes out over it and the live
-            // activities' ground comes up through it. Into always-on and out of it the page
-            // stays whole where it is, the panel's ground going from over all of it. And the
-            // page's own clock is carried across, not left to slide off with the page.
+        if (drop > 0f && recorder != null && width > 0 && height > 0) {
             val dimming = aod || aodFade(frameNowMs) > 0.001f
             pageNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
             val page = pageNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
@@ -6418,25 +4855,21 @@ class RearDialView(context: Context) : View(context) {
             }
             if (dimming) {
                 recorder.drawRenderNode(pageNode)
-                drawLivePanel(canvas, part = LivePart.GROUND)
                 snap.ground(canvas, frameNowMs)
             } else {
                 drawWeatheredGround(canvas)
-                drawLivePanel(canvas, part = LivePart.GROUND)
                 snap.ground(canvas, frameNowMs)
-                drawPageAway(recorder, shift, drop)
+                drawPageAway(recorder, 0f, drop)
             }
-            drawLivePanel(canvas, part = LivePart.CARDS)
             snap.cards(canvas, frameNowMs)
             drawLiveClock(canvas, null)
             return
         }
-        val away = shift > 0f || drop > 0f
-        if (away) { canvas.save(); canvas.translate(-shift, drop) }
+        val away = drop > 0f
+        if (away) { canvas.save(); canvas.translate(0f, drop) }
         if (!away) { clockStartsSeen = false; dialStartSeen = false }
         drawFrame(canvas, overlays = true)
         if (away) canvas.restore() else { clockStartsValid = clockStartsSeen; dialStartValid = dialStartSeen }
-        drawLivePanel(canvas)
         snap.ground(canvas, frameNowMs)
         snap.cards(canvas, frameNowMs)
         drawLiveClock(canvas, null)
@@ -6485,45 +4918,13 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private val pageNode = android.graphics.RenderNode("page")
-    private val underNode = android.graphics.RenderNode("page-and-live")
+    private val underNode = android.graphics.RenderNode("page-and-snap")
 
-    /** How far the page has gone out to the left for the live activities' panel, in panel units. */
-    private val LIVE_GROUND_PLAIN = 0xFFEEEEEE.toInt()
-
-    private fun liveShift(): Float = liveIn() * Panel.WIDTH
-
-    /**
-     * MAGIC SNAP COMES IN AS THE LIVE ACTIVITIES' PANEL DOES (the owner, 2026-11-19: "like the live
-     * activities where the background changes like that, and the clock transforms"): the ground
-     * does not slide — the panel's comes up through the page's where it is; the page goes off
-     * (down, as that one goes left); the clock is carried from its place on the page to the
-     * panel's top right; and what is on the panel slides in. So everything that asked "how far
-     * is the live panel in" for the page, the ground and the clock asks [awayIn]: how far the
-     * page has gone for EITHER panel.
-     */
     private fun snapIn(): Float = snap.shown(frameNowMs)
     private fun snapDrop(): Float = snapIn() * Panel.HEIGHT
-    private fun awayIn(): Float = maxOf(liveIn(), snapIn())
-    /** The ink on the panel the page has gone for: Rear Moments's is white (its grounds are dark); the live one's is by its ground. */
-    private fun awayInkAt(l: Float, r: Float, y: Float): Int = if (snapIn() > liveIn()) (snap.lightAt(l, r, y)?.let { liveInk(it) } ?: 0xFFFFFF) else liveInkAt(l, r, y)
-
-    /**
-     * How far in the live activities' panel shows, 0 to 1: as far as it has been slid, while it
-     * may show at all (liveOn) — and eased away and back as that comes and goes (always-on, the
-     * slider), so it is put aside and brought back, not dropped.
-     */
-    private fun liveIn(): Float {
-        if (!liveSwitched) return 0f
-        val may = ease("live:may", if (liveOn()) 1f else 0f, AOD_FADE_MS.toFloat())
-        if (may > 0.001f && may < 0.999f) animating = true
-        // GOING TO ALWAYS-ON, IT LEAVES AS THE CLOCK PAGE ARRIVES, not by a clock of its own. From
-        // the media page the clock page is two pages off: the panel was gone before that page
-        // was in sight, so the clock slid off with the panel and came back down with the page
-        // (the owner, 2026-11-11). Held in while the page is still a whole page away, then out
-        // by as much as it has come: the clock goes straight from the panel to its place.
-        val held = if (aod && pager.animating()) (clockPageAway / Panel.HEIGHT).coerceIn(0f, 1f) else 0f
-        return side.position(frameNowMs) * maxOf(may, held)
-    }
+    private fun awayIn(): Float = snapIn()
+    private fun awayInkAt(l: Float, r: Float, y: Float): Int =
+        snap.lightAt(l, r, y)?.let { liveInk(it) } ?: 0xFFFFFF
 
     /**
      * The condensation, on the same glass as the drops.
@@ -6836,6 +5237,16 @@ class RearDialView(context: Context) : View(context) {
         } else 0f
         val topBarActive = !fullscreen && (config.analogClock || config.infoDateOn || config.infoBatteryOn(readoutGone))
         val squeeze = if (fullscreen) aodBadgeSqueezeAmount() else 0f
+        val lockSliderVis = if (fullscreen && !suppressInlineLock && !(aod && !aodPeek && !aodSliderShown)) {
+            (lockSwap(frameNowMs) * sleepSliderAlpha.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        } else 0f
+        val lockBottomInset = if (lockSliderVis > 0.001f) {
+            val sliderTop = markRegion().top - 10f
+            (WidgetLayout.SAFE_BOTTOM - sliderTop).coerceAtLeast(0f) * lockSliderVis
+        } else 0f
+        val widgetBottomInset = if (fullscreen) {
+            maxOf(aodWidgetBottomInset(WidgetLayout.SAFE_BOTTOM, squeeze), lockBottomInset)
+        } else 0f
         widgetsRenderer.draw(
             canvas = canvas,
             config = config,
@@ -6851,7 +5262,7 @@ class RearDialView(context: Context) : View(context) {
             screenCornerRadius = cornerRadius(),
             leftInset = if (fullscreen) cameraWidgetLeftInset(squeeze) else 0f,
             topInset = if (fullscreen) aodWidgetTopInset(WidgetLayout.SAFE_TOP, squeeze) else 0f,
-            bottomInset = if (fullscreen) aodWidgetBottomInset(WidgetLayout.SAFE_BOTTOM, squeeze) else 0f,
+            bottomInset = widgetBottomInset,
             panelAspect = if (fitY > 0f && lab == null) fitX / fitY else 1f,
             faceResolver = ::resolveWidgetFaceFor,
             drawWeatherAccessory = { accessoryCanvas, slideX, slotAlpha, recordHit ->
@@ -6986,9 +5397,8 @@ class RearDialView(context: Context) : View(context) {
      */
     private fun drawGroundApart(canvas: Canvas) {
         canvas.save()
-        canvas.translate(liveShift(), -snapDrop())
+        canvas.translate(0f, -snapDrop())
         canvas.drawRenderNode(baseNode)
-        drawLivePanel(canvas, part = LivePart.GROUND)
         snap.ground(canvas, frameNowMs)
         canvas.restore()
     }
@@ -7651,7 +6061,7 @@ class RearDialView(context: Context) : View(context) {
         //
         // AMBIENT is the one exception, and it is a deliberate risk: see AMBIENT_ALPHA.
         // Recorded here, before the ground or the scene opens a recording of its own.
-        val liveOverlayActive = (liveSwitched && side.position(frameNowMs) > 0.001f) || snap.position(frameNowMs) > 0.001f
+        val liveOverlayActive = snap.position(frameNowMs) > 0.001f
         val preOnMediaSide = mediaPageWasWanted && mediaPageAvailable() && pager.offset < Panel.HEIGHT.toFloat() - 0.5f
         val opaqueMainScreen = !renderingStaticClockPreview && !previewForceClock &&
             config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK &&
@@ -8615,7 +7025,7 @@ class RearDialView(context: Context) : View(context) {
         if (percent < 0) return
         keepAwakeFor()
         chargePercent = percent
-        chargeWatts = if (config.showChargeSpeed) readChargingWatts().let { if (it > 0) it else previewWatts } else 0
+        chargeWatts = readChargingWatts().let { if (it > 0) it else previewWatts }
         chargeLevel = percent / 100f
         chargeAt = SystemClock.elapsedRealtime()
         chargeCell.reset()
@@ -8885,8 +7295,8 @@ class RearDialView(context: Context) : View(context) {
         canvas.drawText("$shownPct%", cx, pctBaseline, extras)
         extras.clearShadowLayer()
 
-        // Wattage / Charging pill below the percentage.
-        val subLabel = if (config.showChargeSpeed && chargeWatts > 0) "${chargeWatts}W · Fast Charging" else "Charging"
+        // Wattage / Charging pill below the percentage (always shown when wattage is available).
+        val subLabel = if (chargeWatts > 0) "${chargeWatts}W · Fast Charging" else "Charging"
         extras.textSize = typed(24f)
         val subW = extras.measureText(subLabel)
         val pillW = subW + 44f
@@ -9635,6 +8045,11 @@ class RearDialView(context: Context) : View(context) {
         return false
     }
 
+    private var downOnCamera = false
+    private var downOnClose = false
+    private var downOnMute = false
+    private var downOnMedia: String? = null
+
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             onInteraction?.invoke()
@@ -9658,7 +8073,6 @@ class RearDialView(context: Context) : View(context) {
         if (noticePullTouch(event)) return true
         if (portalPullTouch(event)) return true
         if (snap.touch(event, SystemClock.uptimeMillis())) return true
-        if (liveTouch(event)) return true
         val onCamera = !ambient && (near(cameraButton, event.x, event.y) || near(weatherCameraButton, event.x, event.y))
         // In ambient mode the whole panel is the way back, not just the button. The
         // mascot is walking and the button is a 16-unit disc on the back of a phone
@@ -9706,6 +8120,10 @@ class RearDialView(context: Context) : View(context) {
                 drag = Drag.UNDECIDED
                 downX = event.x
                 downY = event.y
+                downOnCamera = onCamera
+                downOnClose = (config.showClose || config.showCloseInfo) && onClose
+                downOnMute = onMute
+                downOnMedia = onMedia
                 dragInBounds = true
                 volumeDragArmed = onVolume
                 scrubDragArmed = onScrub
@@ -9736,6 +8154,10 @@ class RearDialView(context: Context) : View(context) {
                 val slop = if (widgetTapAction == 14) DRAG_SLOP * 2f else DRAG_SLOP
                 if (drag == Drag.UNDECIDED && maxOf(dxTravel, dyTravel) >= slop) {
                     widgetTapAction = 0
+                    downOnCamera = false
+                    downOnClose = false
+                    downOnMute = false
+                    downOnMedia = null
                     selectorLongPressArmed = false
                     removeCallbacks(selectorLongPress)
                     // Region AND axis, both. Each control owns one direction in one
@@ -9746,22 +8168,16 @@ class RearDialView(context: Context) : View(context) {
                         sideways && scrubDragArmed -> Drag.SCRUB
                         sideways && config.effectiveWidgets.fullscreen && config.effectiveWidgets.fullscreenCarousel &&
                             pager.restingAt(fullscreenWidgetsPage()) &&
-                            widgetCarouselCount(SystemClock.uptimeMillis()) > 1 &&
-                            !(liveOn() && downX > Panel.WIDTH - 72f) -> {
+                            widgetCarouselCount(SystemClock.uptimeMillis()) > 1 -> {
                             widgetCarouselFrom = currentWidgetCarousel(SystemClock.uptimeMillis())
                             widgetCarouselDragging = true
                             Drag.WIDGET_SWIPE
                         }
                         // Swipe in from the right on the clock screen opens Rear Moments when something
-                        // has been added; otherwise opens Live Activities if enabled.
-                        sideways && event.x < downX && snapOn() && pager.restingAt(clockPage) &&
-                            side.position(android.os.SystemClock.uptimeMillis()) < 0.01f -> {
+                        // has been added.
+                        sideways && event.x < downX && snapOn() && pager.restingAt(clockPage) -> {
                             snap.grab(downX, android.os.SystemClock.uptimeMillis())
                             Drag.SNAP
-                        }
-                        sideways && event.x < downX && liveOn() -> {
-                            side.grab(downX, android.os.SystemClock.uptimeMillis())
-                            Drag.SIDE
                         }
                         else -> Drag.PAGE
                     }
@@ -9799,11 +8215,6 @@ class RearDialView(context: Context) : View(context) {
                         }
                         true
                     }
-                    Drag.SIDE -> {
-                        side.drag(event.x, android.os.SystemClock.uptimeMillis())
-                        invalidate()
-                        true
-                    }
                     Drag.SNAP -> {
                         snap.drag(event.x, android.os.SystemClock.uptimeMillis())
                         invalidate()
@@ -9825,6 +8236,10 @@ class RearDialView(context: Context) : View(context) {
                 selectorLongPressArmed = false
                 removeCallbacks(selectorLongPress)
                 widgetTapAction = 0
+                downOnCamera = false
+                downOnClose = false
+                downOnMute = false
+                downOnMedia = null
                 if (drag == Drag.WIDGET_SWIPE) {
                     val now = SystemClock.uptimeMillis()
                     widgetCarouselFrom = widgetCarouselFloat
@@ -9833,7 +8248,6 @@ class RearDialView(context: Context) : View(context) {
                     widgetCarouselAt = now
                     widgetCarouselDragging = false
                 }
-                if (drag == Drag.SIDE) side.release(event.x, android.os.SystemClock.uptimeMillis())
                 if (drag == Drag.SNAP) snap.release(event.x, android.os.SystemClock.uptimeMillis())
                 // The system taking the gesture away is not a decision to commit to it.
                 endDrag(commit = false)
@@ -9863,9 +8277,8 @@ class RearDialView(context: Context) : View(context) {
                     invalidate()
                     return true
                 }
-                if (drag == Drag.SIDE || drag == Drag.SNAP) {
-                    if (drag == Drag.SIDE) side.release(event.x, android.os.SystemClock.uptimeMillis())
-                    else snap.release(event.x, android.os.SystemClock.uptimeMillis())
+                if (drag == Drag.SNAP) {
+                    snap.release(event.x, android.os.SystemClock.uptimeMillis())
                     drag = Drag.UNDECIDED
                     pager.onUp(SystemClock.uptimeMillis(), event.eventTime)
                     invalidate()
@@ -9876,11 +8289,24 @@ class RearDialView(context: Context) : View(context) {
                     endDrag(commit = dragInBounds)
                     return true
                 }
+                val wasDrag = drag != Drag.UNDECIDED
+                val movedPastSlop = maxOf(Math.abs(event.x - downX), Math.abs(event.y - downY)) >=
+                    if (widgetTapAction == 14) DRAG_SLOP * 2f else DRAG_SLOP
+                val startedOnCamera = downOnCamera
+                val startedOnClose = downOnClose
+                val startedOnMute = downOnMute
+                val startedOnMedia = downOnMedia
+                downOnCamera = false
+                downOnClose = false
+                downOnMute = false
+                downOnMedia = null
                 drag = Drag.UNDECIDED
-                // A drag is not a tap, and must not also fire whatever it started on.
-                // Without this, letting go of a page swipe that happened to begin over
-                // the close button closed the panel.
-                if (pager.dragging) {
+                // A drag is not a tap, and must not also fire whatever it started on or ended on.
+                // Without checking `wasDrag || movedPastSlop`, a horizontal swipe that fell into
+                // Drag.PAGE without starting vertical pager motion still fired taps on release
+                // (e.g. launching Camera when a swipe ended over the between-cameras button).
+                if (wasDrag || movedPastSlop || pager.dragging) {
+                    widgetTapAction = 0
                     pager.onUp(SystemClock.uptimeMillis(), event.eventTime)
                     invalidate()
                     return true
@@ -9958,11 +8384,11 @@ class RearDialView(context: Context) : View(context) {
                         }
                         invalidate()
                     }
-                    onCamera -> onCameraTap?.invoke()
+                    startedOnCamera && onCamera -> onCameraTap?.invoke()
                     // Before the close branch: a transport press is a press on the
                     // readout, not a request to sweep it away.
-                    onMute -> toggleMute()
-                    onMedia != null -> {
+                    startedOnMute && onMute -> toggleMute()
+                    startedOnMedia != null && onMedia == startedOnMedia -> {
                         val now = android.os.SystemClock.uptimeMillis()
                         when (onMedia) {
                             // A skip we ASKED FOR, which is the case the guard exists
@@ -9992,7 +8418,7 @@ class RearDialView(context: Context) : View(context) {
                     // joined `hit`, so by the time the volume area existed a tap anywhere
                     // above the transport row swept the whole panel away — the media page
                     // behaved as one enormous close button.
-                    onClose -> {
+                    startedOnClose && onClose -> {
                         val now = android.os.SystemClock.elapsedRealtime()
                         ambient = !ambient
                         // Continue from wherever the sweep is, not from the start. The
@@ -11066,7 +9492,7 @@ class RearDialView(context: Context) : View(context) {
      * Decided at the moment the slop is crossed and then not revisited, because a gesture
      * that changes its mind halfway does both things badly.
      */
-    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, CC_SWITCH, BRIGHT, SIDE, SNAP, WIDGET_SWIPE }
+    private enum class Drag { UNDECIDED, VOLUME, SCRUB, PAGE, CC, CC_SWITCH, BRIGHT, SNAP, WIDGET_SWIPE }
 
     private var drag = Drag.UNDECIDED
     private var downX = 0f
@@ -11363,10 +9789,9 @@ class RearDialView(context: Context) : View(context) {
     fun prepareForIdle() {
         if (locked || aod || urgentShowing) return
         val now = SystemClock.uptimeMillis()
-        val overlay = controlCenterUp || selectorOpen || side.heading || snap.open
+        val overlay = controlCenterUp || selectorOpen || snap.open
         if (controlCenterUp) closeControlCenter()
         if (selectorOpen) closeMainScreenSelector(now)
-        if (side.heading) side.show(false, now)
         if (snap.open) snap.close(now)
         if (IdleMotion.returnHome(overlay, pager.page == clockPage, isShowingFullscreenWidgets())) {
             pager.goTo(clockPage, now, 300f)
@@ -11444,8 +9869,6 @@ class RearDialView(context: Context) : View(context) {
         locked = false
         onUnlocked?.invoke()
         syncVideo(fresh = true)
-        // Unlocked with an alarm ringing or a call coming in: to its card, where its slider is.
-        toUrgent()
         lockAt = SystemClock.uptimeMillis()
         // the thumb stays where the swipe left it while the band slides out; lockSwap
         // resets it once the band has gone, so the next lock starts clean
@@ -13523,7 +11946,7 @@ class RearDialView(context: Context) : View(context) {
             if (t <= 0.001f) own
             else blended(own or (0xFF shl 24), awayInkAt(Panel.WIDTH - 260f, Panel.WIDTH - LIVE_PAD - 14f, LIVE_TOP + LIVE_ICON / 2f), t * t * (3f - 2f * t))
         }
-        val (contentLeft, topEdge, bottomEdge) = resolvedAodEdges()
+        val contentLeft = Panel.CUTOUT_RIGHT.toFloat()
         aodContentLeft = contentLeft
         val cx = MediaPage.centreX(Panel.WIDTH.toFloat(), contentLeft)
         // NO FADE ON ANYTHING HERE. The page arrives by sliding down from above it — see
@@ -13559,7 +11982,7 @@ class RearDialView(context: Context) : View(context) {
         // MAGIC SNAP'S IS THE SAME CLOCK, changed the same way (the owner, 2026-11-19): the hands
         // melt into the figures as its panel comes down, under the finger too.
         val snapAt = snap.position(frameNowMs)
-        val liveIntent = ((liveSwitched && side.position(frameNowMs) > 0.001f) || snapAt > 0.001f)
+        val liveIntent = snapAt > 0.001f
         val inAod = aod && !aodPeek
         if (!renderingStaticClockPreview && !previewForceClock && !liveIntent && config.activeMainScreen != PanelConfig.MAIN_SCREEN_CLOCK) {
             if (aod) armMinuteTick()
@@ -13589,61 +12012,70 @@ class RearDialView(context: Context) : View(context) {
         // UNDER THE FINGER, NOT AFTER IT (the owner, 2026-11-11): while the panel is dragged, or
         // settling from a drag, the clock's change is as far along as the panel is — the face,
         // the line it stands on, the seconds — and no longer waits for the finger to lift.
-        val scrub = if (liveOn() && (side.dragging || side.settling)) 1f - side.position(frameNowMs)
-            else if (snapOn() && snap.sliding) 1f - snapAt else null
-        if (liveIntent && noticeDrawnMs != framePrevMs && noticeDrawnMs != frameNowMs) {
-            clockMorphFrom = wantFace
-            clockMorphTo = wantFace
-            clockMorphReady = true
-            snapEase("clock:morph", 1f); snapEase("clock:vertical", 0f)
-            snapEase("clock:seconds", 0f); snapEase("clock:pill-seconds", 0f); snapEase("clock:custom-seconds", 0f)
-        }
-        noticeDrawnMs = frameNowMs
+        val scrub = if (snapOn() && snap.sliding) 1f - snapAt else null
+        val effMorphFrom: String
+        val effMorphTo: String
         val morphT: Float
-        if (scrub != null && normRestingFace != PanelConfig.FACE_DIGITAL) {
-            clockMorphFrom = normRestingFace
-            clockMorphTo = PanelConfig.FACE_DIGITAL
-            clockMorphReady = true
-            morphT = (1f - scrub).coerceIn(0f, 1f)
-            legs["clock:morph"] = Leg(morphT, morphT, frameNowMs)
+        if (renderingStaticClockPreview) {
+            effMorphFrom = wantFace
+            effMorphTo = wantFace
+            morphT = 1f
         } else {
-            if (!clockMorphReady) {
+            if (liveIntent && noticeDrawnMs != framePrevMs && noticeDrawnMs != frameNowMs) {
                 clockMorphFrom = wantFace
                 clockMorphTo = wantFace
                 clockMorphReady = true
-                snapEase("clock:morph", 1f)
-            } else if (wantFace != clockMorphTo) {
-                val curT = legs["clock:morph"]?.let { l ->
-                    val lt = ((frameNowMs - l.startMs).toFloat() / FACE_MORPH_MS).coerceIn(0f, 1f)
-                    l.from + (l.to - l.from) * lt
-                } ?: 1f
-                if (wantFace == clockMorphFrom && curT > 0.001f && curT < 0.999f) {
-                    val prevFrom = clockMorphFrom
-                    clockMorphFrom = clockMorphTo
-                    clockMorphTo = prevFrom
-                    legs["clock:morph"] = Leg(1f - curT, 1f, frameNowMs)
-                } else {
-                    val anchor = if (curT < 0.5f) clockMorphFrom else clockMorphTo
-                    clockMorphFrom = anchor
-                    clockMorphTo = wantFace
-                    legs["clock:morph"] = Leg(0f, 1f, frameNowMs)
-                }
+                snapEase("clock:morph", 1f); snapEase("clock:vertical", 0f)
+                snapEase("clock:seconds", 0f); snapEase("clock:pill-seconds", 0f); snapEase("clock:custom-seconds", 0f)
             }
-            morphT = ease("clock:morph", 1f, FACE_MORPH_MS, linear = true)
+            noticeDrawnMs = frameNowMs
+            if (scrub != null && normRestingFace != PanelConfig.FACE_DIGITAL) {
+                clockMorphFrom = normRestingFace
+                clockMorphTo = PanelConfig.FACE_DIGITAL
+                clockMorphReady = true
+                morphT = (1f - scrub).coerceIn(0f, 1f)
+                legs["clock:morph"] = Leg(morphT, morphT, frameNowMs)
+            } else {
+                if (!clockMorphReady) {
+                    clockMorphFrom = wantFace
+                    clockMorphTo = wantFace
+                    clockMorphReady = true
+                    snapEase("clock:morph", 1f)
+                } else if (wantFace != clockMorphTo) {
+                    val curT = legs["clock:morph"]?.let { l ->
+                        val lt = ((frameNowMs - l.startMs).toFloat() / FACE_MORPH_MS).coerceIn(0f, 1f)
+                        l.from + (l.to - l.from) * lt
+                    } ?: 1f
+                    if (wantFace == clockMorphFrom && curT > 0.001f && curT < 0.999f) {
+                        val prevFrom = clockMorphFrom
+                        clockMorphFrom = clockMorphTo
+                        clockMorphTo = prevFrom
+                        legs["clock:morph"] = Leg(1f - curT, 1f, frameNowMs)
+                    } else {
+                        val anchor = if (curT < 0.5f) clockMorphFrom else clockMorphTo
+                        clockMorphFrom = anchor
+                        clockMorphTo = wantFace
+                        legs["clock:morph"] = Leg(0f, 1f, frameNowMs)
+                    }
+                }
+                morphT = ease("clock:morph", 1f, FACE_MORPH_MS, linear = true)
+            }
+            effMorphFrom = clockMorphFrom
+            effMorphTo = clockMorphTo
         }
-        val morphSettled = clockMorphFrom == clockMorphTo || morphT >= 0.999f
-        val isMorphing = clockMorphFrom != clockMorphTo && morphT > 0.001f && morphT < 0.999f
-        val fromShare = if (clockMorphFrom == clockMorphTo) 0f else ClockGoo.digitalShown(morphT)
-        val toShare = if (clockMorphFrom == clockMorphTo) 1f else ClockGoo.analogShown(morphT)
-        val weightFrom = if (clockMorphFrom == clockMorphTo) 0f else Tween.easeInOut(1f - morphT)
-        val weightTo = if (clockMorphFrom == clockMorphTo) 1f else Tween.easeInOut(morphT)
+        val morphSettled = effMorphFrom == effMorphTo || morphT >= 0.999f
+        val isMorphing = effMorphFrom != effMorphTo && morphT > 0.001f && morphT < 0.999f
+        val fromShare = if (effMorphFrom == effMorphTo) 0f else ClockGoo.digitalShown(morphT)
+        val toShare = if (effMorphFrom == effMorphTo) 1f else ClockGoo.analogShown(morphT)
+        val weightFrom = if (effMorphFrom == effMorphTo) 0f else Tween.easeInOut(1f - morphT)
+        val weightTo = if (effMorphFrom == effMorphTo) 1f else Tween.easeInOut(morphT)
         val faceT = 0f
         analogShown = false
         faceAmount = faceT
         faceMorphing = isMorphing
         val analog = faceT
-        customBandFromWeight = if (hyperOsClockFaces.isCustomFace(clockMorphFrom)) weightFrom else 0f
-        customBandToWeight = if (hyperOsClockFaces.isCustomFace(clockMorphTo)) weightTo else 0f
+        customBandFromWeight = if (hyperOsClockFaces.isCustomFace(effMorphFrom)) weightFrom else 0f
+        customBandToWeight = if (hyperOsClockFaces.isCustomFace(effMorphTo)) weightTo else 0f
         customClockAmount = (customBandFromWeight + customBandToWeight).coerceIn(0f, 1f)
         val customHeroAmount = customClockAmount
         val wantCustomFace = wantFace.takeIf { hyperOsClockFaces.isCustomFace(it) }
@@ -13685,7 +12117,7 @@ class RearDialView(context: Context) : View(context) {
         aodClockSpan = if (config.clockSeconds) span else span - (colon + 2f * slot)
         span -= (colon + 2f * slot) * (1f - secondsScale)
         // STOOD ON END (PanelConfig.clockVertical, ClockStack): silky S-curve slide horizontal <-> vertical.
-        val hasDigitalInMorph = clockMorphFrom == PanelConfig.FACE_DIGITAL || clockMorphTo == PanelConfig.FACE_DIGITAL
+        val hasDigitalInMorph = effMorphFrom == PanelConfig.FACE_DIGITAL || effMorphTo == PanelConfig.FACE_DIGITAL
         val wantVerticalDigital = config.clockVertical && !liveWant && hasDigitalInMorph && (wantFace == PanelConfig.FACE_DIGITAL || verticalAmount > 0.5f)
         val verticalT = scrubbed("clock:vertical", if (config.clockVertical && !liveWant && wantFace == PanelConfig.FACE_DIGITAL) 1f else 0f, VERTICAL_MS, scrub?.let { it * if (config.clockVertical && wantFace == PanelConfig.FACE_DIGITAL) 1f else 0f })
         val vertical = if (scrub != null) verticalT else Tween.easeInOut(verticalT)
@@ -13701,13 +12133,13 @@ class RearDialView(context: Context) : View(context) {
             Panel.WIDTH - CLOCK_FIT_MARGIN,
             stackBottom,
         )
-        if (hyperOsClockFaces.isCustomFace(clockMorphFrom)) {
-            hyperOsClockFaces.aodBand(clockMorphFrom, cx, customArea, customClockBandFromBox)
+        if (hyperOsClockFaces.isCustomFace(effMorphFrom)) {
+            hyperOsClockFaces.aodBand(effMorphFrom, cx, customArea, customClockBandFromBox)
         } else {
             customClockBandFromBox.setEmpty()
         }
-        if (hyperOsClockFaces.isCustomFace(clockMorphTo)) {
-            hyperOsClockFaces.aodBand(clockMorphTo, cx, customArea, customClockBandToBox)
+        if (hyperOsClockFaces.isCustomFace(effMorphTo)) {
+            hyperOsClockFaces.aodBand(effMorphTo, cx, customArea, customClockBandToBox)
         } else {
             customClockBandToBox.setEmpty()
         }
@@ -13776,8 +12208,8 @@ class RearDialView(context: Context) : View(context) {
         clockUserDy = ease("clock:user-oy", config.clockOffsetY.coerceIn(PanelConfig.CLOCK_OFFSET_Y_MIN, PanelConfig.CLOCK_OFFSET_Y_MAX) * clockDpScale, 150f, linear = true)
         clockUserRotDeg = ease("clock:user-rot", config.clockRotation.coerceIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX), 150f, linear = true)
         // Each face's own glass, handing over to the goo between them (ClockGoo).
-        val digitalShare = (if (clockMorphFrom == PanelConfig.FACE_DIGITAL) fromShare else 0f) +
-            (if (clockMorphTo == PanelConfig.FACE_DIGITAL) toShare else 0f)
+        val digitalShare = (if (effMorphFrom == PanelConfig.FACE_DIGITAL) fromShare else 0f) +
+            (if (effMorphTo == PanelConfig.FACE_DIGITAL) toShare else 0f)
         val analogShare = 0f
         val digitsKeep = clockKeep * digitalShare.coerceIn(0f, 1f)
         val pillsKeep = clockKeep * analogShare.coerceIn(0f, 1f)
@@ -13796,12 +12228,16 @@ class RearDialView(context: Context) : View(context) {
         liveClockW = (span + markRoom) * clockFit
         val liveE = awayIn().let { it * it * (3f - 2f * it) }
         val clockTint = config.glassTintFor(com.newrearui.launcher.data.GlassElementKey.CLOCK).let { it + (1f - it) * liveE }
-        val safeTopEdge = maxOf(16f, topEdge)
-        val safeBottomEdge = (Panel.HEIGHT - bottomEdge).coerceAtLeast(safeTopEdge + 120f)
+        val safeArea = ClockNotifAvoidance.Box(
+            left = Panel.CUTOUT_RIGHT.toFloat() + 14f,
+            top = 16f,
+            right = Panel.WIDTH.toFloat() - 14f,
+            bottom = Panel.HEIGHT.toFloat() - 16f,
+        )
         val tallT = maxOf(analog, vertical, customHeroAmount).coerceIn(0f, 1f)
         val cornerWeight = (
-            (if (clockMorphFrom == PanelConfig.FACE_CORNER) weightFrom else 0f) +
-                (if (clockMorphTo == PanelConfig.FACE_CORNER) weightTo else 0f)
+            (if (effMorphFrom == PanelConfig.FACE_CORNER) weightFrom else 0f) +
+                (if (effMorphTo == PanelConfig.FACE_CORNER) weightTo else 0f)
             ).coerceIn(0f, 1f)
         val basePivotX = cx + (stackCx - cx) * vertical
         val cornerPivotX = (customArea.left + 110f).coerceAtLeast(cx - 260f)
@@ -13812,26 +12248,68 @@ class RearDialView(context: Context) : View(context) {
         val cornerPivotY = customArea.top + cornerSz * 1.55f
         val basePivotY = smallPivotY + (tallPivotY - smallPivotY) * tallT
         clockUserPivotY = basePivotY + (cornerPivotY - basePivotY) * cornerWeight
-        val smallTop = (clockBatteryBaseline() - DATE_SIZE).coerceAtLeast(120f)
-        val tallTop = ANALOG_ROW_BASELINE - DATE_SIZE - 4f
-        val smallBottom = DATE_BASELINE + 14f
-        val tallBottom = markRegion().top - DIAL_CLEARANCE
-        val natTop = smallTop + (tallTop - smallTop) * tallT
-        val natBottom = smallBottom + (tallBottom - smallBottom) * tallT
-        val natH = (natBottom - natTop).coerceAtLeast(80f)
-        val availH = (safeBottomEdge - safeTopEdge).coerceAtLeast(80f)
-        val squashScale = minOf(1f, availH / natH)
-        val scaledH = natH * squashScale
-        val targetTopEdge = natTop.coerceIn(safeTopEdge, (safeBottomEdge - scaledH).coerceAtLeast(safeTopEdge))
-        val squashDy = targetTopEdge - natTop
-        aodSquashPivotY = natTop
-        aodSquashScale = squashScale
-        aodSquashDy = squashDy
 
-        val squashSaved = if (squashDy != 0f || squashScale < 0.999f) {
+        // Compute the actual visual bounding box of ANY active clock (including user scale & dp offsets)
+        // so ClockNotifAvoidance moves it if there is room, and contracts only when space is insufficient.
+        val rawClockBox = when {
+            customBandToWeight >= 0.5f && !customClockBandToBox.isEmpty -> ClockNotifAvoidance.Box(
+                customClockBandToBox.left,
+                customClockBandToBox.top,
+                customClockBandToBox.right,
+                customClockBandToBox.bottom,
+            )
+            customBandFromWeight >= 0.5f && !customClockBandFromBox.isEmpty -> ClockNotifAvoidance.Box(
+                customClockBandFromBox.left,
+                customClockBandFromBox.top,
+                customClockBandFromBox.right,
+                customClockBandFromBox.bottom,
+            )
+            vertical >= 0.5f && !verticalBox.isEmpty -> ClockNotifAvoidance.Box(
+                verticalBox.left,
+                verticalBox.top,
+                verticalBox.right,
+                verticalBox.bottom,
+            )
+            else -> {
+                val halfW = ((span + markRoom) * 0.5f * clockFit).coerceAtLeast(80f)
+                val digTop = (clockBatteryBaseline() - DATE_SIZE).coerceAtLeast(48f)
+                val digBot = (DATE_BASELINE + 14f).coerceAtLeast(digTop + 80f)
+                ClockNotifAvoidance.Box(cx - halfW, digTop, cx + halfW, digBot)
+            }
+        }
+        val uScale = clockUserScale
+        val clockOnlyBox = ClockNotifAvoidance.Box(
+            left = clockUserPivotX + (rawClockBox.left - clockUserPivotX) * uScale + clockUserDx,
+            top = clockUserPivotY + (rawClockBox.top - clockUserPivotY) * uScale + clockUserDy,
+            right = clockUserPivotX + (rawClockBox.right - clockUserPivotX) * uScale + clockUserDx,
+            bottom = clockUserPivotY + (rawClockBox.bottom - clockUserPivotY) * uScale + clockUserDy,
+        )
+        // Union Date & Battery bounds (which move/scale together with the clock inside squashSaved)
+        // so notifications colliding with Date or Battery also move/contract the clock group cleanly.
+        val actualClockBox = if (!unSquashedExtrasBox.isEmpty) {
+            ClockNotifAvoidance.Box(
+                left = minOf(clockOnlyBox.left, unSquashedExtrasBox.left),
+                top = minOf(clockOnlyBox.top, unSquashedExtrasBox.top),
+                right = maxOf(clockOnlyBox.right, unSquashedExtrasBox.right),
+                bottom = maxOf(clockOnlyBox.bottom, unSquashedExtrasBox.bottom),
+            )
+        } else clockOnlyBox
+        val avoidTarget = ClockNotifAvoidance.resolve(actualClockBox, aodNotifAvoidanceBox(), safeArea)
+        val avoidDx = ease("aod:clock-avoid-dx", avoidTarget.dx, AOD_EDGE_ANIM_MS, epsilon = 0.25f)
+        val avoidDy = ease("aod:clock-avoid-dy", avoidTarget.dy, AOD_EDGE_ANIM_MS, epsilon = 0.25f)
+        val avoidScale = ease("aod:clock-avoid-scale", avoidTarget.scale, AOD_EDGE_ANIM_MS, epsilon = 0.002f)
+        val avoidPivotX = actualClockBox.centerX
+        val avoidPivotY = actualClockBox.centerY
+        aodSquashPivotX = avoidPivotX
+        aodSquashPivotY = avoidPivotY
+        aodSquashScale = avoidScale
+        aodSquashDx = avoidDx
+        aodSquashDy = avoidDy
+
+        val squashSaved = if (kotlin.math.abs(avoidDx) > 0.05f || kotlin.math.abs(avoidDy) > 0.05f || avoidScale < 0.999f) {
             canvas.save().also {
-                canvas.translate(0f, squashDy)
-                canvas.scale(squashScale, squashScale, cx, natTop)
+                canvas.translate(avoidDx, avoidDy)
+                canvas.scale(avoidScale, avoidScale, avoidPivotX, avoidPivotY)
             }
         } else -1
         try {
@@ -13897,7 +12375,7 @@ class RearDialView(context: Context) : View(context) {
                                 android.graphics.RectF(
                                     px, clockBase - cSz, px + w, clockBase + cSz * 0.35f,
                                 ),
-                                animate = !aod || locked,
+                                animate = !renderingStaticClockPreview && (!aod || locked),
                             )
                         }
                         if (i >= 5) c.restore()
@@ -13988,11 +12466,11 @@ class RearDialView(context: Context) : View(context) {
                 }
                 if (!deferClock(canvas, renderCustom)) renderCustom(canvas)
             }
-            if (hyperOsClockFaces.isCustomFace(clockMorphFrom)) {
-                drawCustomEndpoint(clockMorphFrom, clockKeep * fromShare)
+            if (hyperOsClockFaces.isCustomFace(effMorphFrom)) {
+                drawCustomEndpoint(effMorphFrom, clockKeep * fromShare)
             }
-            if (hyperOsClockFaces.isCustomFace(clockMorphTo)) {
-                drawCustomEndpoint(clockMorphTo, clockKeep * toShare)
+            if (hyperOsClockFaces.isCustomFace(effMorphTo)) {
+                drawCustomEndpoint(effMorphTo, clockKeep * toShare)
             }
 
             // Universal liquid/glass ClockGoo morph between ANY two faces across all scenarios.
@@ -14418,6 +12896,7 @@ class RearDialView(context: Context) : View(context) {
 
     private var ccEdgePending = false
     private var ccEdgePendingPointerId = -1
+    private var ccConsumeUntilUp = false
 
     /**
      * The control centre's share of the touches: a pull from the edge, a drag up to close,
@@ -14429,6 +12908,7 @@ class RearDialView(context: Context) : View(context) {
             android.view.MotionEvent.ACTION_DOWN -> {
                 ccEdgePending = false
                 ccEdgePendingPointerId = -1
+                ccConsumeUntilUp = false
                 ccCaughtSettle = false
                 val curProgress = controlCenterProgress(now)
                 val shown = curProgress > 0.01f
@@ -14471,6 +12951,7 @@ class RearDialView(context: Context) : View(context) {
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
+                if (ccConsumeUntilUp) return true
                 if (!ccGesture && ccEdgePending) {
                     val pIdx = if (ccEdgePendingPointerId != -1) event.findPointerIndex(ccEdgePendingPointerId) else 0
                     if (pIdx >= 0) {
@@ -14489,7 +12970,7 @@ class RearDialView(context: Context) : View(context) {
                             ccDy = dy
                             ccDragBase = 0f
                             ccChase.snap(0f, now)
-                            ccSpeed.start(downY, event.eventTime)
+                            ccSpeed.start(downY, ccDownEventTime)
                             ccSpeed.move(ey, event.eventTime)
                             ccTouchX = ex
                             ccTouchY = ey
@@ -14521,7 +13002,8 @@ class RearDialView(context: Context) : View(context) {
                     }
                     if (drag == Drag.CC) {
                         ccChase.snap(0f, now)
-                        ccSpeed.start(downY, event.eventTime)
+                        ccSpeed.start(downY, ccDownEventTime)
+                        ccSpeed.move(ey, event.eventTime)
                     }
                     if (drag == Drag.BRIGHT) {
                         if (brightAuto) {
@@ -14545,8 +13027,11 @@ class RearDialView(context: Context) : View(context) {
                             drag = Drag.UNDECIDED
                             ccGesture = false
                             ccPointerId = -1
+                            ccConsumeUntilUp = true
                             closeControlCenterNow()
-                            postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) }
+                            // Wait two animation frames so SurfaceFlinger presents the QS-free
+                            // panel buffer before ShellNotices snapshots the rear backdrop.
+                            postOnAnimation { postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) } }
                             return true
                         }
                     }
@@ -14566,17 +13051,23 @@ class RearDialView(context: Context) : View(context) {
                 return true
             }
             android.view.MotionEvent.ACTION_POINTER_UP -> {
+                if (ccConsumeUntilUp) return true
                 if (!ccGesture) return false
                 val pid = event.getPointerId(event.actionIndex)
                 if (pid != ccPointerId) return true
                 val ex = event.getX(event.actionIndex)
                 val ey = event.getY(event.actionIndex)
                 finishControlCenterPointer(ex, ey, lifted = true, now = now, eventTime = event.eventTime)
+                ccConsumeUntilUp = true
                 return true
             }
             android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
                 ccEdgePending = false
                 ccEdgePendingPointerId = -1
+                if (ccConsumeUntilUp) {
+                    ccConsumeUntilUp = false
+                    return true
+                }
                 if (!ccGesture) return false
                 val pIdx = if (ccPointerId != -1) event.findPointerIndex(ccPointerId).takeIf { it >= 0 } ?: 0 else 0
                 val ex = event.getX(pIdx)
@@ -14628,7 +13119,7 @@ class RearDialView(context: Context) : View(context) {
                 if (lifted && (ex - downX) * switchDir >= 24f) {
                     ccDragBase = 0f
                     closeControlCenterNow()
-                    postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) }
+                    postOnAnimation { postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) } }
                 } else {
                     ccDragBase = 0f
                 }
@@ -14927,6 +13418,13 @@ class RearDialView(context: Context) : View(context) {
      * slot and not the figure. The figures' own, and AM/PM's.
      */
     private fun rollGlass(canvas: Canvas, key: String, ch: Char, x: Float, full: Float) {
+        val mid = CLOCK_BASELINE + (extras.ascent() + extras.descent()) / 2f
+        if (renderingStaticClockPreview) {
+            if (!drawSdfText(canvas, ch.toString(), extras, slotRight(x, full, ch.toString()), mid)) {
+                canvas.drawText(ch.toString(), x, CLOCK_BASELINE, extras)
+            }
+            return
+        }
         val cell = typed(CLOCK_SIZE) * CLOCK_ROLL_CELL
         val was = clockRolls[key]
         if (was == null || was.first != ch) {
@@ -14942,7 +13440,6 @@ class RearDialView(context: Context) : View(context) {
             else (since / CLOCK_ROLL_MS).coerceIn(0f, 1f)
         if (t < 1f) animating = true
         val eased = Tween.hyperOsEaseOut(t)
-        val mid = CLOCK_BASELINE + (extras.ascent() + extras.descent()) / 2f
         canvas.save()
         // WIDE ENOUGH FOR THE FIELD, not just the figure. A signed distance field is
         // the glyph PLUS a margin for its spread to live in, and that margin is where
@@ -15146,7 +13643,7 @@ class RearDialView(context: Context) : View(context) {
         fun solid(base: Int, a: Int) =
             (base and 0x00FFFFFF) or (a.coerceIn(0, 255) shl 24)
 
-        val (contentLeft, topEdge, bottomEdge) = resolvedAodEdges()
+        val contentLeft = Panel.CUTOUT_RIGHT.toFloat()
         aodContentLeft = contentLeft
         val cx = MediaPage.centreX(Panel.WIDTH.toFloat(), contentLeft)
 
@@ -16320,7 +14817,7 @@ class RearDialView(context: Context) : View(context) {
                 )
             }
         if (paging <= 0.001f) return readout
-        val (contentLeft, topEdge, bottomEdge) = resolvedAodEdges()
+        val contentLeft = Panel.CUTOUT_RIGHT.toFloat()
         aodContentLeft = contentLeft
         val cx = MediaPage.centreX(Panel.WIDTH.toFloat(), contentLeft)
         // The page's disc is sized against whatever the notice has left, so a strip
@@ -18034,87 +16531,24 @@ class RearDialView(context: Context) : View(context) {
         private const val BADGE_PILL_PAD = 6f
         /** From one icon to the next as they come out of the camera with always-on, and go back into it. */
         private const val BADGE_STAGGER_MS = 40L
-        /** How many live activities' apps stand round the top camera in always-on. */
-        private const val LIVE_BADGES = 3
-        /** The green glass pill on a live activity's icon in always-on. */
-        private const val LIVE_PILL_W = 22f
-        private const val LIVE_PILL_H = 13f
-        private const val LIVE_GREEN = 0xFF34E07A.toInt()
-        /** A live activity's card: its margins, its app's icon, its picture, its progress bar. */
+        /** Rear Moments layout margins & shared-arrival animation timings. */
         private const val LIVE_PAD = 30f
         private const val LIVE_TOP = 34f
         private const val LIVE_ICON = 64f
-        private const val LIVE_PICTURE = 60f
-        private const val LIVE_ARROW_TINT = 0.38f
-        private const val LIVE_PHOTO_MIN = 0.22f
-        private const val LIVE_PHOTO_MAX = 0.34f
-        private const val LIVE_PHOTO_GAP = 10f
-        private const val LIVE_PICTURE_BIG = 104f
-        // A countdown's hourglass: the square it turns in, at its biggest and at the least worth
-        // drawing; how far under the square's middle the glass's foot stands, and how much of the
-        // square it needs clear above that foot while it turns (both as shares of the square).
-        private const val LIVE_HOURGLASS = 250f
-        private const val LIVE_HOURGLASS_MIN = 120f
-        private const val LIVE_HOURGLASS_FOOT = 0.393f
-        private const val LIVE_HOURGLASS_ROOM = 0.863f
-        private const val LIVE_BAR_H = 12f
-        private const val LIVE_BAR_BOTTOM = 58f
-        /** A card's buttons: a row of pills along its bottom. */
-        private const val LIVE_ACTION_H = 54f
-        private const val LIVE_ACTION_GAP = 12f
-        private const val LIVE_ACTION_BOTTOM = 22f
-        private const val LIVE_ACTION_TEXT = 25f
-        private const val LIVE_ACTION_LIT_MS = 260L
-        /** An alarm's slider: as tall as this, back to the middle in this long, and held at an end this long for the alarm to go. */
-        private const val DEMO_LIVE = "demo|"
-        private const val DEMO_LIVE_TURN_MS = 3_000L
-        private const val LIVE_SLIDE_H = 68f
-        private const val LIVE_SLIDE_BACK_MS = 240f
-        private const val LIVE_MORPH_MS = 420f
-        private const val LIVE_SIDE_MS = 320f
-        private const val LIVE_PRESS_AGAIN_MS = 700L
-        /** A picture's own buttons: numbered as no notification's action is. */
-        private const val PHOTO_LOCK = -10
-        private const val PHOTO_CLOSE = -11
-        private const val PHOTO_BUTTON = 56f
         private const val KEY_SNAP_TEXT = "snap_text_size"
-        private const val PHOTO_CHROME_MS = 220f
-        /** Shared words: their largest and smallest type, and a line's height in the type's size. */
-        private const val PINNED_TEXT_MAX = 64f
-        private const val PINNED_TEXT_MIN = 26f
-        private const val PINNED_LINE = 1.22f
         /** Something shared arriving: how long its wash and edge take, and the edge's corner. */
         private const val SHARE_ARRIVE_MS = 1500f
         /** From the front's card setting off to its coming over the top here: the front's tip-over, less a little. */
         private const val SHARE_DELAY_MS = 620L
         private const val SHARE_CORNER = 92f
-        private const val LIVE_LEAVE_WAIT_MS = 650L
-        /** The plain buttons over a slider: their height and type. */
-        private const val LIVE_TOP_H = 46f
-        private const val LIVE_TOP_TEXT = 22f
-        private const val LIVE_SLIDE_SENT_MS = 1500L
-        private const val LIVE_BEAD = 12f
-        /** The clock on the live activities' panel: its figures at this much of the clock page's, and its AM/PM at this much of that. */
+        /** The clock on Rear Moments: its figures at this much of the clock page's, and its AM/PM at this much of that. */
         private const val LIVE_CLOCK_SCALE = 0.42f
         private const val LIVE_CLOCK_MARKER = 0.5f
         /** How light the ground is where the ink starts to go from white to black, and where it is black. */
         private const val LIVE_INK_FROM = 0.42f
         private const val LIVE_INK_TO = 0.52f
-        /** A progress in stretches: the gap between two, and the size of what rides its head. */
-        private const val LIVE_SEG_GAP = 7f
-        private const val LIVE_RIDER = 34f
-        /** Where the ground's flowing bands lie: one field for the whole panel, whichever card is up. */
+        /** Stock wallpaper ground seed (LiveGround). */
         private const val LIVE_GROUND_SEED = 1.7f
-        /** Its words: the title's size and line, and the text's. */
-        private const val LIVE_TITLE = 46f
-        /** The app's name beside its icon: its figures as tall as the icon's side allows. */
-        private const val LIVE_NAME = 44f
-        private const val LIVE_TITLE_STEP = 54f
-        private const val LIVE_TEXT = 27f
-        private const val LIVE_TEXT_STEP = 37f
-        /** The bar at the right edge that says something is live. */
-        private const val LIVE_MARK_W = 5f
-        private const val LIVE_MARK_H = 64f
         private const val BADGE_PILL = 0xF01A1A1E.toInt()
         private const val BADGE_MOVE_MS = 320f
         private const val GROUP_NOTICE = 2

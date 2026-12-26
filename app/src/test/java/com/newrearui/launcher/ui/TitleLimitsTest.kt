@@ -42,7 +42,7 @@ class TitleLimitsTest {
     }
 
     /** And the cap is not so generous that it stops being one. */
-    @Test fun `a title twice the default does not fit`() {
-        assertTrue(fits(PanelConfig.DEFAULT.title.repeat(2), 40f, mastheadWidth).not())
+    @Test fun `an overly long title does not fit`() {
+        assertTrue(fits(PanelConfig.DEFAULT.title.repeat(3), 40f, mastheadWidth).not())
     }
 }

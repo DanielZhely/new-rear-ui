@@ -1,10 +1,23 @@
 package com.newrearui.launcher.rear
 
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.PorterDuff
+import android.graphics.RecordingCanvas
+import android.graphics.RectF
+import android.graphics.RenderNode
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
+import com.newrearui.launcher.data.GlassStyle
+import com.newrearui.launcher.data.MaterialYouPalette
+import com.newrearui.launcher.data.PanelTheme
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * The camera strip (x < RearGeometry.cutoutPx) beside a guest on a private display
@@ -34,7 +47,9 @@ import android.view.SurfaceControl
  */
 class CameraStrip(
     private val layerStack: Int, private val rear: RearGeometry,
-    private val keyboard: () -> Int? = { -1 }, private val sample: () -> Int?,
+    private val keyboard: () -> Int? = { -1 },
+    private val volume: () -> Float? = { null },
+    private val sample: () -> Int?,
 ) {
 
     private val fade = FrameFade()
@@ -45,6 +60,27 @@ class CameraStrip(
     @Volatile private var app: GuestShape.Bounds? = null
     /** The colour it is going to. */
     @Volatile private var target = BLACK
+    /** Latest media volume fraction (0..1) shown on the curved camera-strip bar. */
+    @Volatile private var volumeTarget = 0f
+    @Volatile private var volumePoked = false
+    @Volatile private var volumeDragging = false
+    @Volatile private var volumeRevealRequested = false
+    /** Visual style of the curved volume bar: real Glass (when theme.isGlass && glassEnabled) or Material You. */
+    @Volatile private var useGlassBar = true
+    @Volatile private var currentGlassStyle: GlassStyle? = null
+    @Volatile private var currentMaterial: MaterialYouPalette = MaterialYouPalette()
+    @Volatile private var styleVersion = 0
+
+    /** Update whether the curved volume bar uses Glass or Material styling. Any thread. */
+    fun theme(theme: PanelTheme, glassStyle: GlassStyle?, materialYou: MaterialYouPalette, glassEnabled: Boolean) {
+        val nextGlass = theme.isGlass && glassEnabled
+        if (nextGlass != useGlassBar || glassStyle != currentGlassStyle || materialYou != currentMaterial) {
+            useGlassBar = nextGlass
+            currentGlassStyle = glassStyle
+            currentMaterial = materialYou
+            styleVersion++
+        }
+    }
 
     /** The colour it stands at, as near as a picture of it needs. */
     val color: Int get() = target
@@ -82,6 +118,25 @@ class CameraStrip(
     fun poke() { poked = true; pokedAt = now() }
     @Volatile private var poked = false
 
+    /** Push a fresh volume fraction (0..1) immediately (e.g. while dragging the camera strip). Any thread. */
+    fun setVolume(fraction: Float, reveal: Boolean = true) {
+        volumeTarget = fraction.coerceIn(0f, 1f)
+        if (reveal) volumeRevealRequested = true
+        volumePoked = true
+    }
+
+    /** Mark whether the user is actively dragging the camera-strip volume bar. Any thread. */
+    fun setVolumeDragging(dragging: Boolean) {
+        volumeDragging = dragging
+        if (dragging) {
+            volumeRevealRequested = true
+            volumePoked = true
+        }
+    }
+
+    /** Request an immediate volume re-read on the next frame (without revealing unless volume changed). Any thread. */
+    fun pokeVolume() { volumePoked = true }
+
     /** How far the sheet is open: while it is open at all, no samples. Any thread. */
     fun sheetOpen(progress: Float) { sheet = progress }
 
@@ -106,13 +161,55 @@ class CameraStrip(
             surface = Surface(sc)
             currentLayer = sc
             val ease = StripColor.Ease()
+            val volEase = CameraStripVolume.Ease()
+            val visEase = CameraStripVolume.Ease()
+            volume()?.let { volumeTarget = it.coerceIn(0f, 1f) }
+            var lastSeenVol = volumeTarget
+            var volShownUntil = 0L
             var drawn: Int? = null
             var drawnAround: List<GuestShape.Bounds>? = null
-            val paint = Paint()
+            var drawnVol = -1f
+            var drawnVis = -1f
+            var drawnPercent = ""
+            var drawnStyle = -1
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val strokeW = CameraStripVolume.strokePx(rear)
+            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.BUTT
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = strokeW
+            }
+            val glassRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.BUTT
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = (1.6f * minOf(rear.fitX, rear.fitY)).coerceAtLeast(1.2f)
+            }
+            val pctPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+                typeface = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    Typeface.create(Typeface.SANS_SERIF, 800, false)
+                } else {
+                    Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+                fontFeatureSettings = "tnum"
+            }
+            val barPath = Path()
+            val fillPath = Path()
+            val fillOutlinePath = Path()
+            val pathMeasure = PathMeasure()
+            val glassPainter = GlassPainter()
+            val backdropNode = RenderNode("camera-strip-backdrop")
+            val stripRect = RectF()
+            var builtLensRight = -1
+            var hardware = true
+            val badgeSlot = CameraStripVolume.badgeSlot(rear)
             var alpha = -1f
             val pace = StripColor.Pace()
             var nextSample = now() + StripColor.FAST_MS
             var nextKeyboard = now()
+            var nextVolume = now()
             var samples = 0
             var keyboardReads = 0
             while (!Thread.currentThread().isInterrupted) {
@@ -120,6 +217,7 @@ class CameraStrip(
                 val now = now()
                 // A poke brings the next sample forward to a quick one.
                 if (poked) { poked = false; pace.poke(); nextSample = minOf(nextSample, now + StripColor.FAST_MS) }
+                if (volumePoked) { volumePoked = false; nextVolume = now }
                 if (now >= nextSample && wanted() && !dark && sheet <= 0f) {
                     val began = System.nanoTime()
                     val was = target
@@ -139,26 +237,181 @@ class CameraStrip(
                     // Quick for a while after a touch, which is what brings a keyboard up or down.
                     nextKeyboard = now() + if (now - pokedAt < KEYBOARD_QUICK_FOR_MS) KEYBOARD_QUICK_MS else KEYBOARD_SLOW_MS
                 }
+                if (now >= nextVolume && wanted() && !dark) {
+                    volume()?.let { read ->
+                        val clamped = read.coerceIn(0f, 1f)
+                        if (abs(clamped - lastSeenVol) > 0.002f) {
+                            lastSeenVol = clamped
+                            volumeTarget = clamped
+                            volShownUntil = now + VOLUME_HOLD_MS
+                        }
+                    }
+                    nextVolume = now + VOLUME_POLL_MS
+                }
+                if (volumeRevealRequested) {
+                    volumeRevealRequested = false
+                    lastSeenVol = volumeTarget
+                    volShownUntil = now + VOLUME_HOLD_MS
+                }
+                if (volumeDragging) {
+                    volShownUntil = now + VOLUME_HOLD_MS
+                }
                 val color = ease.at(target, now)
-                val around = StripColor.around(rear, app ?: GuestShape.appArea(rear), keyboardTop)
-                if (color != drawn || around != drawnAround) {
-                    val c = surface.lockCanvas(null)
+                val vol = volEase.at(volumeTarget, now)
+                val wantVolVisible = volumeDragging || now < volShownUntil
+                val volVis = visEase.at(if (wantVolVisible) 1f else 0f, now)
+                val pctText = CameraStripVolume.formatPercent(volumeTarget)
+                val appBounds = app ?: GuestShape.appArea(rear)
+                val around = StripColor.around(rear, appBounds, keyboardTop)
+                val lensRight = minOf(rear.cutoutPx, appBounds.left)
+                val curStyle = styleVersion
+                val volChanged = volVis > 0.002f && (abs(vol - drawnVol) > 0.001f || pctText != drawnPercent || curStyle != drawnStyle)
+                val visChanged = abs(volVis - drawnVis) > 0.002f
+                if (color != drawn || around != drawnAround || volChanged || visChanged) {
+                    if (lensRight != builtLensRight && lensRight > 0) {
+                        CameraStripVolume.buildBarPath(rear, lensRight, barPath)
+                        pathMeasure.setPath(barPath, false)
+                        stripRect.set(0f, 0f, lensRight.toFloat(), rear.heightPx.toFloat())
+                        builtLensRight = lensRight
+                    }
+                    val c = if (hardware) {
+                        try {
+                            surface.lockHardwareCanvas()
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "camera strip: hardware canvas refused (${e.message}); software")
+                            hardware = false
+                            surface.lockCanvas(null)
+                        }
+                    } else surface.lockCanvas(null)
                     try {
                         c.drawColor(0, PorterDuff.Mode.CLEAR)
+                        // Keep the camera strip and letterbox bars matched to the guest app's sampled edge color.
+                        paint.shader = null
                         paint.color = color
-                        for (b in around) c.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), paint)
+                        for (b in around) {
+                            c.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), paint)
+                        }
+                        if (lensRight > 0 && volVis > 0.002f) {
+                            val glassMode = useGlassBar
+                            val gs = currentGlassStyle
+                            val material = currentMaterial
+                            val trackCol = CameraStripVolume.trackColorForBackground(color)
+                            c.save()
+                            c.clipRect(0f, 0f, lensRight.toFloat(), rear.heightPx.toFloat())
+                            val fadeLayer = if (volVis < 0.996f) {
+                                c.saveLayerAlpha(0f, 0f, lensRight.toFloat(), rear.heightPx.toFloat(), (volVis * 255f).roundToInt().coerceIn(0, 255))
+                            } else -1
+                            // Full-length thin curved track hugging the outer edge, square ends flush against x = lensRight.
+                            barPaint.color = trackCol
+                            c.drawPath(barPath, barPaint)
+                            // Filled curved volume line: real Liquid Glass (GlassPainter) or Material You primary color.
+                            val totalLen = pathMeasure.length
+                            if (vol > 0.002f && totalLen > 0f) {
+                                fillPath.reset()
+                                if (pathMeasure.getSegment(0f, totalLen * vol.coerceIn(0f, 1f), fillPath, true)) {
+                                    var drewRealGlass = false
+                                    if (glassMode && c is RecordingCanvas) {
+                                        fillOutlinePath.reset()
+                                        barPaint.getFillPath(fillPath, fillOutlinePath)
+                                        val resolvedGs = gs ?: GlassStyle.DEFAULT
+                                        val customTint = gs != null && (gs.color and 0x00FFFFFF) != 0x00FFFFFF
+                                        val opqAlpha = ((0.28f + 0.56f * resolvedGs.opaqueness.coerceIn(0f, 1f)) * 255f).roundToInt().coerceIn(72, 224)
+                                        val tintRgb = if (customTint) (gs!!.color and 0x00FFFFFF)
+                                            else if (CameraStripVolume.luminance(color) >= 0.52f) 0x0010141C
+                                            else 0x00FFFFFF
+                                        val glassTint = (opqAlpha shl 24) or tintRgb
+                                        // Record a real backdrop RenderNode so GlassPainter blurs, refracts, and disperses it.
+                                        val bw = lensRight.coerceAtLeast(1)
+                                        val bh = rear.heightPx.coerceAtLeast(1)
+                                        backdropNode.setPosition(0, 0, bw, bh)
+                                        val bg = backdropNode.beginRecording(bw, bh)
+                                        try {
+                                            paint.shader = LinearGradient(
+                                                0f, 0f, bw.toFloat(), bh.toFloat(),
+                                                intArrayOf(
+                                                    CameraStripVolume.barColor(color),
+                                                    color,
+                                                    CameraStripVolume.barColor(color),
+                                                ),
+                                                floatArrayOf(0f, 0.5f, 1f),
+                                                Shader.TileMode.CLAMP,
+                                            )
+                                            bg.drawRect(0f, 0f, bw.toFloat(), bh.toFloat(), paint)
+                                            paint.shader = null
+                                        } finally {
+                                            backdropNode.endRecording()
+                                        }
+                                        val cornerR = (rear.cornerPx.toFloat() - strokeW * 0.5f).coerceAtLeast(12f)
+                                        synchronized(ShellOverlay.DRAW) {
+                                            glassPainter.configure(resolvedGs)
+                                            glassPainter.beginFrame(rear.widthPx, rear.heightPx)
+                                            drewRealGlass = glassPainter.drawPane(
+                                                canvas = c,
+                                                rect = stripRect,
+                                                radius = cornerR,
+                                                tint = glassTint,
+                                                shape = fillOutlinePath,
+                                                refract = true,
+                                                rim = false,
+                                                source = backdropNode,
+                                                held = true,
+                                                local = true,
+                                            )
+                                        }
+                                        if (drewRealGlass) {
+                                            val outlineA = (resolvedGs.outline.coerceIn(0f, 2f) * 90f).roundToInt().coerceIn(36, 180)
+                                            val outlineRgb = if (CameraStripVolume.luminance(color) >= 0.52f && (resolvedGs.outlineColor and 0x00FFFFFF) == 0x00FFFFFF) {
+                                                0x00000000
+                                            } else (resolvedGs.outlineColor and 0x00FFFFFF)
+                                            glassRimPaint.color = (outlineA shl 24) or outlineRgb
+                                            c.drawPath(fillOutlinePath, glassRimPaint)
+                                        }
+                                    }
+                                    if (!drewRealGlass) {
+                                        // Material You primary color (or clean fallback when software canvas).
+                                        barPaint.color = if (glassMode) {
+                                            val resolvedGs = gs ?: GlassStyle.DEFAULT
+                                            val a = ((0.48f + 0.40f * resolvedGs.opaqueness.coerceIn(0f, 1f)) * 255f).roundToInt().coerceIn(110, 230)
+                                            (a shl 24) or (CameraStripVolume.barColor(color) and 0x00FFFFFF)
+                                        } else {
+                                            material.primary
+                                        }
+                                        c.drawPath(fillPath, barPaint)
+                                    }
+                                }
+                            }
+                            // Bigger, extra-bold volume % readout in the middle-right gap between the two camera lenses.
+                            val baseSz = (badgeSlot.radiusY * 1.05f).coerceIn(26f, 44f)
+                            pctPaint.textSize = if (pctText.length >= 4) baseSz * 0.78f else baseSz
+                            pctPaint.color = if (!glassMode && CameraStripVolume.luminance(color) < 0.35f) {
+                                material.primary
+                            } else {
+                                CameraStripVolume.contrastTextColor(color)
+                            }
+                            val fm = pctPaint.fontMetrics
+                            val baseline = badgeSlot.cy - (fm.ascent + fm.descent) * 0.5f
+                            c.drawText(pctText, badgeSlot.cx, baseline, pctPaint)
+                            if (fadeLayer >= 0) c.restoreToCount(fadeLayer)
+                            c.restore()
+                        }
                     } finally { surface.unlockCanvasAndPost(c) }
                     drawn = color
                     drawnAround = around
+                    drawnVol = vol
+                    drawnVis = volVis
+                    drawnPercent = pctText
+                    drawnStyle = curStyle
                 }
                 if (level != alpha) {
                     // Hidden, not only clear, while it shows nothing (ShellLayer).
                     SurfaceControl.Transaction().use { it.setAlpha(sc, level).setVisibility(sc, level > 0f).apply() }
                     alpha = level
                 }
-                // Frames while it fades or eases; otherwise only until the next sample.
-                val busy = level < 1f || !ease.settled(now)
-                Thread.sleep(if (busy) FRAME_MS else minOf(IDLE_MS, maxOf(minOf(nextSample, nextKeyboard) - now(), 1L)))
+                // Frames while it fades, color-eases, or volume-eases; otherwise sleep until the next poll.
+                val busy = level < 1f || !ease.settled(now) || !volEase.settled(now) || !visEase.settled(now) || volumePoked || volumeDragging
+                val nextHide = if (volShownUntil > now) volShownUntil else Long.MAX_VALUE
+                val nextPoll = minOf(minOf(nextSample, nextKeyboard), minOf(nextVolume, nextHide))
+                Thread.sleep(if (busy) FRAME_MS else minOf(IDLE_MS, maxOf(nextPoll - now(), 1L)))
             }
         } catch (_: InterruptedException) {
         } catch (e: ShellLayer.Untrusted) {
@@ -186,6 +439,10 @@ class CameraStrip(
         private const val KEYBOARD_QUICK_MS = 80L
         private const val KEYBOARD_QUICK_FOR_MS = 2_500L
         private const val KEYBOARD_SLOW_MS = 1_000L
+        /** Poll media volume this often while the camera strip is visible so hardware keys stay in sync. */
+        private const val VOLUME_POLL_MS = 120L
+        /** Keep the curved volume bar + % visible this long after the last volume change before fading out. */
+        private const val VOLUME_HOLD_MS = 1_600L
 
         private fun now() = android.os.SystemClock.uptimeMillis()
     }

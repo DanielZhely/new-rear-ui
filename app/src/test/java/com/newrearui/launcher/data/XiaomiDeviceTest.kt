@@ -78,13 +78,13 @@ class XiaomiDeviceTest {
             XiaomiDevice.previewLensSet(XiaomiRearModel.XIAOMI_18_PRO_MAX),
         )
         assertEquals(
-            XiaomiDevice.PreviewLensSet.XIAOMI_17_PRO_MAX,
+            XiaomiDevice.PreviewLensSet.XIAOMI_18_PRO_MAX,
             XiaomiDevice.previewLensSet(XiaomiRearModel.XIAOMI_18_PRO),
         )
         assertTrue(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.XIAOMI_18_PRO_MAX))
+        assertTrue(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.XIAOMI_18_PRO))
         assertFalse(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.XIAOMI_17_PRO_MAX))
         assertFalse(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.XIAOMI_17_PRO))
-        assertFalse(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.XIAOMI_18_PRO))
         assertFalse(XiaomiDevice.use18ProMaxPreviewLenses(XiaomiRearModel.UNKNOWN))
     }
 }

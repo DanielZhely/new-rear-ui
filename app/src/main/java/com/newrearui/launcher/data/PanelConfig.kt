@@ -226,7 +226,6 @@ object GlassElementKey {
     const val WIDGETS = "widgets"
     const val MEDIA_RINGS = "media_rings"
     const val LOCK_SLIDER = "lock_slider"
-    const val LIVE_ACTIVITIES = "live_activities"
     const val RECORD_PILL = "record_pill"
 
     fun qsTile(index: Int): String = when (index) {
@@ -871,7 +870,7 @@ data class PanelConfig(
     val theme: PanelTheme = PanelTheme.GLASS,
     /** The panel's face, when it is not the theme's own; null is the theme's. See PanelType. */
     val font: PanelFont? = null,
-    val title: String = "NEW REAR UI",
+    val title: String = "TERGOUI",
     val background: Int = Panel.Palette.BG,
     /**
      * Ramp colours from mild to spent, ascending. Positions stay fixed and only the
@@ -977,6 +976,11 @@ data class PanelConfig(
      * on it raises the unlock slider; the swipe brings the full panel back.
      */
     val alwaysOn: Boolean = false,
+    /**
+     * Flex Mode (AON): keep the rear screen in the always-on state regardless of whether the
+     * front screen is locked or unlocked — only turning off when pocket mode triggers.
+     */
+    val aodFlexMode: Boolean = false,
     /** Wake straight to the main panel instead of showing the unlock slider after AOD or sleep. */
     val skipWakeSlider: Boolean = false,
     /** Blur the dimmed background behind the unlock slider on wake (default on). */
@@ -993,8 +997,10 @@ data class PanelConfig(
     val aodScheduleEndMin: Int = PowerSchedule.DEFAULT_END_MIN,
     /** Pause AOD automatically while Android Do Not Disturb is active. */
     val aodPauseOnDnd: Boolean = false,
-    /** Briefly wake/peek AOD when turning the phone face-down. */
+    /** Wake the rear screen in AOD style when flipped face-down (only active when Always-on is off). */
     val flipToPeek: Boolean = false,
+    /** How long Flip-to-peek keeps the rear screen on in AOD style (5, 10, 15, 20, 25, or 30 seconds). */
+    val flipToPeekSeconds: Int = FLIP_TO_PEEK_DEFAULT_SECONDS,
     /** In always-on, the battery level above the clock. */
     val aodBattery: Boolean = false,
     /**
@@ -1036,20 +1042,10 @@ data class PanelConfig(
      */
     val aodNoticeGlow: Boolean = true,
     /**
-     * Live activities (LiveActivities): the panel of them a swipe in from the right of the back's
-     * pages, and their apps' icons round the top camera in always-on. Off until asked for.
-     */
-    val liveActivities: Boolean = false,
-    /**
      * Three fingers swiped up the front screen take it, offer a piece of it to cut out, and send
      * that piece to the back (rear.ThreeUp, ui.CropActivity). On unless switched off in Advanced.
      */
     val frontSwipe: Boolean = true,
-    /**
-     * While the live activities' panel is the one showing, the back stays awake: it does not go
-     * dark, or into always-on, by the clock. A double tap still puts it away.
-     */
-    val liveKeepAwake: Boolean = false,
     /** The weather line on the clock page — the reading and the place. Off leaves only the weather on the glass. */
     val showWeatherLine: Boolean = true,
     /** In always-on, the weather line — independent of [showWeatherLine], as the date's is of the Date switch. */
@@ -1539,7 +1535,7 @@ data class PanelConfig(
             GlassElementKey.PORTAL_CLOSE, GlassElementKey.PORTAL_SLIDER)
         migrateGroup(glassOnWidgets, GlassElementKey.WIDGETS)
         migrateGroup(glassOnMedia, GlassElementKey.MEDIA_RINGS)
-        migrateGroup(glassOnSliders, GlassElementKey.LOCK_SLIDER, GlassElementKey.LIVE_ACTIVITIES)
+        migrateGroup(glassOnSliders, GlassElementKey.LOCK_SLIDER)
         fun upgradeGlassAccent(value: Int?, legacy: Int, replacement: Int): Int? =
             if (theme.isGlass && glassAccentVersion < 1 &&
                 (value == legacy || value == 0xFFB14CFF.toInt() || value == 0xFFC26BFF.toInt())) replacement else value
@@ -1660,6 +1656,8 @@ data class PanelConfig(
             fitnessStepsGoal = fitnessStepsGoal.coerceIn(1000, 50000),
             fitnessStepBuckets = List(12) { idx -> fitnessStepBuckets.getOrElse(idx) { 0 }.coerceAtLeast(0) },
             fitnessColorPreset = fitnessColorPreset.coerceIn(0, 3),
+            flipToPeekSeconds = normalizeFlipToPeekSeconds(flipToPeekSeconds),
+            showChargeSpeed = true,
         )
     }
 
@@ -1728,6 +1726,14 @@ data class PanelConfig(
         const val DOME_SCALE_MIN = 0.75f
         const val DOME_SCALE_MAX = 1.35f
 
+        val FLIP_TO_PEEK_OPTIONS = listOf(5, 10, 15, 20, 25, 30)
+        const val FLIP_TO_PEEK_DEFAULT_SECONDS = 10
+
+        fun normalizeFlipToPeekSeconds(seconds: Int): Int {
+            val snapped = ((seconds + 2) / 5) * 5
+            return snapped.coerceIn(5, 30)
+        }
+
         /**
          * Lenient so a newer payload cannot crash an older :rear process mid-install — nor
          * wipe the config: a value an older build does not know (a new enum name, say) is
@@ -1791,6 +1797,8 @@ data class PanelConfig(
                         BackdropKind.COLOR
                     } else decoded.backdropKind,
                     portalBorder = if ("portalBorder" !in fields) true else decoded.portalBorder,
+                    pocketMode = true,
+                    showChargeSpeed = true,
                 ).sanitized()
             } catch (_: Exception) {
                 DEFAULT

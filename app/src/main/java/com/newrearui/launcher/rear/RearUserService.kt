@@ -106,6 +106,7 @@ class RearUserService : IRearService.Stub {
 
     override fun destroy() {
         // Going anyway with the process, the token dying with it; said first, so it is seen to.
+        synchronized(holdLock) { releaseAodHoldLocked() }
         letGoOfBack("the service is going")
         // The sheet's blocker must not outlive us: an untrusted layer left up takes every
         // touch on the rear. On this thread, since the process exits right after.
@@ -297,6 +298,7 @@ class RearUserService : IRearService.Stub {
         if (dozing && !guestOnTop) syncGuestHoldNow()
         // Said by every new panel as it starts: one that has not heard it is covered is told.
         else if (!dozing && panelCovered) tellPanelCovered()
+        syncAodHold()
         syncTouchWatch()
         Log.i(TAG, if (dozing) "standing down — the panel is asleep on purpose" else "resuming")
     }
@@ -334,6 +336,7 @@ class RearUserService : IRearService.Stub {
         // pocket watch switches it off again if it is still covered.
         dozing = false
         pocketed = false
+        syncAodHold()
         syncTouchWatch()
         // Required, for a placement that is to end lit. The activity may be created on
         // display 0, where the screen is already on, so FLAG_TURN_SCREEN_ON has nothing
@@ -376,6 +379,7 @@ class RearUserService : IRearService.Stub {
     }
 
     private fun sleepPowerGroupNow(displayId: Int, reason: String): Boolean {
+        synchronized(holdLock) { releaseAodHoldLocked() }
         syncGuestHoldNow()
         closeSheetNow("the back is in $reason")
         val run = execChecked("cmd power sleep --group-id ${rearPowerGroup(displayId)}")
@@ -388,6 +392,7 @@ class RearUserService : IRearService.Stub {
 
     override fun pocketEnd(displayId: Int, light: Boolean) {
         pocketed = false
+        syncAodHold()
         if (!light || displayId < 0) {
             Log.i(TAG, "pocket: called off — the back stays as it is")
             return
@@ -549,29 +554,6 @@ class RearUserService : IRearService.Stub {
      * The panel is not dismissed first: the camera stacks on top of it, and closing the
      * camera reveals it again. That is measured behaviour, not an assumption.
      */
-    /**
-     * The ringing stopped, the call still coming in. The telephony's own call for it where this
-     * process may make it (the shell holds MODIFY_PHONE_STATE); else a volume key, which is how
-     * a hand does it — while a call rings the system takes the key for exactly this and changes
-     * no volume.
-     */
-    override fun silenceRinger() {
-        // STRAIGHT TO THE TELEPHONY SERVICE, AS THE SHELL. Through this process's Context it was
-        // refused — "Package com.newrearui.launcher.dev does not belong to 2000": the Context is the
-        // app's, the caller the shell — and the volume key that stood in for it did nothing with
-        // the ring in a headset (measured 2026-11-16: still ringing and vibrating).
-        val done = runCatching {
-            val binder = Class.forName("android.os.ServiceManager").getMethod("getService", String::class.java)
-                .invoke(null, "telecom") as android.os.IBinder
-            val telecom = Class.forName("com.android.internal.telecom.ITelecomService\$Stub")
-                .getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
-            telecom.javaClass.getMethod("silenceRinger", String::class.java).invoke(telecom, "com.android.shell")
-            true
-        }.onFailure { Log.w(TAG, "silence ringer: telecom refused (${(it.cause ?: it).message}) — a volume key instead") }.getOrDefault(false)
-        if (!done) exec("input keyevent KEYCODE_VOLUME_DOWN")
-        Log.i(TAG, "silence ringer: ${if (done) "asked of telecom, as the shell" else "a volume key"}")
-    }
-
     override fun openCamera(displayId: Int): Boolean {
         if (displayId < 0) return false
         // The back is the camera's from here: a sheet up would sit over it with its blocker.
@@ -1044,8 +1026,154 @@ class RearUserService : IRearService.Stub {
         }
     /** The Back chevron over a guest on a private display, whose own Xiaomi cannot show (BackChevron). */
     private val backChevron by lazy { BackChevron(rearLayerStack(), geometry) }
-    /** The camera strip beside a guest on a private display (CameraStrip), in the guest's edge colour. */
-    private val strip by lazy { CameraStrip(rearLayerStack(), geometry, keyboard = { keyboardTop() }) { stripColor() } }
+    /** The camera strip beside a guest on a private display (CameraStrip), showing the curved volume bar in the guest's edge colour. */
+    private val strip by lazy {
+        CameraStrip(
+            rearLayerStack(),
+            geometry,
+            keyboard = { keyboardTop() },
+            volume = { readMediaVolumeFraction() },
+        ) { stripColor() }
+    }
+
+    private val audioManager by lazy {
+        runCatching { context?.getSystemService(android.media.AudioManager::class.java) }.getOrNull()
+    }
+
+    /** Direct binder handle to system AudioService so volume reads/writes work as root/shell even when front screen is off & locked. */
+    private val audioService by lazy {
+        runCatching {
+            val binder = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java)
+                .invoke(null, "audio") as android.os.IBinder
+            Class.forName("android.media.IAudioService\$Stub")
+                .getMethod("asInterface", android.os.IBinder::class.java)
+                .invoke(null, binder)
+        }.getOrNull()
+    }
+
+    private fun readMediaVolumeState(): Pair<Int, Int>? {
+        runCatching {
+            val svc = audioService
+            if (svc != null) {
+                val max = svc.javaClass.getMethod("getStreamMaxVolume", Int::class.javaPrimitiveType)
+                    .invoke(svc, android.media.AudioManager.STREAM_MUSIC) as Int
+                if (max > 0) {
+                    val cur = svc.javaClass.getMethod("getStreamVolume", Int::class.javaPrimitiveType)
+                        .invoke(svc, android.media.AudioManager.STREAM_MUSIC) as Int
+                    return cur.coerceIn(0, max) to max
+                }
+            }
+        }
+        return runCatching {
+            val am = audioManager ?: return null
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            if (max <= 0) return null
+            am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).coerceIn(0, max) to max
+        }.getOrNull()
+    }
+
+    private fun readMediaVolumeFraction(): Float? =
+        readMediaVolumeState()?.let { (cur, max) -> cur.toFloat() / max.toFloat() }
+
+    private fun writeMediaVolumeStep(step: Int) {
+        val state = readMediaVolumeState() ?: return
+        val max = state.second
+        val clamped = step.coerceIn(0, max)
+        if (state.first == clamped) return
+        val callerPkg = if (android.os.Process.myUid() == 0) "android" else "com.android.shell"
+        val wroteViaBinder = runCatching {
+            val svc = audioService ?: return@runCatching false
+            val m = svc.javaClass.methods.firstOrNull {
+                it.name == "setStreamVolume" && it.parameterTypes.size == 4 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[3] == String::class.java
+            } ?: return@runCatching false
+            m.invoke(svc, android.media.AudioManager.STREAM_MUSIC, clamped, 0, callerPkg)
+            true
+        }.getOrDefault(false)
+        if (!wroteViaBinder) {
+            runCatching {
+                audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, clamped, 0)
+            }
+        }
+    }
+
+    private var stripVolArmed = false
+    private var stripVolDragging = false
+    private var stripVolDownX = 0f
+    private var stripVolDownY = 0f
+    private var stripVolStartStep = 0
+    private var stripVolMaxStep = 0
+    private var stripVolLastStep = -1
+
+    /** Drag in the camera space (x < cutoutUnits) while a private guest is on top to adjust media volume. */
+    private fun stripVolumeTouch(e: RearTouches.Event): Boolean {
+        val active = guest?.keptRight == true && guest?.onTop == true &&
+            !sheetUp && !notices.isUp && !controlCenter.isUp && !lockVeiled
+        if (!active) {
+            if (stripVolDragging) strip.setVolumeDragging(false)
+            stripVolArmed = false
+            stripVolDragging = false
+            return false
+        }
+        return when (e) {
+            is RearTouches.Down -> {
+                if (e.x < geometry.cutoutUnits) {
+                    val state = readMediaVolumeState()
+                    if (state != null) {
+                        stripVolArmed = true
+                        stripVolDragging = false
+                        stripVolDownX = e.x
+                        stripVolDownY = e.y
+                        stripVolStartStep = state.first
+                        stripVolMaxStep = state.second
+                        stripVolLastStep = state.first
+                        strip.setVolume(state.first.toFloat() / state.second.toFloat(), reveal = false)
+                        true
+                    } else false
+                } else {
+                    stripVolArmed = false
+                    stripVolDragging = false
+                    false
+                }
+            }
+            is RearTouches.Move -> {
+                if (!stripVolArmed) return false
+                if (!stripVolDragging &&
+                    maxOf(kotlin.math.abs(e.y - stripVolDownY), kotlin.math.abs(e.x - stripVolDownX)) >= CameraStripVolume.DRAG_SLOP_UNITS
+                ) {
+                    stripVolDragging = true
+                    strip.setVolumeDragging(true)
+                }
+                if (stripVolDragging && stripVolMaxStep > 0) {
+                    val step = CameraStripVolume.dragStep(stripVolStartStep, stripVolMaxStep, stripVolDownY, e.y)
+                    val smoothFrac = (
+                        (stripVolStartStep.toFloat() / stripVolMaxStep.toFloat()) +
+                            (stripVolDownY - e.y) / CameraStripVolume.DRAG_TRAVEL_UNITS
+                        ).coerceIn(0f, 1f)
+                    strip.setVolume(smoothFrac, reveal = true)
+                    if (step != stripVolLastStep) {
+                        stripVolLastStep = step
+                        writeMediaVolumeStep(step)
+                    }
+                }
+                true
+            }
+            is RearTouches.Up -> {
+                val wasArmed = stripVolArmed
+                if (stripVolDragging && stripVolMaxStep > 0 && stripVolLastStep >= 0) {
+                    strip.setVolume(stripVolLastStep.toFloat() / stripVolMaxStep.toFloat(), reveal = true)
+                }
+                if (stripVolDragging) strip.setVolumeDragging(false)
+                stripVolArmed = false
+                stripVolDragging = false
+                wasArmed
+            }
+        }
+    }
 
     /**
      * The guest's chrome up: on a private display, the camera strip beside it (else the strip goes).
@@ -1053,6 +1181,7 @@ class RearUserService : IRearService.Stub {
     private fun chromeShow() {
         if (lockVeiled) { chromeHide(); return }
         strip.follow(privateApp)
+        strip.pokeVolume()
         if (guest?.keptRight == true) strip.show(null) else strip.hide()
     }
 
@@ -1169,6 +1298,7 @@ class RearUserService : IRearService.Stub {
             sheetAppNameColor = config.portalAppNameColor
             recordPill.glassEnabled = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
             recordPill.glassStyle = config.glassStyleFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
+            strip.theme(config.theme, config.glassStyle, config.materialYouColors, config.glassOnPortal)
             controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile, glassEnabled = config.glassOnControlCenter, seeThrough = config.glassSeeThrough, elements = config.glassElements)
             notices.privacy(config)
             notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors, glassEnabled = config.glassOnNotifications, seeThrough = config.glassSeeThrough, elements = config.glassElements, bodyText = config.notificationBodyTint)
@@ -3086,6 +3216,8 @@ class RearUserService : IRearService.Stub {
             if (patternTouch(e)) return
             // PIN taps are handled from raw contacts, without the sheet gesture's short tap timeout.
             if (pinKeyTouch(e)) return
+            // Dragging in the camera space adjusts media volume on the curved camera-strip bar.
+            if (stripVolumeTouch(e)) return
             // The control centre over a guest takes its own first: its top pull, and every
             // finger while it is down (ShellControlCenter.touch).
             // The keypad up over them: its fingers are its own, not the panes' waiting under it.
@@ -3131,6 +3263,8 @@ class RearUserService : IRearService.Stub {
     private val guestHold = GuestHold()
     @Volatile private var rearTimeoutMs: Long = RearActivity.AWAKE_MS
     private val backLock = DisplayWakeLock("NewRearUi:guest-hold")
+    private val aodLock = DisplayWakeLock("NewRearUi:aod-hold")
+    private var aodLockHeld = false
     private val backGuard = BackGuard()
     /**
      * A private guest's display held awake for as long as the back is, one lock in step with the
@@ -3237,6 +3371,7 @@ class RearUserService : IRearService.Stub {
                 // Never for one on a private display: the panel's focus is its guard (PrivateDisplay).
                 backGuard.set(GuestHold.guards(onTop && !onPrivate, lit))
                 syncPrivateLock(if (onPrivate) g else null)
+                syncAodHoldLocked(display)
                 if (onPrivate) privateLightEdge(g!!, lit)
                 syncHoldListening()
                 holdHandler.removeCallbacks(holdCheck)
@@ -3983,10 +4118,36 @@ class RearUserService : IRearService.Stub {
         }.getOrDefault(false)
     }
 
+    private fun releaseAodHoldLocked() {
+        if (!aodLockHeld) return
+        aodLock.release()
+        aodLockHeld = false
+        Log.i(TAG, "always-on: released display wake lock")
+    }
+
+    private fun syncAodHoldLocked(display: Int = rearDisplay()) {
+        val g = guest
+        val guestActive = g != null && g.onTop && !g.hiddenOnFront
+        val want = panelAod && !dozing && !pocketed && !guestActive && display >= 0
+        if (want) {
+            if (!aodLockHeld && aodLock.acquire(display)) {
+                aodLockHeld = true
+                Log.i(TAG, "always-on: holding display $display wake lock")
+            }
+        } else {
+            releaseAodHoldLocked()
+        }
+    }
+
+    private fun syncAodHold() {
+        synchronized(holdLock) { syncAodHoldLocked() }
+    }
+
     override fun setPanelAod(aod: Boolean) {
         if (panelAod == aod) return
         panelAod = aod
         if (aod) closeSheetNow("AOD entered", bannerLeaves = true)
+        syncAodHold()
         syncTouchWatch()
     }
 

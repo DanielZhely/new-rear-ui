@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.front" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Coarse only: the weather is per city, and a finer fix would name nothing more. -->
@@ -50,6 +55,16 @@
           Shizuku 13.6.0). The permission itself works either way.
         -->
         <meta-data android:name="moe.shizuku.client.V3_SUPPORT" android:value="true" />
+        <!-- Initialize the bundled detector only during a scan, in the process using it. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+        <activity
+            android:name=".ui.FaceSetupActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:excludeFromRecents="true" />
         <activity
             android:name=".ui.MainActivity"
             android:exported="true">

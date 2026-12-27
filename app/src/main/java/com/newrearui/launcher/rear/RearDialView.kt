@@ -8138,7 +8138,7 @@ class RearDialView(context: Context) : View(context) {
                 gestureVx = 0f; gestureVy = 0f
                 gestureLastX = event.x; gestureLastY = event.y; gestureLastAt = event.eventTime
                 removeCallbacks(selectorLongPress)
-                selectorLongPressArmed = !aod && !ambient &&
+                selectorLongPressArmed = !aod && !ambient && downX >= Panel.CUTOUT_RIGHT &&
                     pager.restingAt(clockPage) && !onCamera && onMedia == null && !onClose && widgetTapAction == 0
                 if (selectorLongPressArmed) {
                     postDelayed(selectorLongPress, 420L)
@@ -8179,6 +8179,8 @@ class RearDialView(context: Context) : View(context) {
                             snap.grab(downX, android.os.SystemClock.uptimeMillis())
                             Drag.SNAP
                         }
+                        // Vertical drags in the camera strip belong to the global camera-strip volume slider.
+                        !sideways && downX < Panel.CUTOUT_RIGHT && !locked -> Drag.UNDECIDED
                         else -> Drag.PAGE
                     }
                     // NO auto-unmute here any more. It used to fire on the first move,

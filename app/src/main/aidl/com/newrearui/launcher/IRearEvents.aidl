@@ -1,5 +1,7 @@
 package com.newrearui.launcher;
 
+import com.newrearui.launcher.IRearFaceCheck;
+
 /**
  * From the shell service back to the main app process: what was decided on the back that
  * only the app can keep. Registered with IRearService.setEvents. Most calls are oneway so
@@ -60,4 +62,5 @@ interface IRearEvents {
     // piece to send to the back (ui.CropActivity), which the shell then opens. Not oneway: the
     // shell opens it only once this has returned, the file written.
     void onFrontShot(in ParcelFileDescriptor file) = 16;
+    oneway void onFaceCheck(IRearFaceCheck check, boolean start) = 22;
 }

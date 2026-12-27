@@ -8,6 +8,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackLockTest {
+    @Test fun `a pending unlock cannot survive sleep or a new front lock cycle`() {
+        val lock = BackLock()
+        val kind = BackLock.Kind.PIN
+        assertTrue(lock.locked(kind, true))
+        val old = lock.generation
+        lock.dark()
+        assertFalse(lock.accept(old, kind, true))
+        val next = lock.generation
+        lock.seen(false)
+        assertFalse(lock.accept(next, kind, true))
+        assertTrue(lock.locked(kind, true))
+        val current = lock.generation
+        assertTrue(lock.accept(current, kind, true))
+        assertFalse(lock.accept(current, kind, true))
+    }
+
+    @Test fun `a fresh lock check requires a locked phone`() {
+        val lock = BackLock()
+        lock.seen(true)
+        val fresh = lock.generation
+        assertFalse(lock.accept(fresh, BackLock.Kind.PASSWORD, false))
+        assertFalse(lock.unlockedHere)
+        assertFalse(lock.accept(lock.generation, BackLock.Kind.NONE, true))
+        assertFalse(lock.unlockedHere)
+    }
 
     @Test fun `locked only with a secure lock, the phone locked, and no code given here`() {
         val l = BackLock()

@@ -456,7 +456,21 @@ object PortalSheet {
         val keys: List<Box>, val titleY: Float, val dotsY: Float, val messageY: Float, val centerX: Float,
         val infoLeft: Float, val infoRight: Float, val cornerRadiusX: Float, val cornerRadiusY: Float,
         val lockClose: Box = lockCloseButton(Panel.CUTOUT_RIGHT.toFloat()),
-    )
+    ) {
+        /** The scanner's manual-entry button. The same geometry drives drawing and touch. */
+        val faceKey: Box = run {
+            val ry = 49f
+            val rx = ry * lockClose.width / lockClose.height
+            val cy = Panel.HEIGHT - 115f
+            Box(centerX - rx, cy - ry, centerX + rx, cy + ry)
+        }
+
+        fun faceKeyHit(x: Float, y: Float): Boolean {
+            val dx = (x - faceKey.centerX) / (faceKey.width * 0.72f)
+            val dy = (y - faceKey.centerY) / (faceKey.height * 0.72f)
+            return dx * dx + dy * dy <= 1f
+        }
+    }
 
     const val KEY_BACK = 9
     const val KEY_ZERO = 10

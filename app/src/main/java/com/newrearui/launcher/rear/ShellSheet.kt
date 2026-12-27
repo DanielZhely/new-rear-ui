@@ -125,19 +125,20 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         return overlay.begin()
     }
 
-    /** Takes it down (ShellOverlay.end), and forgets the press, the page and a slider drag. */
-    fun end() {
-        overlay.end()
+    /** The queued teardown may run after the next opening has already assigned its lock. */
+    fun end() = overlay.end()
+
+    /** Reset transient drawing state when preparing a new opening, under the owner's sheet lock. */
+    fun prepareOpen() {
         pressed = -1
         page = 0f
         widthDrag = null
-        lockLook = null
+        bareUntilDown = false
         fadingLock = null
         previewOn = false
         previewFrom = 0f
         sliderDrag = null
         position = 0f
-        overlay.changed()
     }
 
     /** Where it stands on its axis: 0 shut, PortalSheet.OPEN open, past it scrolled to the slider. */
@@ -202,7 +203,10 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** The lock shown in place of the apps, as [look] has it; null to show the apps. */
     fun lock(look: PortalSheetPainter.LockLook?) {
         lockLook = look
-        if (look != null) bareUntilDown = false
+        if (look != null) {
+            fadingLock = null
+            bareUntilDown = false
+        }
         overlay.changed()
     }
 
@@ -222,11 +226,12 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     @Volatile private var fadingLock: PortalSheetPainter.LockLook? = null
     @Volatile private var fadeAt = 0L
 
-    /** The lock fading away over [UNLOCK_FADE_MS], what it gated coming in under it: the phone was unlocked. */
+    /** The lock fades for the duration of its own success animation. */
     fun unlockFade(reveal: Boolean = true) {
         if (!reveal) bareUntilDown = true
-        fadingLock = lockLook ?: return
+        val leaving = lockLook ?: return
         fadeAt = android.os.SystemClock.uptimeMillis()
+        fadingLock = leaving
         lockLook = null
         overlay.changed()
     }
@@ -359,8 +364,6 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     private companion object {
         /** The width's preview fading in or out. */
         const val PREVIEW_FADE_MS = 220L
-        /** The lock leaving when its code is given, or the phone is unlocked under it. */
-        const val UNLOCK_FADE_MS = PortalSheetPainter.UNLOCK_MS
     }
 
     /**
@@ -456,21 +459,22 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             sheetPainter.domeScale = domeScale
             // The lock fading out over what it gated, fading in (unlockFade).
             val fading = fadingLock
-            val fadeT = if (fading == null) 1f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / UNLOCK_FADE_MS.toFloat()).coerceIn(0f, 1f)
+            val fadeT = if (fading == null) 1f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / fading.unlockDuration.toFloat()).coerceIn(0f, 1f)
             if (fading != null && fadeT >= 1f) fadingLock = null
             // What it gated comes in only as the pill goes (PortalSheetPainter.drawUnlock).
             if (bareUntilDown && p <= 0.001f) bareUntilDown = false
             val bare = bareUntilDown
             val shown = if (bare) 0f else if (fading == null) 1f else ((fadeT - PortalSheetPainter.UNLOCK_GOING) / (1f - PortalSheetPainter.UNLOCK_GOING)).coerceIn(0f, 1f)
             val inLayer = if (bare || (fading != null && fadeT < 1f)) canvas.saveLayerAlpha(0f, 0f, com.newrearui.launcher.Panel.WIDTH.toFloat(), com.newrearui.launcher.Panel.HEIGHT.toFloat(), (255 * shown).toInt()) else -1
+            val currentLock = lockLook
             sheetPainter.draw(
                 canvas, p, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
                 guestOnTop = onTop ?: false, pressed = pressed,
                 guestIcon = guestIcon, slider = slider, names = names, width = width,
                 keepRight = keepRight, keepRightHidden = keepRightHidden,
-                lock = lockLook?.let { l -> if (pressed >= PortalSheetPainter.PRESS_KEY) l.pressing(pressed - PortalSheetPainter.PRESS_KEY) else l },
+                lock = currentLock?.let { l -> if (pressed >= PortalSheetPainter.PRESS_KEY) l.pressing(pressed - PortalSheetPainter.PRESS_KEY) else l },
                 keypad = keypad, grid = dots,
-                keyboard = lockLook?.takeIf { it.kind == BackLock.Kind.PASSWORD }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
+                keyboard = currentLock?.takeIf { it.kind == BackLock.Kind.PASSWORD && it.facePrompt == null }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
             )
             if (inLayer >= 0) canvas.restoreToCount(inLayer)
             // The lock leaving, over it: its glass run together into a pill, the tick, and gone.
@@ -481,7 +485,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
                     keyboard = fading.takeIf { it.kind == BackLock.Kind.PASSWORD }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
                 )
             }
-            return (fading != null && fadeT < 1f) || sheetPainter.isNamesAnimating
+            return currentLock?.facePrompt != null || (fading != null && fadeT < 1f) || sheetPainter.isNamesAnimating
         }
     }
 }

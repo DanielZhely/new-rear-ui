@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.util.Log
 import com.newrearui.launcher.IRearEvents
+import com.newrearui.launcher.IRearFaceCheck
 import com.newrearui.launcher.IRearService
 import com.newrearui.launcher.Panel
 import rikka.shizuku.Shizuku
@@ -95,7 +96,7 @@ class ShizukuBridge(private val context: Context) {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(context.packageName, RearUserService::class.java.name))
-            .daemon(false).processNameSuffix("rear").debuggable(false).version(1)
+            .daemon(false).processNameSuffix("rear").debuggable(false).version(3)
     }
 
     private val connection = object : ServiceConnection {
@@ -131,6 +132,7 @@ class ShizukuBridge(private val context: Context) {
                     else context.sendBroadcast(android.content.Intent(RearActivity.ACTION_MIRROR_SYNC).setPackage(context.packageName))
                 }
                 runCatching { svc.setEvents(events) }
+                runCatching { svc.setRearFaceEnabled(rearFaceAvailable()) }
                 quickStates?.let { (states, reachable) -> runCatching { svc.setQuickStates(states, reachable) } }
                 if (queued != null) {
                     show(lastPayload ?: queued.first, queued.second)
@@ -144,6 +146,15 @@ class ShizukuBridge(private val context: Context) {
             synchronized(bindLock) { service = null }
             bindWhenReachable()
         }
+    }
+
+    private fun rearFaceAvailable() =
+        context.checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED &&
+            com.newrearui.launcher.face.FaceStore(context).enrolled()
+
+    fun syncRearFace() {
+        val svc = service ?: return
+        rpcExecutor.execute { runCatching { svc.setRearFaceEnabled(rearFaceAvailable()) } }
     }
 
     fun status(): Status {
@@ -647,6 +658,10 @@ class ShizukuBridge(private val context: Context) {
     @Volatile private var panelGuarded = false
     @Volatile private var panelAod = false
 
+    fun pokeVolume() {
+        runCatching { service?.pokeVolume() }.onFailure { Log.w(TAG, "pokeVolume failed: ${it.message}") }
+    }
+
     /** Open notifications over the panel with a horizontal slide animation ([dir]: -1 left, +1 right). */
     fun prepareIdle() {
         runCatching { service?.prepareIdle() }.onFailure { Log.w(TAG, "prepareIdle failed", it); handleRemoteFailure(it) }
@@ -883,6 +898,24 @@ class ShizukuBridge(private val context: Context) {
             context.sendBroadcast(
                 android.content.Intent(RearActivity.ACTION_BACK_LOCK).setPackage(context.packageName)
                     .putExtra(RearActivity.EXTRA_BACK_LOCKED, locked),
+            )
+        }
+
+        override fun onFaceCheck(check: IRearFaceCheck?, start: Boolean) {
+            if (check == null) return
+            // Only :rear owns the camera used for unlocking. Its receiver isn't exported.
+            if (start && !rearFaceAvailable()) {
+                runCatching { check.report(IRearFaceCheck.STOPPED) }
+                return
+            }
+            val extras = android.os.Bundle().apply {
+                putBinder("check", check.asBinder())
+                putBoolean("start", start)
+            }
+            context.sendBroadcast(
+                android.content.Intent(RearActivity.ACTION_FACE_CHECK).setPackage(context.packageName)
+                    .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtras(extras),
             )
         }
 

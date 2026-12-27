@@ -217,9 +217,11 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
          * leaving.
          */
         val unlocking: Float = -1f,
+        val facePrompt: String? = null,
     ) {
-        fun pressing(key: Int) = LockLook(title, entered, message, wrong, key, keys, kind, pattern, finger, page, unlocking)
-        fun unlocking(t: Float) = LockLook(title, entered, message, wrong, -1, keys, kind, pattern, finger, page, t)
+        val unlockDuration get() = if (facePrompt == null) UNLOCK_MS else FACE_UNLOCK_MS
+        fun pressing(key: Int) = LockLook(title, entered, message, wrong, key, keys, kind, pattern, finger, page, unlocking, facePrompt)
+        fun unlocking(t: Float) = LockLook(title, entered, message, wrong, -1, keys, kind, pattern, finger, page, t, facePrompt)
     }
 
     /** A slider as it is to be drawn: the thumb [fraction] of the way along, the value saying [label]. */
@@ -281,6 +283,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             if (arrived < 0.996f) canvas.saveLayerAlpha(0f, 0f, w, h, (255 * arrived).toInt())
             if (lock != null && keypad != null) {
                 when {
+                    lock.facePrompt != null -> drawFaceScan(canvas, keypad, dy + scroll, g, lock)
                     lock.kind == BackLock.Kind.PATTERN && grid != null -> drawPattern(canvas, keypad, grid, dy + scroll, lock)
                     lock.kind == BackLock.Kind.PASSWORD && keyboard != null -> drawKeyboard(canvas, keypad, keyboard, dy + scroll, g, lock)
                     else -> drawLock(canvas, keypad, dy + scroll, g, lock)
@@ -666,6 +669,29 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             drawButton(canvas, buttonRect, if (pressed == pressValue) 0.5f else 0f, false, elementKey = GlassElementKey.PORTAL_SLIDER)
             canvas.drawText(ellipsize(look.label, buttonRect.width() - 12f), buttonRect.centerX(), buttonRect.centerY() + middle, text)
         }
+    }
+
+    private val scanner = FaceScanPainter()
+
+    private fun drawFaceScan(canvas: Canvas, k: PortalSheet.Keypad, dy: Float, g: Float, look: LockLook) {
+        val accent = if (theme.isGlass) ink else RearThemeLook.accent(theme, palette)
+        val cy = 193f + dy
+        grown(canvas, k.centerX, cy, g) {
+            scanner.draw(canvas, k.centerX, cy, aspect, ink, accent, look.unlocking)
+        }
+        if (look.unlocking >= 0f) return
+        val size = text.textSize
+        text.textSize = (size * 1.48f).coerceIn(24f, 35f)
+        canvas.drawText(ellipsize(look.facePrompt.orEmpty(), k.infoRight - k.infoLeft),
+            k.centerX, 351f + dy, text)
+        text.textSize = size
+        val key = k.faceKey
+        grown(canvas, key.centerX, key.centerY + dy, g) {
+            buttonRect.set(key.left, key.top + dy, key.right, key.bottom + dy)
+            drawButton(canvas, buttonRect, 0f, close = false, oval = true)
+            scanner.keypad(canvas, key.centerX, key.centerY + dy, aspect, ink)
+        }
+        drawLockCloseButton(canvas, k, dy, g, look)
     }
 
     /**
@@ -1327,6 +1353,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
          */
         /** How long the lock takes to leave, all of it (1.3x speed of original 1100 ms). */
         const val UNLOCK_MS = 846L
+        const val FACE_UNLOCK_MS = 360L
         /** The tick's glow: a light grey. */
         private const val TICK_GLOW = 0xFFC8C8CC.toInt()
         const val UNLOCK_GATHERED = 0.36f

@@ -1,5 +1,7 @@
 package com.newrearui.launcher.rear
 
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Path
 import android.graphics.RectF
 import kotlin.math.abs
@@ -21,14 +23,17 @@ import kotlin.math.roundToInt
  */
 object CameraStripVolume {
 
-    /** Smooth fill animation duration in milliseconds when volume changes. */
-    const val EASE_MS = 160L
+    /** Smooth fill animation duration (ms) when stepping discreetly via volume buttons. */
+    const val EASE_MS = 110L
+
+    /** Horizontal shift left (in panel units) so the % readout sits cleanly centered between the lenses without crowding the edge. */
+    const val BADGE_SHIFT_LEFT_UNITS = 24f
 
     /** Vertical drag distance (in panel units) for a full 0% -> 100% volume sweep. */
     const val DRAG_TRAVEL_UNITS = 340f
 
     /** Minimum movement (in panel units) before a touch in the camera space becomes a volume drag. */
-    const val DRAG_SLOP_UNITS = 14f
+    const val DRAG_SLOP_UNITS = 12f
 
     /** Sleek thin curved volume line (~1/6th of original 54u), sitting cleanly outside the lenses along the outer edge. */
     const val BAR_STROKE_UNITS = 10f
@@ -77,6 +82,31 @@ object CameraStripVolume {
         return out
     }
 
+    /** Solid theme ink, independent of the sampled guest background and Glass opacity. */
+    fun lineColor(glass: Boolean, materialPrimary: Int): Int =
+        if (glass) 0xFFFFFFFF.toInt() else materialPrimary or (0xFF shl 24)
+
+    /** A short alpha ramp on the two horizontal endpoints, never reaching the corners. */
+    fun endFadePx(rear: RearGeometry, lensRightPx: Int): Float = minOf(
+        38f * minOf(rear.fitX, rear.fitY),
+        ((lensRightPx - rear.cornerPx).coerceAtLeast(1)) * 0.35f,
+    )
+
+    fun edgeFadeShader(rear: RearGeometry, lensRightPx: Int, color: Int): Shader {
+        val stops = FloatArray(17) { it / 16f }
+        val colors = IntArray(stops.size) { i ->
+            val t = stops[i]
+            // Quintic smootherstep: both ends have zero slope and curvature.
+            val eased = t*t*t*(t*(t*6f-15f)+10f)
+            val alpha = (((color ushr 24) and 255) * (1f-eased)).roundToInt().coerceIn(0,255)
+            (color and 0x00FFFFFF) or (alpha shl 24)
+        }
+        return LinearGradient(
+            lensRightPx - endFadePx(rear, lensRightPx), 0f, lensRightPx.toFloat(), 0f,
+            colors, stops, Shader.TileMode.CLAMP,
+        )
+    }
+
     /** Stroke width in display pixels. */
     fun strokePx(rear: RearGeometry): Float =
         BAR_STROKE_UNITS * minOf(rear.fitX, rear.fitY)
@@ -90,8 +120,10 @@ object CameraStripVolume {
     fun badgeSlot(rear: RearGeometry): BadgeSlot {
         val aspect = (rear.fitY / rear.fitX).coerceAtLeast(0.5f)
         val box = PortalSheet.lockCloseButton(rear.cutoutUnits, aspect)
+        val minCxUnits = box.width * 0.5f + BAR_STROKE_UNITS
+        val shiftedCxUnits = (box.centerX - BADGE_SHIFT_LEFT_UNITS).coerceAtLeast(minCxUnits)
         return BadgeSlot(
-            cx = box.centerX * rear.fitX,
+            cx = shiftedCxUnits * rear.fitX,
             cy = box.centerY * rear.fitY,
             radiusX = (box.width * 0.5f) * rear.fitX,
             radiusY = (box.height * 0.5f) * rear.fitY,
@@ -160,20 +192,23 @@ object CameraStripVolume {
         return (startStep + deltaFraction * maxStep).roundToInt().coerceIn(0, maxStep)
     }
 
-    /** Smoothly eased volume fraction (0..1) for 60 fps bar animation. */
-    class Ease {
+    /**
+     * Smoothly eased fraction (0..1) with instant 1:1 tracking when [immediate] is true
+     * (e.g. active finger drags) and a snappy cubic ease-out otherwise (no zero-slope stall).
+     */
+    class Ease(private val durationMs: Long = EASE_MS) {
         private var from = 0f
         private var to = 0f
         private var startMs = 0L
         private var seeded = false
 
-        fun at(target: Float, nowMs: Long): Float {
+        fun at(target: Float, nowMs: Long, immediate: Boolean = false): Float {
             val clamped = target.coerceIn(0f, 1f)
-            if (!seeded) {
+            if (!seeded || immediate) {
                 seeded = true
                 from = clamped
                 to = clamped
-                startMs = nowMs - EASE_MS
+                startMs = nowMs - durationMs
                 return clamped
             }
             val cur = value(nowMs)
@@ -185,11 +220,14 @@ object CameraStripVolume {
             return value(nowMs)
         }
 
-        fun settled(nowMs: Long): Boolean = !seeded || nowMs - startMs >= EASE_MS
+        fun settled(nowMs: Long): Boolean = !seeded || nowMs - startMs >= durationMs
 
         private fun value(nowMs: Long): Float {
-            val t = ((nowMs - startMs).toFloat() / EASE_MS).coerceIn(0f, 1f)
-            return if (t >= 1f) to else from + (to - from) * Tween.easeInOut(t)
+            val t = ((nowMs - startMs).toFloat() / durationMs).coerceIn(0f, 1f)
+            if (t >= 1f) return to
+            val inv = 1f - t
+            val eased = 1f - inv * inv * inv
+            return from + (to - from) * eased
         }
     }
 }

@@ -778,7 +778,7 @@ private fun expectedTabItemKeys(
             add("card_updates")
             addAll(
                 listOf(
-                    "general_control", "general_look", "general_backdrop", "general_weather",
+                    "general_control", "general_security", "general_look", "general_backdrop", "general_weather",
                     "general_notifications", "general_behavior", "general_about",
                 ),
             )
@@ -1286,6 +1286,17 @@ private fun LazyListScope.generalTabItems(
             onClick = { activity.onShowHideClicked() },
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+
+    item(key = "general_security") {
+        MiuixSectionCard(title = "Security") {
+            MiuixArrowRow(
+                title = "Rear face unlock",
+                summary = if (activity.uiFaceEnrolled.value) "On · Manage your saved face"
+                    else "Look at the rear camera to unlock",
+                onClick = { activity.startActivity(android.content.Intent(activity, FaceSetupActivity::class.java)) },
+            )
+        }
     }
 
     item(key = "general_look") {

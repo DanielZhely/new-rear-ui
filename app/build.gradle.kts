@@ -29,12 +29,12 @@ android {
         // versionCode must increase for every update Android will accept, and a tag name
         // does not give a number to derive one from. CI_PIPELINE_IID is monotonic per
         // project, which is exactly the guarantee needed and nothing more.
-        versionCode = (System.getenv("VERSION_CODE") ?: "16").toInt()
+        versionCode = (System.getenv("VERSION_CODE") ?: "17").toInt()
         versionName = System.getenv("VERSION_NAME")
             ?: System.getenv("CI_COMMIT_TAG")
                 ?.removePrefix("v")
                 ?.takeUnless { it.equals("beta14", ignoreCase = true) }
-            ?: "gamma3"
+            ?: "gamma4"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "TergoUI"
@@ -116,6 +116,12 @@ dependencies {
     // MiuiX — Xiaomi's HyperOS-styled Compose design system for the front-screen settings UI.
     implementation("top.yukonga.miuix.kmp:miuix-android:0.8.8")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Both face models are bundled so enrollment and recognition work without a network or GMS.
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+    implementation("androidx.camera:camera-view:1.5.3")
+    implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.26.0")
     // The video background's clip is cut once, on the phone, by Media3's Transformer: trim,
     // crop, scale to the rear display, no audio. See ui/video/ClipExport.
     implementation("androidx.media3:media3-transformer:1.11.1")

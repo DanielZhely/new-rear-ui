@@ -28,7 +28,7 @@ object Privacy {
      * that leaves this alone does not. Stored as the last version seen, not a "seen" flag,
      * so the first notice and every later one are the same mechanism.
      */
-    const val NOTICE_VERSION = 1
+    const val NOTICE_VERSION = 2
 
     /**
      * Short on purpose: what leaves the phone, what stays, and what is not there at all.
@@ -38,10 +38,12 @@ object Privacy {
         "What leaves your phone:\n" +
             "• Only if you turn them on: the weather, from Open-Meteo (the place you type, or " +
             "your approximate location), and lyrics, from lrclib.net (the song's name, artist, " +
-            "album and length).\n\n" +
+            "album and length).\n" +
+            "• With rear face unlock, Google ML Kit may send device and installation identifiers, " +
+            "usage metrics and diagnostics to Google.\n\n" +
             "What stays on it: notifications shown on the back are never stored or sent. " +
-            "Captures of the rear screen are kept in memory only.\n\n" +
-            "No ads, no analytics, no trackers."
+            "Face matching happens on this phone. Camera frames are discarded and the " +
+            "encrypted face template is excluded from backups. Delete it in General → Rear face unlock."
 
     /**
      * Its own preferences file, not the panel config: "Reset every setting" puts the config

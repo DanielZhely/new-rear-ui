@@ -36,6 +36,7 @@ class RearActivity : Activity() {
 
     companion object {
         const val ACTION_STATE = "com.newrearui.launcher.STATE"
+        const val ACTION_FACE_CHECK = "com.newrearui.launcher.FACE_CHECK"
 
         /** Sent when this activity finds itself on the wrong display. Handled by
          *  RearPanelService, which owns the Shizuku bridge and can move it back —
@@ -328,6 +329,7 @@ class RearActivity : Activity() {
         const val ACTION_GET_QUICK = "com.newrearui.launcher.GET_QUICK"
         const val ACTION_SET_QUICK = "com.newrearui.launcher.SET_QUICK"
         const val ACTION_QUICK_STATES = "com.newrearui.launcher.QUICK_STATES"
+        const val ACTION_POKE_VOLUME = "com.newrearui.launcher.POKE_VOLUME"
         const val EXTRA_QUICK = "quick"
         const val EXTRA_QUICK_ON = "quickOn"
         const val EXTRA_QUICK_STATES = "quickStates"
@@ -486,6 +488,9 @@ class RearActivity : Activity() {
 
     /** Between onStart and onStop — stopped behind a guest, the sleep timer stands down. */
     private var started = false
+    private val faceUnlock = com.newrearui.launcher.face.RearFaceUnlock(this) {
+        started && !pocketed && !inAod && !calibrating && !dial.isLocked
+    }
 
     private lateinit var calibrationView: CalibrationView
     private var calibrating = false
@@ -501,6 +506,7 @@ class RearActivity : Activity() {
             // human can dial the rings in live, without relaunching. Apply before
             // dispatching on action.
             when (intent?.action) {
+                ACTION_FACE_CHECK -> faceUnlock.receive(intent)
                 ACTION_FINISH -> finish()
                 ACTION_AOD_SLEEP_FAILED -> restoreAodAfterSleepFailure()
                 ACTION_ENTER_AOD -> {
@@ -925,6 +931,7 @@ class RearActivity : Activity() {
             this, receiver,
             IntentFilter().apply {
                 addAction(ACTION_STATE); addAction(ACTION_FINISH); addAction(ACTION_NOTIFICATION)
+                addAction(ACTION_FACE_CHECK)
                 addAction(ACTION_MEDIA); addAction(ACTION_CHARGE); addAction(ACTION_LOCK)
                 addAction(ACTION_AOD_SLEEP_FAILED)
                 addAction(ACTION_ENTER_AOD)
@@ -1023,13 +1030,40 @@ class RearActivity : Activity() {
      * re-asserting it a lock raised by a notification could go dark before the
      * notification finished arriving.
      */
-    /** Xiaomi's edge Back on the panel: the live activities in or out (RearDialView.edgeBack). Never out of the panel. */
+    /** Xiaomi's edge Back on the panel (RearDialView.edgeBack), plus rear hardware volume when front is locked. */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK) {
             if (event.action == android.view.KeyEvent.ACTION_UP && !event.isCanceled && ::dial.isInitialized) dial.edgeBack()
             return true
         }
+        if ((event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP ||
+                event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            !inAod && frontLocked() && ::dial.isInitialized
+        ) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
+                val dir = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+                adjustRearMediaVolumeByKey(dir)
+            }
+            return true
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun adjustRearMediaVolumeByKey(dir: Int) {
+        val audio = getSystemService(android.media.AudioManager::class.java) ?: return
+        val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        if (max <= 0) return
+        val cur = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+        val notch = (max / 15).coerceAtLeast(1)
+        val next = (cur + dir * notch).coerceIn(0, max)
+        if (cur == 0 && next > 0 && audio.isStreamMute(android.media.AudioManager.STREAM_MUSIC)) {
+            runCatching { audio.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0) }
+        }
+        if (next != cur) {
+            runCatching { audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, next, 0) }
+        }
+        dial.invalidate()
+        sendBroadcast(Intent(ACTION_POKE_VOLUME).setPackage(packageName))
     }
 
     private fun lockPanel(guardPage: Boolean = false) {
@@ -1837,6 +1871,7 @@ class RearActivity : Activity() {
 
     private fun enterAod(forceReassert: Boolean = false, instantStatic: Boolean = false) {
         if (!aodActiveOrPeek || pocketed) return
+        faceUnlock.cancel()
         if (inAod) {
             if (forceReassert) {
                 window.decorView.removeCallbacks(unlockTimeoutSleep)
@@ -2078,6 +2113,7 @@ class RearActivity : Activity() {
      * stand the sleep timer down: it has nothing to do until the way out.
      */
     private fun intoPocket() {
+        faceUnlock.cancel()
         pocketed = true
         cancelSleepTimers()
         holdScreen(false)
@@ -2276,6 +2312,7 @@ class RearActivity : Activity() {
 
     private fun onDisplayState(on: Boolean) {
         if (!on) {
+            faceUnlock.cancel()
             window.decorView.removeCallbacks(aodSleepFailureTimeout)
             window.decorView.removeCallbacks(unlockTimeoutSleep)
             if (aodSleepRequested) aodSleepWentDark = true
@@ -2611,12 +2648,14 @@ class RearActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        faceUnlock.cancel()
         started = false
         window.decorView.removeCallbacks(unlockTimeoutSleep)
         window.decorView.removeCallbacks(aodSleepFailureTimeout)
     }
 
     override fun onDestroy() {
+        faceUnlock.cancel()
         stopLocalTimerRing()
         if (inAod) announceGuard(false, false, false)
         try { unregisterReceiver(receiver) } catch (_: Exception) {}

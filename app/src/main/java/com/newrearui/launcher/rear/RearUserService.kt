@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.core.graphics.drawable.toBitmap
 import com.newrearui.launcher.BuildConfig
 import com.newrearui.launcher.IRearEvents
+import com.newrearui.launcher.IRearFaceCheck
 import com.newrearui.launcher.IRearService
 import com.newrearui.launcher.Panel
 import com.newrearui.launcher.data.RearTimeout
@@ -51,6 +52,7 @@ class RearUserService : IRearService.Stub {
                 }
             }
         }
+        ensureAudioVolumeAppOps()
     }
 
     private var context: Context? = null
@@ -112,6 +114,7 @@ class RearUserService : IRearService.Stub {
         // touch on the rear. On this thread, since the process exits right after.
         closeSheetNow("the service is going", sync = true)
         stopTouchWatch()
+        stopVolumeKeyWatch()
         // A private display's first, while its layer is still there to be let go of in order.
         keepAlive?.interrupt()
         keepAlive = null
@@ -222,17 +225,20 @@ class RearUserService : IRearService.Stub {
                 return
             }
         }
+        syncStrip()
         syncTouchWatch()
     }
 
     override fun hide() {
         // First: nothing may adopt the panel back from here (adoptPlaced).
         hiddenOnPurpose = true
+        synchronized(lockGuard) { rearLock.dark() }
         // The panel's ACTION_FINISH is the app's to send (ShizukuBridge.hide): the panel's
         // receiver takes nothing from outside the app — once exported for this shell uid,
         // any app on the phone could feed it fake state or take it down.
         placedDisplayId = -1
         // Nothing of ours on the rear any more: no touches read, no sheet over it.
+        strip.hide()
         syncTouchWatch()
         closeSheetNow("the panel was hidden")
         // A hidden panel is a panel nobody wants back: the keep-alive would otherwise read
@@ -287,9 +293,7 @@ class RearUserService : IRearService.Stub {
         // not the rear going dark, and the guest on top keeps its frame. A rear that really
         // is dark is seen by the keep-alive (nothing on top) and hides it there.
         val guestOnTop = guest?.onTop == true
-        if (dozing && !guestOnTop) chromeHide() else if (!dozing && guestOnTop) chromeShow()
-        // A dark rear: the strip's colour is not read.
-        strip.dark = dozing && !guestOnTop
+        syncStrip()
         // A sheet is never left up over a rear going to sleep: its blocker would outlive it.
         // The banner flies out, not cut: the panel has let go of a rear that is lit yet, a double
         // tap's dim above all, and gone at once it read as broken (the owner, 2026-11-23).
@@ -337,6 +341,7 @@ class RearUserService : IRearService.Stub {
         dozing = false
         pocketed = false
         syncAodHold()
+        syncStrip()
         syncTouchWatch()
         // Required, for a placement that is to end lit. The activity may be created on
         // display 0, where the screen is already on, so FLAG_TURN_SCREEN_ON has nothing
@@ -379,11 +384,15 @@ class RearUserService : IRearService.Stub {
     }
 
     private fun sleepPowerGroupNow(displayId: Int, reason: String): Boolean {
+        synchronized(lockGuard) { rearLock.dark() }
         synchronized(holdLock) { releaseAodHoldLocked() }
         syncGuestHoldNow()
         closeSheetNow("the back is in $reason")
         val run = execChecked("cmd power sleep --group-id ${rearPowerGroup(displayId)}")
         if (run !is Run.Ok) {
+            if (reason == "pocket") pocketed = false
+            syncAodHold()
+            syncGuestHoldNow()
             Log.w(TAG, "$reason: could not switch the back off ($run)")
             return false
         }
@@ -471,6 +480,7 @@ class RearUserService : IRearService.Stub {
             // wake a display somebody deliberately let go, nor one that went dark by itself.
             update(payload)
             if (lightIt) wake(displayId)
+            syncStrip()
             syncTouchWatch()
             return
         }
@@ -536,6 +546,7 @@ class RearUserService : IRearService.Stub {
         syncDensity("the panel is placed")
         placedDisplayId = displayId
         if (lightIt) wake(displayId) else Log.i(TAG, "placed on display $displayId — the rear left dark, as it was")
+        syncStrip()
         syncTouchWatch()
     }
 
@@ -1073,30 +1084,112 @@ class RearUserService : IRearService.Stub {
         }.getOrNull()
     }
 
+    @Volatile private var audioAppOpsEnsured = false
+
+    private fun ensureAudioVolumeAppOps() {
+        if (audioAppOpsEnsured) return
+        audioAppOpsEnsured = true
+        val myUid = android.os.Process.myUid()
+        if (myUid > 0) execChecked("appops set --uid $myUid AUDIO_MEDIA_VOLUME allow")
+        execChecked("appops set com.android.shell AUDIO_MEDIA_VOLUME allow")
+        val appUid = context?.applicationInfo?.uid ?: 0
+        if (appUid > 0) execChecked("appops set --uid $appUid AUDIO_MEDIA_VOLUME allow")
+        execChecked("appops set $PKG AUDIO_MEDIA_VOLUME allow")
+    }
+
+    override fun pokeVolume() {
+        strip.pokeVolume(revealIfChanged = true)
+    }
+
     private fun readMediaVolumeFraction(): Float? =
         readMediaVolumeState()?.let { (cur, max) -> cur.toFloat() / max.toFloat() }
 
+    private val volumeWorker by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> guardedThread("rear-volume", r) }
+    }
+    private val queuedVolStep = java.util.concurrent.atomic.AtomicInteger(-1)
+
+    private fun queueMediaVolumeStep(step: Int) {
+        // A write arriving during the previous binder call must schedule its own drain.
+        // Until that drain runs, further drag samples simply replace its target.
+        if (queuedVolStep.getAndSet(step) == -1) {
+            volumeWorker.execute {
+                val target = queuedVolStep.getAndSet(-1)
+                if (target >= 0) writeMediaVolumeStep(target)
+            }
+        }
+    }
+
     private fun writeMediaVolumeStep(step: Int) {
+        ensureAudioVolumeAppOps()
         val state = readMediaVolumeState() ?: return
+        val oldStep = state.first
         val max = state.second
         val clamped = step.coerceIn(0, max)
-        if (state.first == clamped) return
+        if (oldStep == clamped) return
         val callerPkg = if (android.os.Process.myUid() == 0) "android" else "com.android.shell"
+        val svc = audioService
+        if (svc != null && oldStep == 0 && clamped > 0) {
+            runCatching {
+                val adj4 = svc.javaClass.methods.firstOrNull {
+                    it.name == "adjustStreamVolume" && it.parameterTypes.size == 4 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[3] == String::class.java
+                }
+                adj4?.invoke(svc, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0, callerPkg)
+            }
+        }
         val wroteViaBinder = runCatching {
-            val svc = audioService ?: return@runCatching false
-            val m = svc.javaClass.methods.firstOrNull {
+            if (svc == null) return@runCatching false
+            val m4 = svc.javaClass.methods.firstOrNull {
                 it.name == "setStreamVolume" && it.parameterTypes.size == 4 &&
                     it.parameterTypes[0] == Int::class.javaPrimitiveType &&
                     it.parameterTypes[1] == Int::class.javaPrimitiveType &&
                     it.parameterTypes[2] == Int::class.javaPrimitiveType &&
                     it.parameterTypes[3] == String::class.java
-            } ?: return@runCatching false
-            m.invoke(svc, android.media.AudioManager.STREAM_MUSIC, clamped, 0, callerPkg)
-            true
+            }
+            if (m4 != null) {
+                m4.invoke(svc, android.media.AudioManager.STREAM_MUSIC, clamped, 0, callerPkg)
+                return@runCatching true
+            }
+            val m5 = svc.javaClass.methods.firstOrNull {
+                it.name == "setStreamVolume" && it.parameterTypes.size == 5 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[3] == String::class.java &&
+                    it.parameterTypes[4] == String::class.java
+            }
+            if (m5 != null) {
+                m5.invoke(svc, android.media.AudioManager.STREAM_MUSIC, clamped, 0, callerPkg, null)
+                return@runCatching true
+            }
+            false
         }.getOrDefault(false)
-        if (!wroteViaBinder) {
+        if (!wroteViaBinder || readMediaVolumeState()?.first != clamped) {
             runCatching {
                 audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, clamped, 0)
+            }
+        }
+        if (svc != null && readMediaVolumeState()?.first != clamped) {
+            // Fallback: step using adjustStreamVolume if setStreamVolume was filtered by AudioHardening.
+            val dir = if (clamped > oldStep) android.media.AudioManager.ADJUST_RAISE else android.media.AudioManager.ADJUST_LOWER
+            runCatching {
+                val adj = svc.javaClass.methods.firstOrNull {
+                    it.name == "adjustStreamVolume" && it.parameterTypes.size == 4 &&
+                        it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[2] == Int::class.javaPrimitiveType &&
+                        it.parameterTypes[3] == String::class.java
+                }
+                if (adj != null) {
+                    val delta = kotlin.math.abs(clamped - oldStep).coerceAtMost(max)
+                    repeat(delta) {
+                        adj.invoke(svc, android.media.AudioManager.STREAM_MUSIC, dir, 0, callerPkg)
+                    }
+                }
             }
         }
     }
@@ -1109,16 +1202,18 @@ class RearUserService : IRearService.Stub {
     private var stripVolMaxStep = 0
     private var stripVolLastStep = -1
 
-    /** Drag in the camera space (x < cutoutUnits) while a private guest is on top to adjust media volume. */
+    private fun cancelStripVolume() {
+        if (stripVolDragging) strip.setVolumeDragging(false)
+        stripVolArmed = false
+        stripVolDragging = false
+    }
+
+    /** Drag in the camera space to adjust media volume. */
     private fun stripVolumeTouch(e: RearTouches.Event): Boolean {
-        val active = guest?.keptRight == true && guest?.onTop == true &&
-            !sheetUp && !notices.isUp && !controlCenter.isUp && !lockVeiled
-        if (!active) {
-            if (stripVolDragging) strip.setVolumeDragging(false)
-            stripVolArmed = false
-            stripVolDragging = false
-            return false
-        }
+        val active = placedDisplayId >= 0 && !panelAod && !dozing && !pocketed &&
+            !sheetUp && !notices.isUp && !panelControlCenter && !controlCenter.isUp && !cameraUp()
+        if (!active || e is RearTouches.Down) cancelStripVolume()
+        if (!active) return false
         return when (e) {
             is RearTouches.Down -> {
                 if (e.x < geometry.cutoutUnits) {
@@ -1142,10 +1237,15 @@ class RearUserService : IRearService.Stub {
             }
             is RearTouches.Move -> {
                 if (!stripVolArmed) return false
-                if (!stripVolDragging &&
-                    maxOf(kotlin.math.abs(e.y - stripVolDownY), kotlin.math.abs(e.x - stripVolDownX)) >= CameraStripVolume.DRAG_SLOP_UNITS
-                ) {
+                val dy = kotlin.math.abs(e.y - stripVolDownY)
+                val dx = kotlin.math.abs(e.x - stripVolDownX)
+                if (!stripVolDragging && dx > dy && dx >= CameraStripVolume.DRAG_SLOP_UNITS) {
+                    cancelStripVolume()
+                    return false
+                }
+                if (!stripVolDragging && dy >= CameraStripVolume.DRAG_SLOP_UNITS) {
                     stripVolDragging = true
+                    syncStrip()
                     strip.setVolumeDragging(true)
                 }
                 if (stripVolDragging && stripVolMaxStep > 0) {
@@ -1157,38 +1257,47 @@ class RearUserService : IRearService.Stub {
                     strip.setVolume(smoothFrac, reveal = true)
                     if (step != stripVolLastStep) {
                         stripVolLastStep = step
-                        writeMediaVolumeStep(step)
+                        queueMediaVolumeStep(step)
                     }
                 }
                 true
             }
             is RearTouches.Up -> {
-                val wasArmed = stripVolArmed
-                if (stripVolDragging && stripVolMaxStep > 0 && stripVolLastStep >= 0) {
+                val wasDragged = stripVolDragging
+                if (wasDragged && stripVolMaxStep > 0 && stripVolLastStep >= 0) {
                     strip.setVolume(stripVolLastStep.toFloat() / stripVolMaxStep.toFloat(), reveal = true)
                 }
-                if (stripVolDragging) strip.setVolumeDragging(false)
+                if (wasDragged) strip.setVolumeDragging(false)
                 stripVolArmed = false
                 stripVolDragging = false
-                wasArmed
+                wasDragged
             }
         }
     }
 
-    /**
-     * The guest's chrome up: on a private display, the camera strip beside it (else the strip goes).
-     */
-    private fun chromeShow() {
-        if (lockVeiled) { chromeHide(); return }
-        strip.follow(privateApp)
-        strip.pokeVolume()
-        if (guest?.keptRight == true) strip.show(null) else strip.hide()
+    /** Keep CameraStrip in full letterbox mode for confined guests, volume-only overlay everywhere else awake, and hidden in AOD/dozing. */
+    private fun syncStrip() {
+        val g = guest
+        val awakeOnRear = placedDisplayId >= 0 && !panelAod && !dozing && !pocketed
+        val hasGuestChrome = awakeOnRear && g?.keptRight == true && g.onTop && !lockVeiled
+        strip.setStripBackground(hasGuestChrome)
+        strip.dark = !awakeOnRear
+        if (hasGuestChrome || awakeOnRear) {
+            strip.follow(if (hasGuestChrome) privateApp else null)
+            strip.pokeVolume(revealIfChanged = false)
+            strip.show(null)
+        } else {
+            strip.hide()
+        }
     }
 
-    /** The guest's chrome down: strip fades out. */
-    private fun chromeHide() {
-        strip.hide()
-    }
+    /**
+     * The guest's chrome up: on a private display, the camera strip beside it (else volume overlay only).
+     */
+    private fun chromeShow() = syncStrip()
+
+    /** The guest's chrome down: updates strip to volume-only mode over panel, or hides when dark. */
+    private fun chromeHide() = syncStrip()
 
     /** [onTop] on whatever guest has [task] now; true if this call changed it. */
     private fun markOnTop(task: Int, onTop: Boolean): Boolean {
@@ -1298,7 +1407,15 @@ class RearUserService : IRearService.Stub {
             sheetAppNameColor = config.portalAppNameColor
             recordPill.glassEnabled = config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
             recordPill.glassStyle = config.glassStyleFor(com.newrearui.launcher.data.GlassElementKey.RECORD_PILL)
-            strip.theme(config.theme, config.glassStyle, config.materialYouColors, config.glassOnPortal)
+            val stripAccent = when (config.effectiveBackdrop) {
+                com.newrearui.launcher.data.BackdropKind.SHADER -> when (config.shader) {
+                    "bends", "stock" -> config.clockColor ?: config.materialYouColors.primary
+                    else -> config.shaderColor
+                }
+                com.newrearui.launcher.data.BackdropKind.COLOR -> config.background
+                else -> config.materialYouColors.primary
+            }
+            strip.theme(config.theme, config.glassStyle, config.materialYouColors, config.glassOnPortal, stripAccent)
             controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile, glassEnabled = config.glassOnControlCenter, seeThrough = config.glassSeeThrough, elements = config.glassElements)
             notices.privacy(config)
             notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors, glassEnabled = config.glassOnNotifications, seeThrough = config.glassSeeThrough, elements = config.glassElements, bodyText = config.notificationBodyTint)
@@ -2797,6 +2914,87 @@ class RearUserService : IRearService.Stub {
             touchWanted() && !running -> startTouchWatch()
             !touchWanted() && running -> stopTouchWatch()
         }
+        syncVolumeKeyWatch()
+    }
+
+    private val volKeyProcs = java.util.Collections.synchronizedList(ArrayList<Process>())
+    @Volatile private var volKeyDevices: List<String>? = null
+    @Volatile private var volKeyRetryAt = 0L
+
+    private fun syncVolumeKeyWatch() {
+        val alive = synchronized(volKeyProcs) { volKeyProcs.any { it.isAlive } }
+        when {
+            touchWanted() && !alive -> startVolumeKeyWatch()
+            !touchWanted() && alive -> stopVolumeKeyWatch()
+        }
+    }
+
+    private fun startVolumeKeyWatch() {
+        stopVolumeKeyWatch()
+        val devs = volKeyDevices ?: run {
+            if (android.os.SystemClock.uptimeMillis() < volKeyRetryAt) return
+            VolumeKeyParser.devices(exec("getevent -pl")).also { found ->
+                if (found.isNotEmpty()) volKeyDevices = found
+                else volKeyRetryAt = android.os.SystemClock.uptimeMillis() + TOUCH_RETRY_MS
+            }
+        }
+        if (devs.isEmpty()) return
+        for (dev in devs) {
+            val proc = try {
+                ProcessBuilder("sh", "-c", "exec getevent ${shellQuote(dev)}").redirectErrorStream(true).start()
+            } catch (e: Exception) {
+                Log.w(TAG, "volume watch ($dev): getevent failed: ${e.message}")
+                continue
+            }
+            volKeyProcs.add(proc)
+            guarded {
+                val startedAt = android.os.SystemClock.uptimeMillis()
+                var events = 0
+                try {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        for (line in lines) {
+                            val dir = VolumeKeyParser.parseDirection(line)
+                            if (dir == 0) continue
+                            events++
+                            if (panelAod || dozing || pocketed || placedDisplayId < 0) continue
+                            val before = readMediaVolumeState()
+                            strip.pokeVolume(revealIfChanged = true)
+                            volumeWorker.schedule({
+                                runCatching {
+                                    if (!proc.isAlive || panelAod || dozing || pocketed || placedDisplayId < 0) return@runCatching
+                                    val after = readMediaVolumeState() ?: return@runCatching
+                                    val frontLockedOrOff = phoneLocked() || context?.getSystemService(android.hardware.display.DisplayManager::class.java)
+                                        ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.state != android.view.Display.STATE_ON
+                                    if (before != null && after.first == before.first && frontLockedOrOff) {
+                                        val notch = (after.second / 15).coerceAtLeast(1)
+                                        val nextStep = (after.first + dir * notch).coerceIn(0, after.second)
+                                        if (nextStep != after.first) writeMediaVolumeStep(nextStep)
+                                        strip.setVolume(nextStep.toFloat() / after.second.toFloat(), reveal = true)
+                                    } else {
+                                        strip.setVolume(after.first.toFloat() / after.second.toFloat(), reveal = true)
+                                    }
+                                }
+                            }, 35L, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        }
+                    }
+                } catch (_: java.io.IOException) {
+                } catch (e: Throwable) {
+                    Log.w(TAG, "volume watch ($dev) stopped: ${e.message}")
+                } finally {
+                    runCatching { proc.destroy() }
+                    volKeyProcs.remove(proc)
+                    val lived = android.os.SystemClock.uptimeMillis() - startedAt
+                    if (lived < TOUCH_SHORT_LIFE_MS) volKeyDevices = null
+                }
+            }.apply { isDaemon = true; name = "portal-vol-$dev"; start() }
+        }
+    }
+
+    private fun stopVolumeKeyWatch() {
+        val copy = synchronized(volKeyProcs) {
+            volKeyProcs.toList().also { volKeyProcs.clear() }
+        }
+        for (proc in copy) runCatching { proc.destroy() }
     }
 
     /** Under [touchLock]. */
@@ -2904,6 +3102,7 @@ class RearUserService : IRearService.Stub {
 
     /** No touches read; a sheet up goes with it, since nothing could close it any more. */
     private fun stopTouchWatch() {
+        stopVolumeKeyWatch()
         val proc = touchWatch.getAndSet(null) ?: return
         runCatching { proc.destroy() }
         // The watch stops as the panel lets go of a rear that is lit yet: the banner needs no finger,
@@ -3004,6 +3203,7 @@ class RearUserService : IRearService.Stub {
             val s = ShellSheet(rearLayerStack(), geometry, face)
             controlCenter.face(face)
             notices.face(face)
+            strip.face(face)
             s.onProgress = {
                 strip.sheetOpen(it)
                 privateDisplay?.setDepthProgress(it)
@@ -3052,6 +3252,7 @@ class RearUserService : IRearService.Stub {
         val face = sheetFace(sheetType) ?: return null
         controlCenter.face(face)
         notices.face(face)
+        strip.face(face)
         return face
     }
 
@@ -3067,6 +3268,7 @@ class RearUserService : IRearService.Stub {
             shellSheet?.face(face)
             controlCenter.face(face)
             notices.face(face)
+            strip.face(face)
         }
     }
 
@@ -3195,6 +3397,7 @@ class RearUserService : IRearService.Stub {
             }
             if (notices.touchBanner(e)) return
             val gestureActions = from.feed(e)
+            if (faceScreenTouch(e)) return
             if (notices.isUp && guest?.sheetOnTop != true) {
                 val topStart = gestureActions.filterIsInstance<EdgeGestures.Action.TopPullStart>().firstOrNull()
                 if (topStart != null) {
@@ -3746,8 +3949,10 @@ class RearUserService : IRearService.Stub {
         // Over a guest: its control centre or notifications down take the pull, not the sheet.
         if (controlCenter.isUp || notices.isUp) return
         val s = sheetOrNull() ?: return
+        s.prepareOpen()
         lockPrompt = false
         sheetLocked = backLockedSaid()
+        prepareFaceCheck()
         refreshLockKind()
         clearLockInput()
         if (sheetLocked) pushLock(s) else s.lock(null)
@@ -3779,10 +3984,15 @@ class RearUserService : IRearService.Stub {
 
     /** The sheet brought up on [sheetClock], now that it is set to rise. Under [sheetLock]. */
     private fun beginOnClock(s: ShellSheet) {
+        val opening = sheetSession
         sheetClock.execute {
-            val p = synchronized(sheetLock) { if (!sheetUp || !beginPending) return@execute; motion.position(android.os.SystemClock.uptimeMillis()) }
+            val p = synchronized(sheetLock) {
+                if (!sheetUp || !beginPending || opening != sheetSession) return@execute
+                motion.position(android.os.SystemClock.uptimeMillis())
+            }
             val ok = runCatching { s.begin(p) }.getOrElse { Log.w(TAG, "portal sheet: begin threw: ${it.message}"); false }
             synchronized(sheetLock) {
+                if (opening != sheetSession) return@execute
                 beginPending = false
                 if (!ok && sheetUp) {
                     Log.i(TAG, "portal sheet: could not come up — the pull does nothing")
@@ -4146,8 +4356,14 @@ class RearUserService : IRearService.Stub {
     override fun setPanelAod(aod: Boolean) {
         if (panelAod == aod) return
         panelAod = aod
-        if (aod) closeSheetNow("AOD entered", bannerLeaves = true)
+        if (aod) {
+            // AOD deliberately retains a display hold, so setDozing(true) may never arrive.
+            synchronized(lockGuard) { rearLock.dark() }
+            closeSheetNow("AOD entered", bannerLeaves = true)
+            syncBackLock()
+        }
         syncAodHold()
+        syncStrip()
         syncTouchWatch()
     }
 
@@ -4530,6 +4746,7 @@ class RearUserService : IRearService.Stub {
 
     /** Settles it shut, then [then] on a thread of its own. Under [sheetLock]. */
     private fun shutSheet(atMs: Long, then: (() -> Unit)?) {
+        stopFaceCheck(showPad = false)
         motion.settle(0f, atMs)
         afterShut = then
         afterMotion(atMs)
@@ -4814,9 +5031,15 @@ class RearUserService : IRearService.Stub {
     private val dpiEdits = DpiEdits()
     /** The app process's ear (setEvents); null until it registers, or after it died. */
     @Volatile private var events: IRearEvents? = null
+    @Volatile private var eventsUid = -1
 
     override fun setEvents(events: IRearEvents?) {
-        this.events = events
+        synchronized(sheetLock) {
+            stopFaceCheck()
+            rearFaceEnabled = false
+            eventsUid = android.os.Binder.getCallingUid()
+            this.events = events
+        }
         // Changes made while nobody listened go now.
         if (events != null) {
             scheduleDpiFlush()
@@ -5003,6 +5226,14 @@ class RearUserService : IRearService.Stub {
     private var lockMessage: String? = null
     private var lockWrong = false
     private var lockChecking = false
+    private var sheetSession = 0L
+    private var checkSession = 0L
+
+    private fun invalidateCodeCheck() {
+        checkSession++
+        lockChecking = false
+        clearLockInput()
+    }
 
     /** A password's keyboard page, and a pattern being drawn: its dots, the finger, whether one is down. Under [sheetLock]. */
     private var kbPage = PortalSheet.KB_LOWER
@@ -5172,6 +5403,7 @@ class RearUserService : IRearService.Stub {
                     else -> "Enter PIN$demo"
                 },
                 entered = lockEntry.length, message = lockMessage, wrong = lockWrong, pressedKey = -1,
+                facePrompt = faceHint,
                 kind = kind, pattern = patternCells, finger = patternFinger, page = kbPage,
             ),
         )
@@ -5376,13 +5608,191 @@ class RearUserService : IRearService.Stub {
         }
     }
 
+    // A one-use binder belongs to a single fully opened lock pad. No service-wide unlock RPC.
+    // Access only under sheetLock. A finger on the manual-entry button always wins.
+    private var faceCheck: IRearFaceCheck? = null
+    private var rearFaceEnabled = false
+    private var faceContact = false
+    private var faceHint: String? = null
+    private var faceFailures = 0
+    private var faceCooldownUntil = 0L
+
+    override fun setRearFaceEnabled(enabled: Boolean) {
+        synchronized(sheetLock) {
+            if (android.os.Binder.getCallingUid() != eventsUid) return
+            rearFaceEnabled = enabled
+            if (!enabled) stopFaceCheck()
+        }
+    }
+
+    private fun lockBlocked(prompt: Boolean) = panelAod || pocketed || dozing || hiddenOnPurpose ||
+        (panelGuarded && !(prompt && panelControlCenter))
+
+    private fun canScanFace() = rearFaceEnabled && events != null && !lockChecking &&
+        !lockBlocked(lockPrompt) && !cameraUp() &&
+        android.os.SystemClock.elapsedRealtime() >= faceCooldownUntil && lockDemo() == null
+
+    // Draw the scanner during the opening gesture. Only a settled pad may start the camera.
+    private fun prepareFaceCheck() {
+        faceHint = if (sheetLocked && canScanFace()) "Scanning…" else null
+    }
+
+    /** Swallow the entire contact even if the scanner disappears before the finger lifts. */
+    private fun faceScreenTouch(e: RearTouches.Event): Boolean {
+        if (e is RearTouches.Down) {
+            faceContact = sheetUp && sheetLocked && faceHint != null
+            if (!faceContact) return false
+            val key = keypadNow()
+            val y = e.y - PortalSheet.arrivalShift(PortalSheet.progress(motion.position(e.atMs)))
+            pokePanel()
+            when {
+                key.faceKeyHit(e.x, y) -> stopFaceCheck()
+                PortalSheet.isLockCloseHit(key, e.x, y) -> shutSheet(e.atMs, null)
+            }
+        } else if (!faceContact) return false
+        if (e is RearTouches.Move && faceHint != null && e.y - touchDownY > 72f &&
+            e.y - touchDownY > kotlin.math.abs(e.x - touchDownX)
+        ) shutSheet(e.atMs, null)
+        if (e is RearTouches.Up) faceContact = false
+        return true
+    }
+
+    private fun stopFaceCheck(notify: Boolean = true, showPad: Boolean = true) {
+        val old = faceCheck
+        faceCheck = null
+        if (notify && old != null) runCatching { events?.onFaceCheck(old, false) }
+        if (faceHint != null) {
+            faceHint = null
+            if (showPad && sheetUp && sheetLocked) pushLock()
+        }
+    }
+
+    private fun startFaceCheck() {
+        if (faceHint == null || faceCheck != null || beginPending || !sheetUp || !sheetLocked) return
+        if (!canScanFace() || lockEntry.length != 0 || patternActive || pinKeyDown >= 0) return stopFaceCheck()
+        val client = events ?: return stopFaceCheck()
+        val owner = eventsUid
+        val now = android.os.SystemClock.elapsedRealtime()
+        val generation = synchronized(lockGuard) { rearLock.generation }
+        val deadline = now + 4_800L
+        val check = object : IRearFaceCheck.Stub() {
+            override fun report(status: Int) {
+                if (android.os.Binder.getCallingUid() != owner) return
+                val token = this
+                runCatching {
+                    sheetClock.execute {
+                        synchronized(sheetLock) {
+                            if (faceCheck !== token) return@synchronized
+                            if (events !== client || android.os.SystemClock.elapsedRealtime() >= deadline ||
+                                !sheetUp || !sheetLocked || motion.phase != SheetMotion.Phase.OPEN ||
+                                lockChecking || lockBlocked(lockPrompt)
+                            ) {
+                                stopFaceCheck()
+                                return@synchronized
+                            }
+                            when (status) {
+                                IRearFaceCheck.MATCHED -> {
+                                    if (lockDemo() != null || !phoneLocked() || cameraUp() ||
+                                        rearLit(rearDisplay()) != true || shellSheet?.up != true ||
+                                        lockEntry.length != 0 || patternActive || pinKeyDown >= 0
+                                    ) {
+                                        stopFaceCheck(notify = false)
+                                        return@synchronized
+                                    }
+                                    val accepted = synchronized(lockGuard) { rearLock.accept(generation, lockKind, true) }
+                                    stopFaceCheck(notify = false, showPad = !accepted)
+                                    if (accepted) finishBackUnlock("rear face", PortalSheetPainter.FACE_UNLOCK_MS)
+                                    return@synchronized
+                                }
+                                IRearFaceCheck.STOPPED -> {
+                                    stopFaceCheck(notify = false)
+                                    return@synchronized
+                                }
+                                IRearFaceCheck.FAILED, IRearFaceCheck.UNAVAILABLE -> {
+                                    if (status == IRearFaceCheck.FAILED && ++faceFailures >= 3) {
+                                        faceFailures = 0
+                                        faceCooldownUntil = android.os.SystemClock.elapsedRealtime() + 30_000L
+                                    }
+                                    stopFaceCheck(notify = false)
+                                    return@synchronized
+                                }
+                                IRearFaceCheck.LOOK -> faceHint = "Look at the camera"
+                                IRearFaceCheck.OPEN_EYES -> faceHint = "Open your eyes"
+                                IRearFaceCheck.CLOSER -> faceHint = "Move closer"
+                                IRearFaceCheck.CENTER -> faceHint = "Center your face"
+                                IRearFaceCheck.ALONE -> faceHint = "One face at a time"
+                                IRearFaceCheck.STILL -> faceHint = "Hold still"
+                                else -> return@synchronized
+                            }
+                            pushLock()
+                        }
+                    }
+                }
+            }
+        }
+        faceCheck = check
+        runCatching {
+            client.onFaceCheck(check, true)
+            sheetClock.schedule({
+                synchronized(sheetLock) { if (faceCheck === check) stopFaceCheck() }
+            }, 4_800L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.onFailure { stopFaceCheck() }
+    }
+
+    /** The same sheet animation and guest restoration for either proof. Under sheetLock. */
+    private fun finishBackUnlock(method: String, duration: Long = PortalSheetPainter.UNLOCK_MS) {
+        faceFailures = 0
+        faceCooldownUntil = 0L
+        syncBackLock()
+        clearLockInput()
+        Log.i(TAG, "back lock: unlocked with $method")
+        sheetLocked = false
+        // Over a covered guest: it shows again, just as it was, and the sheet goes.
+        if (lockVeiled || lockPrompt) {
+            // The lock leaves first — its glass into a pill, the tick (ShellSheet.unlockFade)
+            // — and as the pill goes, what it covered is back behind the sheet and
+            // the sheet goes down. No finger does anything on the sheet until then.
+            // The sheet only goes away again: nothing comes in under the lock (ShellSheet.bareUntilDown).
+            lockPrompt = false
+            shellSheet?.unlockFade(reveal = false)
+            val wait = (duration * PortalSheetPainter.UNLOCK_GOING).toLong()
+            val opening = sheetSession
+            val check = checkSession
+            fun revealAfterUnlock() {
+                if (!sheetUp || sheetLocked || sheetSession != opening || checkSession != check) return
+                if (backLocked() || panelAod || pocketed || hiddenOnPurpose) return
+                unveil(method)
+                shutSheet(android.os.SystemClock.uptimeMillis(), null)
+            }
+            unlockingUntil = android.os.SystemClock.uptimeMillis() + wait
+            runCatching {
+                sheetClock.schedule({
+                    synchronized(sheetLock) { revealAfterUnlock() }
+                }, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }.onFailure {
+                revealAfterUnlock()
+            }
+            return
+        }
+        lockMessage = null
+        // The lock leaves (its glass into a pill, the tick), the apps it gated coming in as it goes.
+        shellSheet?.unlockFade()
+        unlockingUntil = android.os.SystemClock.uptimeMillis() + (duration * PortalSheetPainter.UNLOCK_GOING).toLong()
+        // The guest's buttons and sliders back, and the sheet's stops with them (on the clock).
+        syncSheetGuest()
+        runCatching { sheetClock.execute { restop() } }
+    }
+
     /** The typed code checked by the system, off the reader; the sheet opens on the right one. Under [sheetLock]. */
     private fun submitLock(given: String? = null) {
+        stopFaceCheck()
         val code = given ?: lockEntry.text
         if (code.isEmpty()) return
         lockEntry.clear()
         val demo = lockDemo()
         lockChecking = true
+        val attempt = ++checkSession
+        val generation = synchronized(lockGuard) { rearLock.generation }
         lockMessage = "Checking…"
         lockWrong = false
         pushLock()
@@ -5393,45 +5803,21 @@ class RearUserService : IRearService.Stub {
                     if (code == demoCode(demo)) LockCheck.Result.Right else LockCheck.Result.Wrong
                 } else LockCheck.verify(code)
                 synchronized(sheetLock) {
+                    if (attempt != checkSession) return@synchronized
                     lockChecking = false
                     if (!sheetUp || !sheetLocked) return@synchronized
                     when (result) {
                         LockCheck.Result.Right -> {
-                            if (demo == null) synchronized(lockGuard) { rearLock.unlocked() }
-                            syncBackLock()
-                            clearLockInput()
-                            Log.i(TAG, "back lock: unlocked with the phone's code")
-                            sheetLocked = false
-                            // Over a covered guest: it shows again, just as it was, and the sheet goes.
-                            if (lockVeiled || lockPrompt) {
-                                // The lock leaves first — its glass into a pill, the tick (ShellSheet.unlockFade)
-                                // — and as the pill goes, what it covered is back behind the sheet and
-                                // the sheet goes down. No finger does anything on the sheet until then.
-                                // The sheet only goes away again: nothing comes in under the lock (ShellSheet.bareUntilDown).
-                                lockPrompt = false
-                                shellSheet?.unlockFade(reveal = false)
-                                val wait = (PortalSheetPainter.UNLOCK_MS * PortalSheetPainter.UNLOCK_GOING).toLong()
-                                unlockingUntil = android.os.SystemClock.uptimeMillis() + wait
-                                runCatching {
-                                    sheetClock.schedule({
-                                        synchronized(sheetLock) {
-                                            unveil("the code")
-                                            if (sheetUp) shutSheet(android.os.SystemClock.uptimeMillis(), null)
-                                        }
-                                    }, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
-                                }.onFailure {
-                                    unveil("the code")
-                                    shutSheet(android.os.SystemClock.uptimeMillis(), null)
-                                }
+                            val stillLocked = phoneLocked()
+                            if (demo != lockDemo() || panelAod || pocketed || hiddenOnPurpose ||
+                                !motion.heading || rearLit(rearDisplay()) == false ||
+                                (demo == null && !synchronized(lockGuard) { rearLock.accept(generation, lockKind, stillLocked) })
+                            ) {
+                                clearLockInput()
+                                pushLock()
                                 return@synchronized
                             }
-                            lockMessage = null
-                            // The lock leaves (its glass into a pill, the tick), the apps it gated coming in as it goes.
-                            shellSheet?.unlockFade()
-                            unlockingUntil = android.os.SystemClock.uptimeMillis() + (PortalSheetPainter.UNLOCK_MS * PortalSheetPainter.UNLOCK_GOING).toLong()
-                            // The guest's buttons and sliders back, and the sheet's stops with them (on the clock).
-                            syncSheetGuest()
-                            runCatching { sheetClock.execute { restop() } }
+                            finishBackUnlock("the phone's code")
                             return@synchronized
                         }
                         LockCheck.Result.Wrong -> { lockMessage = wrongWord(); lockWrong = true }
@@ -5480,8 +5866,9 @@ class RearUserService : IRearService.Stub {
         synchronized(sheetLock) {
             if (!sheetLocked || !sheetUp) return
             Log.i(TAG, "back lock: the phone was unlocked — the code goes")
+            stopFaceCheck(showPad = false)
             sheetLocked = false
-            clearLockInput()
+            invalidateCodeCheck()
             if (lockVeiled || lockPrompt) {
                 shellSheet?.bareUntilDown()
                 lockPrompt = false
@@ -5500,8 +5887,9 @@ class RearUserService : IRearService.Stub {
         synchronized(sheetLock) {
             if (!sheetUp || sheetLocked) return
             Log.i(TAG, "back lock: the phone locked with the sheet open — the code")
+            invalidateCodeCheck()
             sheetLocked = true
-            clearLockInput()
+            prepareFaceCheck()
             dropChoice()
             pushLock()
             syncSheetGuest()
@@ -5542,11 +5930,13 @@ class RearUserService : IRearService.Stub {
     /** The keypad risen as the sheet does, no finger needed. Any thread holding no sheet lock. */
     private fun raiseLock(what: String, prompt: Boolean = false): Boolean {
         synchronized(sheetLock) {
-            if (sheetUp || cameraUp() || panelGuarded) return false
+            if (sheetUp || cameraUp() || lockBlocked(prompt)) return false
             val s = sheetOrNull() ?: return false
+            s.prepareOpen()
             val now = android.os.SystemClock.uptimeMillis()
             lockPrompt = prompt
             sheetLocked = true
+            prepareFaceCheck()
             refreshLockKind()
             clearLockInput()
             pushLock(s)
@@ -5583,7 +5973,10 @@ class RearUserService : IRearService.Stub {
             // Still: no frames for the sheet, but pages still sliding keep theirs.
             else -> {
                 if (!pager.settling && !dome.settling) stopAnim(); pushPosition(nowMs)
-                if (motion.phase == SheetMotion.Phase.OPEN) portalOpened.fire { events?.onPortalOpened() != null }
+                if (motion.phase == SheetMotion.Phase.OPEN) {
+                    portalOpened.fire { events?.onPortalOpened() != null }
+                    if (sheetLocked) startFaceCheck()
+                }
             }
         }
     }
@@ -5661,6 +6054,10 @@ class RearUserService : IRearService.Stub {
      * Under [sheetLock].
      */
     private fun sheetDown(restart: Boolean = true) {
+        sheetSession++
+        invalidateCodeCheck()
+        unlockingUntil = 0L
+        stopFaceCheck(showPad = false)
         stopAnim()
         val wasUp = sheetUp
         sheetUp = false
@@ -5700,6 +6097,7 @@ class RearUserService : IRearService.Stub {
         controlCenter.closeNow(why, sync)
         notices.closeNow(why, sync, bannerLeaves)
         val s = synchronized(sheetLock) {
+            cancelStripVolume()
             if (!sheetUp) return
             Log.i(TAG, "portal sheet: shut — $why")
             dropChoice()

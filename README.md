@@ -183,6 +183,7 @@ TergoUI automatically detects your device model (via system properties, model co
 - **Margin Notification Glow:** Subtle AGSL edge glow in the notifying app's icon color without waking the screen.
 - **Battery Care & Schedules:** `Low-battery cutoff` (`10–30%`), `Pause AOD during Do Not Disturb`, and overnight `Quiet hours` schedule.
 - **Wake Slider & Real BackLock Security:** Toggleable customizable unlock slider, plus real Android **PIN**, **3×3 Pattern**, and **Password** overlays rendered beside the cameras (with a quick between-cameras `X` dismiss button) to protect apps and network toggles when the phone is locked.
+- **Rear face unlock (optional)** — Enroll or delete a face in **General → Security → Rear face unlock**. Look at the rear camera when the scanner appears. Tap the keypad icon to switch to your PIN, pattern or password immediately. If recognition fails, the keypad appears automatically. A match opens only the rear session. [MiniFASNet](https://github.com/minivision-ai/Silent-Face-Anti-Spoofing) checks for presentation attacks, but a photo, video or similar face may still fool this 2D check.
 
 ### 10. Gestures, Power & Front Settings UX
 - **Power & Sensors:** Rear screen timeout (`5s`–`10m` or `Never`), **Pocket mode** (proximity shutoff), **Flip-to-peek**, **Double-tap sleep**, and a 5-second gravity-tilting **Liquid Charging** overlay with live wattage.
@@ -213,6 +214,7 @@ TergoUI automatically detects your device model (via system properties, model co
   - [**Shizuku**](https://shizuku.rikka.app/) (via Wireless Debugging or ADB — **no root required**) for rear display placement, guest apps, Quick Settings toggles, brightness, and capture.
   - **Notification Access** (optional, required for mirrored notifications, media controls, and synced timers/alarms).
   - **Physical Activity** (optional, required for Mi Fitness hardware step tracking).
+  - **Camera** (optional, for rear face unlock). The app processes frames locally and keeps only an encrypted template outside backups. [ML Kit](https://developers.google.com/ml-kit/android-data-disclosure) may send diagnostic and usage data. Recognition uses [OpenCV Zoo SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) with ONNX Runtime.
 
 ### Install
 1. Download the latest APK from [**GitHub Releases**](https://github.com/DanielZhely/new-rear-ui/releases).

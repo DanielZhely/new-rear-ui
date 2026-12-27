@@ -4,3 +4,4 @@
 -keep class com.newrearui.launcher.rear.RearUserService { *; }
 -keep interface com.newrearui.launcher.IRearService { *; }
 -keep class com.newrearui.launcher.IRearService$Stub { *; }
+-keep class ai.onnxruntime.** { *; }

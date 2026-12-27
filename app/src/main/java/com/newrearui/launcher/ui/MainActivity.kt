@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
     internal val uiSetupSteps = mutableStateOf<List<Setup.Step>>(emptyList())
     internal val uiShowLabel = mutableStateOf("Show on the back")
     internal val uiHasNotificationAccess = mutableStateOf(false)
+    internal val uiFaceEnrolled = mutableStateOf(false)
     internal val uiGeocodingPlace = mutableStateOf(false)
     internal val uiPreviewWidgetsAod = mutableStateOf(false)
     internal val uiPreviewWidgetIndex = mutableStateOf(0)
@@ -147,6 +148,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        uiFaceEnrolled.value = com.newrearui.launcher.face.FaceStore(this).enrolled()
+        graph.bridge.syncRearFace()
         uiHasNotificationAccess.value = Setup.notificationAccess(this)
         syncFromConfig(force = true)
         stopWatchingConfig = ConfigStore(this).listen {

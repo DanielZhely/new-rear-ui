@@ -330,6 +330,7 @@ class RearPanelService : Service() {
             addAction(RearActivity.ACTION_NOTICES_LIST)
             addAction(RearActivity.ACTION_PREPARE_IDLE)
             addAction(RearActivity.ACTION_OPEN_NOTICES_SLIDE)
+            addAction(RearActivity.ACTION_POKE_VOLUME)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         // These are protected system broadcasts. Keep them separate from our private
         // receiver so USER_PRESENT reaches us while the front display is unlocked.
@@ -343,6 +344,7 @@ class RearPanelService : Service() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
             addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction("android.media.VOLUME_CHANGED_ACTION")
         }, ContextCompat.RECEIVER_EXPORTED)
         // This process may be new while the panel is not: the bridge starts unguarded, and the
         // panel says its guard only when it changes. Asked for again now that ACTION_GUARDED
@@ -619,6 +621,16 @@ class RearPanelService : Service() {
                     brightnessWorker.execute { sendQuickStates() }
                     return
                 }
+                "android.media.VOLUME_CHANGED_ACTION" -> {
+                    if (intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) ==
+                        android.media.AudioManager.STREAM_MUSIC
+                    ) {
+                        scope.launch(Dispatchers.IO) {
+                            Graph.of(this@RearPanelService).bridge.pokeVolume()
+                        }
+                    }
+                    return
+                }
             }
             scope.launch(Dispatchers.IO) { safeSupervise() }
         }
@@ -734,6 +746,10 @@ class RearPanelService : Service() {
                         keys[i], pkgs.getOrElse(i) { "" }, apps.getOrElse(i) { "" }, titles.getOrElse(i) { "" }, texts.getOrElse(i) { "" },
                     )
                 })
+                return
+            }
+            if (intent?.action == RearActivity.ACTION_POKE_VOLUME) {
+                runDozingIpc { it.pokeVolume() }
                 return
             }
             if (intent?.action == RearActivity.ACTION_PREPARE_IDLE) {

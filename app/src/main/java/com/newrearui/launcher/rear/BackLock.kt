@@ -3,7 +3,8 @@ package com.newrearui.launcher.rear
 /**
  * The back's own lock: while the phone is locked, what the back would otherwise open to anybody
  * holding it — other apps through the portal — asks for the phone's own lock code first. Pure, so
- * the rules are tested on the JVM; the shell feeds it and LockCheck asks the system.
+ * the rules are tested on the JVM. LockCheck checks the code. An opt-in face match
+ * can open the same rear session without submitting a credential to Android.
  *
  * WHY. With the front locked, the back still opened any pinned app, Resume included: a phone left
  * on a table gave its apps to whoever turned it over (the owner, 2026-11-08). The code is the
@@ -19,11 +20,14 @@ class BackLock {
     /** The phone's lock, as `dumpsys lock_settings` names it for the user. */
     enum class Kind { NONE, PIN, PATTERN, PASSWORD }
 
-    /** The back unlocked with the code since it last went dark or the phone last locked. */
+    /** The back unlocked since it last went dark or the phone last locked. */
     var unlockedHere = false
         private set
 
     private var phoneWasLocked: Boolean? = null
+    /** Invalidates an outstanding face check across a sleep or keyguard transition. */
+    var generation = 0L
+        private set
 
     /** Whether the back is locked now, for a phone whose lock is [kind] and is [phoneLocked]. */
     fun locked(kind: Kind?, phoneLocked: Boolean): Boolean {
@@ -33,6 +37,7 @@ class BackLock {
 
     /** The phone's locked state as last read: going from unlocked to locked locks the back. */
     fun seen(phoneLocked: Boolean) {
+        if (phoneWasLocked != phoneLocked) generation++
         if (phoneLocked && phoneWasLocked == false) unlockedHere = false
         phoneWasLocked = phoneLocked
     }
@@ -42,8 +47,16 @@ class BackLock {
         unlockedHere = true
     }
 
+    /** A result is valid only for the lock cycle that requested it. Caller holds lockGuard. */
+    fun accept(expected: Long, kind: Kind?, phoneLocked: Boolean): Boolean {
+        if (!locked(kind, phoneLocked) || expected != generation) return false
+        unlocked()
+        return true
+    }
+
     /** The back went dark: the next look at it asks for the code again. */
     fun dark() {
+        generation++
         unlockedHere = false
     }
 
@@ -57,8 +70,15 @@ class BackLock {
             chars.append(c)
             return true
         }
-        fun back() { if (chars.isNotEmpty()) chars.setLength(chars.length - 1) }
-        fun clear() { chars.setLength(0) }
+        fun back() {
+            if (chars.isEmpty()) return
+            chars[chars.lastIndex] = '\u0000'
+            chars.setLength(chars.length - 1)
+        }
+        fun clear() {
+            for (i in chars.indices) chars[i] = '\u0000'
+            chars.setLength(0)
+        }
     }
 
     companion object {

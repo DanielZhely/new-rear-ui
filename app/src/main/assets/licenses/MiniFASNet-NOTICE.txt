@@ -1,0 +1,8 @@
+Silent-Face-Anti-Spoofing, MiniFASNetV2 and MiniFASNetV1SE
+Upstream models by Minivision, https://github.com/minivision-ai/Silent-Face-Anti-Spoofing
+ONNX conversion by QingHeYang, https://github.com/QingHeYang/Silent-Face-Anti-Spoofing-onnx
+Unmodified from commit 584d4421d7ac42c59e640796f46e886b0095367a.
+Apache License 2.0, see Apache-2.0-MiniFASNet.txt.
+SHA-256:
+0cbe5caec95c31de9d2ef845cb85407d76aecd1b6a2c0e343f7d35306bfbccb8  2.7_80x80_MiniFASNetV2.onnx
+a25886a85cdcfa2c4ea23edb71de35f250c17827b4cadd253a972b28c80fdf1e  4_0_0_80x80_MiniFASNetV1SE.onnx

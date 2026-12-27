@@ -188,4 +188,8 @@ interface IRearService {
     oneway void migrateComponents() = 42;
     /** Sleep the rear display power group without altering pocket mode state. */
     boolean sleepDisplay(int displayId) = 43;
+    /** Immediately notify the curved camera-strip volume bar of a system media volume change. */
+    oneway void pokeVolume() = 44;
+    // Prime the lock's first frame without sending the biometric template to the shell.
+    oneway void setRearFaceEnabled(boolean enabled) = 45;
 }

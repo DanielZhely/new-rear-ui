@@ -372,7 +372,7 @@ fun MiuixDialogShell(
 }
 
 @Composable
-private fun MiuixConfirmDialog(
+internal fun MiuixConfirmDialog(
     title: String,
     message: String,
     confirmText: String,
@@ -1549,6 +1549,7 @@ private fun MiuixAppPickerDialog(
                                                 cur.copy(
                                                     portalApps = next,
                                                     portalDpi = cur.portalDpi - app.pkg,
+                                                    portalRotation = cur.portalRotation - app.pkg,
                                                     portalWidth = cur.portalWidth - app.pkg,
                                                     portalConfined = cur.portalConfined - app.pkg,
                                                 )
@@ -1632,6 +1633,7 @@ private fun MiuixPortalAppSettingsDialog(
                                 cur.copy(
                                     portalApps = PortalApps.pinned(cur.portalApps, pkg, on = false),
                                     portalDpi = cur.portalDpi - pkg,
+                                    portalRotation = cur.portalRotation - pkg,
                                     portalWidth = cur.portalWidth - pkg,
                                     portalConfined = cur.portalConfined - pkg,
                                 )
@@ -1696,6 +1698,17 @@ private fun MiuixPortalAppSettingsDialog(
                 val chosen = RearDensity.clamp(v.roundToInt())
                 sliderDpi = chosen.toFloat()
                 activity.writeConfig { c -> c.copy(portalDpi = c.portalDpi + (pkg to chosen)) }
+            },
+        )
+
+        MiuixPillsRow(
+            label = "App rotation",
+            options = listOf("0°", "90°", "180°", "270°"),
+            selectedIndex = config.portalRotation[pkg] ?: 0,
+            onSelect = { rotation ->
+                activity.writeConfig { c ->
+                    c.copy(portalRotation = if (rotation == 0) c.portalRotation - pkg else c.portalRotation + (pkg to rotation))
+                }
             },
         )
 
@@ -1769,7 +1782,10 @@ private fun MiuixFontPickerDialog(
     var confirmRemove by remember { mutableStateOf<PanelFont?>(null) }
     var systemFonts by remember { mutableStateOf<List<FontChoiceItem>?>(null) }
 
-    val importedList = remember(config, confirmRemove) { PanelFonts.imported(activity) }
+    var importedList by remember { mutableStateOf<List<PanelFont>>(emptyList()) }
+    LaunchedEffect(activity.importedFontsRevision.value) {
+        importedList = withContext(Dispatchers.IO) { PanelFonts.imported(activity) }
+    }
 
     val staticItems = remember(theme, current, importedList, forWidgets, targetWidget, forMiFitnessScreen, config.font, config.widgets.font) {
         val out = mutableListOf<FontChoiceItem>()
@@ -2129,6 +2145,8 @@ private fun MiuixVideoEditorDialog(
                                     reverse?.let(VideoFiles::discard)
                                     return@start
                                 }
+                                val previous = activity.uiConfigState.value.video.originalUri
+                                VideoFiles.hold(activity, spec.source)
                                 activity.writeConfig {
                                     it.copy(
                                         video = submitted.copy(
@@ -2140,6 +2158,7 @@ private fun MiuixVideoEditorDialog(
                                         backdropKind = BackdropKind.VIDEO,
                                     )
                                 }
+                                if (previous != submitted.originalUri) VideoFiles.release(activity, previous)
                                 VideoFiles.keepOnly(activity, clip.path, reverse?.path)
                                 activity.toastPub("Background set")
                                 onDismiss()

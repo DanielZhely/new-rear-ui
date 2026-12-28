@@ -47,7 +47,12 @@ object StatePayload {
         put("fetchedAt", state.fetchedAt)
         // "auto" degrees are settled here, in the app, whose locale is the user's; the back's
         // shell process may not share it.
-        val crossing = config.copy(temperatureUnit = TemperatureUnit.resolve(config.temperatureUnit)).sanitized()
+        // The rear receives the active clock fields only. Names, descriptions and saved
+        // layouts are editor data and would otherwise cross Binder on every slider tick.
+        val crossing = config.copy(
+            temperatureUnit = TemperatureUnit.resolve(config.temperatureUnit),
+            clockProfiles = ClockProfiles.DEFAULT,
+        ).sanitized()
         put("config", Json.parseToJsonElement(PanelConfig.encode(crossing)))
         if (weather != null && weather.temperatureC.isFinite()) {
             putJsonObject("weather") {

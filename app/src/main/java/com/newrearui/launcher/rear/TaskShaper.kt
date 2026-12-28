@@ -70,15 +70,34 @@ internal object TaskShaper {
      * display), applied as a plain transaction — never a transition (see the class comment).
      * True when it was applied.
      */
-    fun apply(task: Int, mode: Int, bounds: Rect?): Boolean {
+    fun apply(task: Int, mode: Int, bounds: Rect?): Boolean =
+        transact(task) { a, transaction, token, _ ->
+            a.setMode.invoke(transaction, token, mode)
+            a.setBounds.invoke(transaction, token, bounds ?: Rect())
+            true
+        }
+
+    /** Restore the launcher and hide the exact camera task being closed in one update. */
+    fun returnFromCamera(panelTask: Int, cameraTask: Int): Boolean =
+        transact(panelTask) { a, transaction, panelToken, tokenFor ->
+            val cameraToken = tokenFor(cameraTask) ?: return@transact false
+            val tokenClass = a.token.type
+            val reorder = a.wct.getMethod("reorder", tokenClass, Boolean::class.javaPrimitiveType)
+            val setHidden = a.wct.getMethod("setHidden", tokenClass, Boolean::class.javaPrimitiveType)
+            reorder.invoke(transaction, panelToken, true)
+            setHidden.invoke(transaction, cameraToken, true)
+            true
+        }
+
+    private fun transact(task: Int, change: (Api, Any, Any, (Int) -> Any?) -> Boolean): Boolean {
         val a = api ?: return false
         return try {
             val infos = a.rootTasks.invoke(a.atm) as List<*>
-            val info = infos.firstOrNull { it != null && a.taskId.getInt(it) == task } ?: return false
-            val token = a.token.get(info) ?: return false
+            fun tokenFor(id: Int): Any? =
+                infos.firstOrNull { it != null && a.taskId.getInt(it) == id }?.let(a.token::get)
+            val token = tokenFor(task) ?: return false
             val t = a.wct.getDeclaredConstructor().newInstance()
-            a.setMode.invoke(t, token, mode)
-            a.setBounds.invoke(t, token, bounds ?: Rect())
+            if (!change(a, t, token, ::tokenFor)) return false
             val organizer = a.organizer.invoke(a.atm) ?: return false
             organizer.javaClass.getMethod("applyTransaction", a.wct).apply { isAccessible = true }.invoke(organizer, t)
             true

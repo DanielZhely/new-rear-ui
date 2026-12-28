@@ -45,7 +45,31 @@ class PortalAppNameColorTest {
         val whiteDpi = render(Color.WHITE, PortalSheet.STRIP)
         val redDpi = render(Color.RED, PortalSheet.STRIP)
         listOfNotNull(layout.slider?.value, layout.slider?.track, layout.width?.value, layout.width?.track, layout.toggle?.row)
+            .plus(layout.rotations)
             .forEach { sameRegion(whiteDpi, redDpi, it, -PortalSheet.STRIP) }
+    }
+
+    @Test fun changingRotationOnlyMovesTheSelectionBetweenTheTwoButtons() {
+        val layout = PortalSheet.layout(PortalGrid.R3C4, 0, true, Panel.CUTOUT_RIGHT.toFloat())
+        val painter = PortalSheetPainter(PanelTheme.MIUIX, PanelType.Face(Typeface.DEFAULT, false, false, 1f))
+        fun render(turns: Int): Bitmap {
+            val bitmap = Bitmap.createBitmap(Panel.WIDTH, Panel.HEIGHT, Bitmap.Config.ARGB_8888)
+            painter.draw(Canvas(bitmap), 1f, PortalSheet.STRIP, layout, 0f, emptyList(), emptyList(),
+                guestOnTop = true, slider = PortalSheetPainter.SliderLook(.5f, "300"),
+                width = PortalSheetPainter.SliderLook(.5f, "Full"), rotation = turns)
+            return bitmap
+        }
+        val zero = render(0)
+        for (i in 1..3) {
+            val rotated = render(i)
+            val changed = mutableSetOf<Int>()
+            for (y in 0 until Panel.HEIGHT) for (x in 0 until Panel.WIDTH) {
+                if (zero.getPixel(x, y) != rotated.getPixel(x, y)) {
+                    changed += layout.rotations.indexOfFirst { it.contains(x + .5f, y + PortalSheet.STRIP + .5f) }
+                }
+            }
+            assertEquals(setOf(0, i), changed)
+        }
     }
 
     @Test fun sharedFontColorOnlyOverridesTheAppNameSetting() {

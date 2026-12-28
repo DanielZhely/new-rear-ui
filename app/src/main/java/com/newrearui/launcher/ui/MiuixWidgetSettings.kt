@@ -574,12 +574,6 @@ internal fun LazyListScope.rearWidgetConfigItems(
                 onCheckedChange = { on -> update { it.copy(showPressure = on) } },
                 onPickColor = { activity.openColorPicker(w.pressureColor) { col -> update { it.copy(pressureColor = col) } } },
             )
-            MiuixSwitchRow(
-                title = "Camera button between cameras",
-                summary = "Place the camera launch button between the two rear lenses on Weather",
-                checked = w.showCameraButton,
-                onCheckedChange = { on -> update { it.copy(showCameraButton = on) } },
-            )
         }
     }
 

@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import com.newrearui.launcher.data.PanelFont
+import com.newrearui.launcher.data.PanelConfig
 import com.newrearui.launcher.data.PanelFontFile
 import org.junit.Assert.*
 import org.junit.Before
@@ -69,6 +70,44 @@ class PanelFontsTest {
         val unrelated = File(context.filesDir, "fonts-backup/keep.otf").apply { parentFile!!.mkdirs(); writeBytes(customFont()) }
         val font = PanelFont("Backup", files = listOf(PanelFontFile(unrelated.path)))
         assertFalse(PanelFonts.isImported(context, font))
+        assertFalse(PanelFonts.remove(context, font))
+        assertTrue(unrelated.exists())
+    }
+
+    @Test fun `two families with the same sanitized name keep separate files`() {
+        val original = PanelFonts.import(context, uri)!!
+        provider.file.writeBytes(customFont("AuditFont_Mono"))
+        val other = PanelFonts.import(context, uri)!!
+        assertNotEquals(original.files.single().path, other.files.single().path)
+        assertEquals(setOf(original.name, other.name), PanelFonts.imported(context).map { it.name }.toSet())
+        assertTrue(PanelFonts.remove(context, other))
+        assertEquals(original, PanelFonts.imported(context).single())
+    }
+
+    @Test fun `staged files stay hidden and removing the family also removes duplicate weights`() {
+        val staged = File(fonts, ".import-01.font").apply { writeBytes(customFont()) }
+        assertTrue(PanelFonts.imported(context).isEmpty())
+        val font = PanelFonts.import(context, uri)!!
+        val duplicate = File(fonts, "old.otf").apply { writeBytes(customFont()) }
+        val old = font.copy(files = listOf(PanelFontFile(duplicate.path)))
+        val system = font.copy(files = listOf(PanelFontFile("/system/fonts/other.ttf")))
+        val config = PanelConfig.DEFAULT.copy(font = system, fitnessMainScreenFont = old,
+            widgets = PanelConfig.DEFAULT.widgets.copy(font = old))
+        assertTrue(PanelFonts.remove(context, font))
+        assertEquals(listOf(staged), fonts.listFiles()!!.toList())
+        val updated = PanelFonts.withoutImported(context, config, font)
+        assertNull(updated.widgets.font)
+        assertNull(updated.fitnessMainScreenFont)
+        assertEquals(system, updated.font)
+    }
+
+    @Test fun `reimport after a change of extension refreshes the same face`() {
+        val first = PanelFonts.import(context, uri)!!
+        provider.name = "renamed.ttf"
+        val second = PanelFonts.import(context, uri)!!
+        assertEquals(first.files.single().path, second.files.single().path)
+        assertTrue(second.files.single().revision > first.files.single().revision)
+        assertEquals(1, fonts.listFiles()!!.size)
     }
 
     @Test fun `reimporting the same filename changes its face cache identity`() {
@@ -85,11 +124,11 @@ class PanelFontsTest {
         assertNotSame(caller, provider.queriedOn)
     }
 
-    private fun customFont(): ByteArray {
+    private fun customFont(family: String = "AuditFont Mono"): ByteArray {
         val data = File("src/main/res/font/departure_mono.otf").readBytes()
         for (charset in listOf(Charsets.ISO_8859_1, Charsets.UTF_16BE)) {
             val old = "Departure Mono".toByteArray(charset)
-            val new = "AuditFont Mono".toByteArray(charset)
+            val new = family.toByteArray(charset)
             for (i in 0..data.size - old.size) {
                 if (old.indices.all { data[i + it] == old[it] }) new.copyInto(data, i)
             }

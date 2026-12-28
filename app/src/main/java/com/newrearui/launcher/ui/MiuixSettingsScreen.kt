@@ -789,7 +789,7 @@ private fun expectedTabItemKeys(
             "glass_style", "glass_per_clock_info", "glass_per_cc",
             "glass_per_notifs", "glass_per_portal", "glass_per_other",
         )
-        TAB_CLOCK -> listOf("clock_page", "clock_battery", "clock_battery_percent", "clock_date", "clock_details")
+        TAB_CLOCK -> listOf("clock_profiles", "clock_page", "clock_battery", "clock_battery_percent", "clock_date")
         TAB_MEDIA -> buildList {
             add("media_page")
             if (config.showMedia) add("media_colors")
@@ -1292,8 +1292,11 @@ private fun LazyListScope.generalTabItems(
         MiuixSectionCard(title = "Security") {
             MiuixArrowRow(
                 title = "Rear face unlock",
-                summary = if (activity.uiFaceEnrolled.value) "On · Manage your saved face"
-                    else "Look at the rear camera to unlock",
+                summary = when {
+                    !activity.uiFaceEnrolled.value -> "Look at the rear camera to unlock"
+                    !activity.uiFaceCameraAllowed.value -> "Paused · Allow camera access to resume"
+                    else -> "On · Manage your saved face"
+                },
                 onClick = { activity.startActivity(android.content.Intent(activity, FaceSetupActivity::class.java)) },
             )
         }
@@ -1536,7 +1539,7 @@ private fun LazyListScope.generalTabItems(
                     if (set) {
                         MiuixArrowRow("Edit video") {
                             val uri = config.video.originalUri
-                            if (com.newrearui.launcher.ui.video.VideoFiles.canOpen(activity, uri)) {
+                            if (!uri.isNullOrBlank()) {
                                 activity.editVideoPub(Uri.parse(uri))
                             } else {
                                 Toast.makeText(activity, "The original video is gone — choose it again", Toast.LENGTH_SHORT).show()
@@ -1844,11 +1847,7 @@ private fun LazyListScope.generalTabItems(
         MiuixSectionCard(title = "Weather") {
             MiuixSwitchRow(
                 title = "Use the phone's location",
-                summary = if (config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty()) {
-                    "Auto-detected: ${config.weatherPlaceLabel}"
-                } else {
-                    "Fetch local weather automatically"
-                },
+                summary = "Fetch local weather automatically",
                 checked = config.weatherUseDevice,
                 onCheckedChange = { on -> activity.onLocationToggle(on) },
             )
@@ -1860,7 +1859,7 @@ private fun LazyListScope.generalTabItems(
             ) {
                 var placeText by remember { mutableStateOf(config.weatherPlace) }
                 var placeFocused by remember { mutableStateOf(false) }
-                LaunchedEffect(config.weatherPlace, placeFocused) {
+                LaunchedEffect(config.weatherPlace, placeFocused, geocoding) {
                     if (!placeFocused && config.weatherPlace != placeText && !geocoding) {
                         placeText = config.weatherPlace
                     }
@@ -2386,12 +2385,6 @@ private fun LazyListScope.screensTabItems(
                         onChangeFinished = { v -> activity.writeConfig { it.copy(fitnessStepsGoal = v.roundToInt()) } },
                         onPreviewChange = { v -> activity.previewConfig(activity.previewConfigForUi().copy(fitnessStepsGoal = v.roundToInt())) },
                     )
-                    MiuixSwitchRow(
-                        title = "Camera button between cameras",
-                        summary = "Place the camera launch button between the two rear lenses on Mi Fitness",
-                        checked = config.fitnessMainShowCamera,
-                        onCheckedChange = { on -> activity.writeConfig { it.copy(fitnessMainShowCamera = on) } },
-                    )
                 }
             }
             AnimatedVisibility(
@@ -2409,23 +2402,17 @@ private fun LazyListScope.screensTabItems(
                     )
                     MiuixSwitchRow(
                         title = "Auto-detect phone location",
-                        summary = if (config.weatherUseDevice && config.weatherPlaceLabel.isNotEmpty()) {
-                            "Using ${config.weatherPlaceLabel}"
-                        } else {
-                            "Use coarse phone location when no city is typed"
-                        },
+                        summary = "Use the phone’s location first, then the saved city if unavailable",
                         checked = config.weatherUseDevice,
-                        onCheckedChange = { on -> activity.writeConfig { it.copy(weatherUseDevice = on) } },
-                    )
-                    MiuixSwitchRow(
-                        title = "Camera button between cameras",
-                        summary = "Place the camera launch button between the two rear lenses on Weather",
-                        checked = config.weatherMainShowCamera,
-                        onCheckedChange = { on -> activity.writeConfig { it.copy(weatherMainShowCamera = on) } },
+                        onCheckedChange = activity::onLocationToggle,
                     )
                     MiuixArrowRow(
                         title = "Weather location & options",
-                        summary = if (config.weatherPlaceLabel.isNotEmpty()) config.weatherPlaceLabel else "Configure city in General → Weather",
+                        summary = when {
+                            config.weatherUseDevice -> "Using phone location"
+                            config.weatherPlaceLabel.isNotEmpty() -> config.weatherPlaceLabel
+                            else -> "Configure city in General → Weather"
+                        },
                         onClick = onOpenWeatherSettings,
                     )
                 }
@@ -2761,7 +2748,7 @@ private fun LazyListScope.glassTabItems(activity: MainActivity) {
     }
 
     item(key = "glass_per_clock_info") {
-        val keys = remember { listOf(GlassElementKey.CLOCK, GlassElementKey.DATE, GlassElementKey.BATTERY, GlassElementKey.WEATHER_LINE, GlassElementKey.CAMERA) }
+        val keys = remember { listOf(GlassElementKey.CLOCK, GlassElementKey.DATE, GlassElementKey.BATTERY, GlassElementKey.WEATHER_LINE) }
         val disabledReason = clockMainScreenDisabledReason(config)
         MiuixSectionCard(
             title = "Per-element · Clock & info",
@@ -2772,7 +2759,6 @@ private fun LazyListScope.glassTabItems(activity: MainActivity) {
             GlassElementOverrideRow(activity, config, GlassElementKey.DATE, "Date", config.glassOnDateBattery, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.BATTERY, "Battery", config.glassOnDateBattery, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.WEATHER_LINE, "Weather line", config.glassOnDateBattery, keys)
-            GlassElementOverrideRow(activity, config, GlassElementKey.CAMERA, "Camera button", config.glassOnDateBattery, keys)
         }
     }
 
@@ -3182,6 +3168,10 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
         activity.writeConfig { it.copy(activeMainScreen = PanelConfig.MAIN_SCREEN_CLOCK) }
     }
 
+    item(key = "clock_profiles") {
+        MiuixClockProfiles(activity, config)
+    }
+
     item(key = "clock_page") {
         MiuixSectionCard(
             title = "Clock face",
@@ -3438,47 +3428,6 @@ private fun LazyListScope.clockTabItems(activity: MainActivity) {
         }
     }
 
-    item(key = "clock_details") {
-        MiuixSectionCard(
-            title = "Camera shortcut",
-            disabledReason = disabledReason,
-            onSwitchToClock = switchToClock,
-        ) {
-            MiuixSwitchWithColorRow(
-                title = "Camera launch button",
-                checked = config.showCameraInfo,
-                color = config.cameraInfoTint,
-                onCheckedChange = { on -> activity.writeConfig { it.copy(showCameraInfo = on) } },
-                onPickColor = {
-                    activity.openColorPicker(config.cameraInfoTint) { c ->
-                        activity.writeConfig { it.copy(cameraInfoColor = c) }
-                    }
-                },
-            )
-            AnimatedVisibility(
-                visible = config.showCameraInfo,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
-            ) {
-                MiuixElementTransformSliders(
-                    activity = activity,
-                    prefix = "Camera button",
-                    minOffsetX = PanelConfig.CAMERA_OFFSET_X_MIN,
-                    maxOffsetX = PanelConfig.CAMERA_OFFSET_X_MAX,
-                    minOffsetY = PanelConfig.CAMERA_OFFSET_Y_MIN,
-                    maxOffsetY = PanelConfig.CAMERA_OFFSET_Y_MAX,
-                    scale = config.cameraScale,
-                    offsetX = config.cameraOffsetX,
-                    offsetY = config.cameraOffsetY,
-                    rotation = config.cameraRotation,
-                    onUpdateScale = { cfg, s -> cfg.copy(cameraScale = s) },
-                    onUpdateOffsetX = { cfg, ox -> cfg.copy(cameraOffsetX = ox) },
-                    onUpdateOffsetY = { cfg, oy -> cfg.copy(cameraOffsetY = oy) },
-                    onUpdateRotation = { cfg, r -> cfg.copy(cameraRotation = r) },
-                )
-            }
-        }
-    }
 }
 
 @Composable
@@ -3608,6 +3557,33 @@ private fun LazyListScope.mediaTabItems(activity: MainActivity) {
                         options = listOf("Square", "Vinyl"),
                         selectedIndex = config.mediaArt.ordinal,
                         onSelect = { i -> activity.writeConfig { it.copy(mediaArt = MediaArt.entries[i]) } },
+                    )
+                    if (config.mediaArt == MediaArt.SQUARE) {
+                        MiuixPillsRow(
+                            label = "Icon shape",
+                            options = listOf("Stock", "Soft corners"),
+                            selectedIndex = if (config.mediaCoverRounded) 1 else 0,
+                            onSelect = { index -> activity.writeConfig { it.copy(mediaCoverRounded = index == 1) } },
+                        )
+                        if (config.mediaCoverRounded) {
+                            MiuixSliderRow(
+                                label = "Corner radius",
+                                valueText = { "${it.roundToInt()}%" },
+                                value = config.mediaCoverRadius,
+                                range = 0f..50f,
+                                stepSize = 1f,
+                                isModified = config.mediaCoverRadius != 16f,
+                                onReset = { activity.writeConfig { it.copy(mediaCoverRadius = 16f) } },
+                                onPreviewChange = { v -> activity.previewConfig(config.copy(mediaCoverRadius = v)) },
+                                onChangeFinished = { v -> activity.writeConfig { it.copy(mediaCoverRadius = v) } },
+                            )
+                        }
+                    }
+                    MiuixSwitchRow(
+                        title = "Artwork color background",
+                        summary = "Use the cover's dominant color during playback",
+                        checked = config.mediaColorBackground,
+                        onCheckedChange = { on -> activity.writeConfig { it.copy(mediaColorBackground = on) } },
                     )
                     MiuixSwitchRow(
                         title = "Auto-switch on playback",
@@ -4401,7 +4377,7 @@ internal fun MiuixPillsRow(
     }
 }
 
-private val CLOCK_STYLE_OPTIONS = listOf(
+internal val CLOCK_STYLE_OPTIONS = listOf(
     PanelConfig.FACE_DIGITAL to "Digital",
     PanelConfig.FACE_MAGAZINE to "Magazine",
     PanelConfig.FACE_DIAL to "Minimal Dial",

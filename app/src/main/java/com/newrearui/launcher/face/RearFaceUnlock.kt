@@ -50,6 +50,7 @@ internal class RearFaceUnlock(private val activity: Activity, private val awake:
                 FaceHint.CENTER -> IRearFaceCheck.CENTER
                 FaceHint.ALONE -> IRearFaceCheck.ALONE
                 FaceHint.STILL -> IRearFaceCheck.STILL
+                FaceHint.LIGHT -> IRearFaceCheck.LIGHT
                 else -> IRearFaceCheck.LOOK
             })
         }, onResult = { result ->

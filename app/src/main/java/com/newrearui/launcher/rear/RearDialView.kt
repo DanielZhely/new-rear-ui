@@ -78,9 +78,20 @@ class RearDialView(context: Context) : View(context) {
             // says. The row and the record are only ever created by a broadcast, so
             // without this they sat there — correctly drawn, from a config that no longer
             // wanted them — until the next track change, which on a paused player is
-            // never. Turning it back ON is the other half, and lives on the front screen:
-            // MainActivity asks the watcher to re-publish (see MEDIA_SYNC).
+            // never. RearActivity requests the current session when media is enabled.
+            if (old.demoMode && !value.demoMode) {
+                demoStep = -1
+                demoStartedAt = 0L
+                demoTrackAt = 0L
+                if (demoOwnsMedia) {
+                    demoOwnsMedia = false
+                    showMedia(active = false, title = "", artist = "", playing = false)
+                }
+            }
+            if (!value.mediaColorBackground) mediaBackdrop.clear()
+            if (value.mediaArt == MediaArt.VINYL) mediaIcon.clear()
             if (!value.showMedia && media != null) {
+                demoOwnsMedia = false
                 showMedia(active = false, title = "", artist = "", playing = false)
             }
             invalidate()
@@ -450,7 +461,6 @@ class RearDialView(context: Context) : View(context) {
         topInset: Float = 0f,
         bottomInset: Float = 0f,
         recordTouchBounds: Boolean = true,
-        betweenCamBox: PortalSheet.Box = betweenCamerasLockBox(),
         drawBackground: Boolean = true,
         contentAlpha: Float = 1f,
     ) {
@@ -494,34 +504,6 @@ class RearDialView(context: Context) : View(context) {
             faceResolver = ::resolveWidgetFaceFor,
             recordTouchBounds = recordTouchBounds,
         ) { _, _, _, _, _ -> false }
-        if (config.weatherMainShowCamera) {
-            val camAlpha = ((1f - fadeToBlack.coerceIn(0f, 1f)) * effAlpha).coerceIn(0f, 1f)
-            if (camAlpha > 0.004f) {
-                drawWeatherPillCameraButton(canvas, betweenCamBox, alpha = camAlpha)
-            }
-        }
-    }
-
-    private fun drawWeatherPillCameraButton(
-        canvas: Canvas,
-        box: PortalSheet.Box,
-        alpha: Float,
-    ) {
-        val a = alpha.coerceIn(0f, 1f)
-        if (a <= 0.004f) return
-        drawBetweenCamerasShortcut(
-            canvas = canvas,
-            box = box,
-            theme = config.theme,
-            fillColor = android.graphics.Color.argb((0.22f * 255f * a).toInt().coerceIn(0, 255), 255, 255, 255),
-            strokeColor = 0,
-            strokeWidth = 0f,
-            iconColor = android.graphics.Color.argb((245f * a).toInt().coerceIn(0, 255), 255, 255, 255),
-            fillPaint = barFill,
-            strokePaint = null,
-            iconPaint = iconPaint,
-            ovalRect = discRect,
-        )
     }
 
     private fun drawMainScreenContent(
@@ -529,8 +511,6 @@ class RearDialView(context: Context) : View(context) {
         screenId: String,
         fadeToBlack: Float = 0f,
         recordTouchBounds: Boolean = true,
-        hitOffsetX: Float = 0f,
-        hitOffsetY: Float = 0f,
         drawBackground: Boolean = true,
         contentAlpha: Float = 1f,
     ) {
@@ -542,7 +522,6 @@ class RearDialView(context: Context) : View(context) {
         val topInset = (topEdge - topBase).coerceAtLeast(0f)
         val bottomBase = if (screenId == PanelConfig.MAIN_SCREEN_MI_FITNESS) 548f else WidgetLayout.SAFE_BOTTOM
         val bottomInset = (bottomEdge - (Panel.HEIGHT - bottomBase)).coerceAtLeast(0f)
-        val betweenCamBox = betweenCamerasLockBox()
         if (!renderingStaticClockPreview && screenId == PanelConfig.MAIN_SCREEN_WEATHER &&
             config.effectiveWidgets.fullscreenWeatherBg && fadeToBlack < 0.99f
         ) {
@@ -564,21 +543,9 @@ class RearDialView(context: Context) : View(context) {
                     leftInset = leftInset,
                     topInset = topInset,
                     bottomInset = bottomInset,
-                    betweenCamerasBox = betweenCamBox,
                     drawBackground = drawBackground,
                     contentAlpha = contentAlpha,
                 )
-                if (recordTouchBounds) {
-                    val camVisible = contentAlpha > 0.5f && config.fitnessMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
-                    weatherCameraButton = if (camVisible) {
-                        android.graphics.RectF(
-                            betweenCamBox.left + hitOffsetX,
-                            betweenCamBox.top + hitOffsetY,
-                            betweenCamBox.right + hitOffsetX,
-                            betweenCamBox.bottom + hitOffsetY,
-                        )
-                    } else null
-                }
             }
             screenId == PanelConfig.MAIN_SCREEN_WEATHER -> {
                 drawWeatherMainScreen(
@@ -588,21 +555,9 @@ class RearDialView(context: Context) : View(context) {
                     topInset = topInset,
                     bottomInset = bottomInset,
                     recordTouchBounds = recordTouchBounds,
-                    betweenCamBox = betweenCamBox,
                     drawBackground = drawBackground,
                     contentAlpha = contentAlpha,
                 )
-                if (recordTouchBounds) {
-                    val camVisible = contentAlpha > 0.5f && config.weatherMainShowCamera && !ambient && backdropFade(frameNowMs) < 0.9f
-                    weatherCameraButton = if (camVisible) {
-                        android.graphics.RectF(
-                            betweenCamBox.left + hitOffsetX,
-                            betweenCamBox.top + hitOffsetY,
-                            betweenCamBox.right + hitOffsetX,
-                            betweenCamBox.bottom + hitOffsetY,
-                        )
-                    } else null
-                }
             }
             else -> {
                 // Static hardware GPU snapshot of the user's ACTUAL Clock screen
@@ -769,7 +724,6 @@ class RearDialView(context: Context) : View(context) {
     private var widgetCarouselMs = ControlCenter.SETTLE_MAX_MS
     private var widgetCarouselVel = 0f
     private var widgetCarouselDragging = false
-    private var volumeDragArmed = false
     private var scrubDragArmed = false
     private var widgetTapAction = 0
 
@@ -1297,6 +1251,7 @@ class RearDialView(context: Context) : View(context) {
         paint: Paint,
         rightAt: Float,
         centreY: Float,
+        rasterScale: Int = 1,
     ): Boolean {
         val recorder = canvas as? android.graphics.RecordingCanvas ?: return false
         val source = paneBackdrop
@@ -1308,7 +1263,6 @@ class RearDialView(context: Context) : View(context) {
         val h = entry.logicalH
         val left = rightAt - w + pad
         val top = centreY - h / 2f
-        sdfRect.set(left, top, left + w, top + h)
 
         // THE LIQUID'S COLOUR, because the figure is the liquid's number and the two
         // should read as one instrument rather than as a reading beside a picture.
@@ -1325,12 +1279,30 @@ class RearDialView(context: Context) : View(context) {
         val tint = baseRgb or ((sdfTintAmount.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255) shl 24)
         val sizeScale = (paint.textSize / 56f).coerceIn(0.32f, 1f)
 
-        val node = sdfGlass(canvas, source, entry.bitmap, sdfKey + "|" + tint, tint, sizeScale)
-        val alphaFrac = (paint.alpha / 255f).coerceIn(0f, 1f)
-        node.alpha = alphaFrac
-        if (sdfLamp) sdfHalo(canvas, text, paint, left + pad, top + pad - paint.fontMetrics.ascent)
-        recorder.drawRenderNode(node)
-        if (sdfLamp) sdfGlow(canvas, text, paint, left + pad, top + pad - paint.fontMetrics.ascent)
+        val local = rasterScale > 1
+        val saved = if (local) canvas.save() else -1
+        val x = if (local) 0f else left
+        val y = if (local) 0f else top
+        try {
+            if (local) canvas.translate(left, top)
+            sdfRect.set(x, y, x + w, y + h)
+            val node = sdfGlass(canvas, source, entry.bitmap, sdfKey + "|" + tint, tint, sizeScale,
+                rasterScale = rasterScale)
+            node.alpha = (paint.alpha / 255f).coerceIn(0f, 1f)
+            if (sdfLamp) sdfHalo(canvas, text, paint, x + pad, y + pad - paint.fontMetrics.ascent)
+            if (local) {
+                val layer = canvas.save()
+                val inverse = 1f / rasterScale
+                canvas.scale(inverse, inverse)
+                recorder.drawRenderNode(node)
+                canvas.restoreToCount(layer)
+            } else {
+                recorder.drawRenderNode(node)
+            }
+            if (sdfLamp) sdfGlow(canvas, text, paint, x + pad, y + pad - paint.fontMetrics.ascent)
+        } finally {
+            if (saved >= 0) canvas.restoreToCount(saved)
+        }
         return true
     }
 
@@ -1469,6 +1441,7 @@ class RearDialView(context: Context) : View(context) {
         tint: Int,
         sizeScale: Float = 1f,
         opaquenessOverride: Float? = null,
+        rasterScale: Int = 1,
     ): android.graphics.RenderNode {
         val w = sdfRect.width()
         val h = sdfRect.height()
@@ -1477,10 +1450,11 @@ class RearDialView(context: Context) : View(context) {
         val node = glassPainter.nextNode()
         node.setPosition(
             Math.round(sdfRect.left), Math.round(sdfRect.top),
-            Math.round(sdfRect.right), Math.round(sdfRect.bottom),
+            Math.round(sdfRect.right * rasterScale), Math.round(sdfRect.bottom * rasterScale),
         )
         val into = node.beginRecording()
         try {
+            if (rasterScale > 1) into.scale(rasterScale.toFloat(), rasterScale.toFloat())
             if (glassPainter.rootSpace(source)) {
                 canvas.getMatrix(sdfMatrix)
                 val scaledCanvas = canvas.width != Panel.WIDTH || canvas.height != Panel.HEIGHT
@@ -1520,7 +1494,7 @@ class RearDialView(context: Context) : View(context) {
         val opq = (opaquenessOverride ?: gs.opaqueness).coerceIn(0f, 1f)
         val opqCol = ((config.fontColor ?: colorFor(glassColorKey("glass:opaque"), gs.opaqueColor)) and 0x00FFFFFF) or (0xFF shl 24)
         val refractionPx = Glass.SDF_REFRACTION * curveScale * sizeScale
-        val key = "$effectKey|${Math.round(refractionPx * 10f)}|${Math.round(blurPx)}|${Math.round(dispScale * 10f)}|${Math.round(outScale * 10f)}|$outCol|${Math.round(opq * 100f)}|$opqCol"
+        val key = "$effectKey|$rasterScale|${Math.round(refractionPx * 10f)}|${Math.round(blurPx)}|${Math.round(dispScale * 10f)}|${Math.round(outScale * 10f)}|$outCol|${Math.round(opq * 100f)}|$opqCol"
         var effect = sdfEffects[key]
         if (effect == null) {
             val shader = Glass.sdf
@@ -1533,9 +1507,10 @@ class RearDialView(context: Context) : View(context) {
                 bmpShader.filterMode = android.graphics.BitmapShader.FILTER_MODE_LINEAR
             }
             shader.setInputBuffer("sdfTex", bmpShader)
-            shader.setFloatUniform("size", w, h)
+            shader.setFloatUniform("size", w * rasterScale, h * rasterScale)
+            shader.setFloatUniform("rasterScale", rasterScale.toFloat())
             shader.setFloatUniform("sdfTexSize", texW, texH)
-            shader.setFloatUniform("refractionHeight", refractionPx)
+            shader.setFloatUniform("refractionHeight", refractionPx * rasterScale)
             shader.setFloatUniform("lightAngle", Glass.SDF_LIGHT_ANGLE)
             shader.setFloatUniform("chromaticAberration", dispScale)
             shader.setFloatUniform("outlineStrength", outScale)
@@ -1547,7 +1522,7 @@ class RearDialView(context: Context) : View(context) {
             effect = if (blurPx > 0.5f) {
                 android.graphics.RenderEffect.createChainEffect(
                     runtime,
-                    android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP),
+                    android.graphics.RenderEffect.createBlurEffect(blurPx * rasterScale, blurPx * rasterScale, android.graphics.Shader.TileMode.CLAMP),
                 )
             } else {
                 runtime
@@ -2307,10 +2282,13 @@ class RearDialView(context: Context) : View(context) {
                 if (activeSlot != null && wantsFullscreenWidgetsPage()) {
                     focusActiveWidgetSlot(activeSlot)
                 }
-                aodReturnPage = if (stayOnWidgets) fullscreenWidgetsPage() else clockPage
-                if (!stayOnWidgets) {
-                    pager.goTo(clockPage, now, AOD_FADE_MS.toFloat()) // the clock page is the always-on page, reached with the fade
+                val stayOnMedia = mediaPageAvailable() && pager.page == mediaPage
+                aodReturnPage = when {
+                    stayOnWidgets -> fullscreenWidgetsPage()
+                    stayOnMedia -> mediaPage
+                    else -> clockPage
                 }
+                pager.goTo(aodReturnPage, now, AOD_FADE_MS.toFloat())
             } else {
                 aodUntil = now
                 aodPeek = false
@@ -2512,7 +2490,7 @@ class RearDialView(context: Context) : View(context) {
     private fun drawAodVeil(canvas: Canvas) {
         val veilKeep = (1f - widgetsFullscreenPresence).coerceIn(0f, 1f)
         if (veilKeep <= 0.004f) return
-        if (usingCustomMainScreenAod()) return
+        if (usingCustomMainScreenAod() || isShowingMediaPage()) return
         // Non-AOD wake dimming is handled uniformly behind the unlock slider in drawPictureInPanelUnits
         // (blur + dim veil over everything except the bright slider itself).
         if (wakeBlackout && !aod) return
@@ -2767,7 +2745,8 @@ class RearDialView(context: Context) : View(context) {
                         if (figure.isNotEmpty()) {
                             val pctSaved = saveAndApplyElementTransform(c, pctPivotX, pctPivotY, pDx, pDy, pScale, pRot)
                             val midY = base + (extras.ascent() + extras.descent()) / 2f
-                            if (!drawSdfText(c, figure, extras, x + figW, midY)) {
+                            // Shade the small percentage at twice the resolution before rotating it.
+                            if (!drawSdfText(c, figure, extras, x + figW, midY, rasterScale = 2)) {
                                 c.drawText(figure, x, base, extras)
                             }
                             if (pctSaved >= 0) c.restoreToCount(pctSaved)
@@ -3792,8 +3771,8 @@ class RearDialView(context: Context) : View(context) {
     /** [draw] deferred as the page's glass is (deferOver) — or, with the live activities' panel in, kept for drawLiveClock. */
     private fun deferClock(canvas: Canvas, draw: (Canvas) -> Unit): Boolean {
         val carried = (config.theme.isGlass && recordingScene) || carryClock
-        if (awayIn() <= 0.001f || !carried) return deferOver(canvas, draw)
-        pendingClock.add(PendingOver(android.graphics.Matrix(canvas.getMatrix()), draw))
+        if (pageForegroundAlpha < .999f || awayIn() <= .001f || !carried) return deferOver(canvas, draw)
+        pendingClock.add(PendingOver(android.graphics.Matrix(canvas.getMatrix()), 1f, draw))
         return true
     }
 
@@ -4191,6 +4170,8 @@ class RearDialView(context: Context) : View(context) {
     private fun gravityPanelY(): Float = gravityY
 
     override fun onDetachedFromWindow() {
+        mediaBackdrop.clear()
+        mediaIcon.clear()
         video.sleep()
         context.getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(tiltListener)
         tiltListening = false
@@ -4748,7 +4729,6 @@ class RearDialView(context: Context) : View(context) {
 
     /** The panel itself, everything but the control centre. */
     private fun drawPanelPicture(canvas: Canvas) {
-        weatherCameraButton = null
         pendingButtons.clear()
         pendingRings.clear()
         ringShapes.clear()
@@ -5106,8 +5086,48 @@ class RearDialView(context: Context) : View(context) {
     /** This view's panes: their node pool and lenses. See GlassPainter. */
     private val glassPainter = GlassPainter()
 
+    /** The clock gets time to finish fading in after a fast flick away from Music. */
+    private var clockRevealAt = 0L
+
+    private fun clockForegroundAlpha(mediaPull: Float): Float {
+        val underFinger = 1f - Tween.easeInOut((mediaPull / .5f).coerceIn(0f, 1f))
+        if (renderingStaticClockPreview || previewForceClock || aod) return underFinger
+        if (mediaPull >= .5f) {
+            clockRevealAt = -1L
+            return 0f
+        }
+        if (clockRevealAt == -1L) clockRevealAt = frameNowMs
+        if (clockRevealAt == 0L) return underFinger
+        val t = ((frameNowMs - clockRevealAt) / 280f).coerceIn(0f, 1f)
+        if (t >= 1f) {
+            clockRevealAt = 0L
+            return underFinger
+        }
+        animating = true
+        // Ease the last part into place, even if the pager has already landed.
+        return minOf(underFinger, t * t * (3f - 2f * t))
+    }
+
+    /** Opacity to carry into the overlay pass for the foreground being recorded. */
+    private var pageForegroundAlpha = 1f
+
     /** Whether the scene is mid-recording, and therefore not something to sample. */
     private var recordingScene = false
+
+    private inline fun drawPageForeground(canvas: Canvas, alpha: Float, draw: () -> Unit) {
+        val saved = canvas.save()
+        val previous = pageForegroundAlpha
+        pageForegroundAlpha = alpha
+        try {
+            if (alpha < .999f) {
+                canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (alpha * 255f).toInt())
+            }
+            draw()
+        } finally {
+            pageForegroundAlpha = previous
+            canvas.restoreToCount(saved)
+        }
+    }
 
     /**
      * The three things drawn over the panel rather than in it.
@@ -5265,25 +5285,6 @@ class RearDialView(context: Context) : View(context) {
             bottomInset = widgetBottomInset,
             panelAspect = if (fitY > 0f && lab == null) fitX / fitY else 1f,
             faceResolver = ::resolveWidgetFaceFor,
-            drawWeatherAccessory = { accessoryCanvas, slideX, slotAlpha, recordHit ->
-                val weatherCfg = config.effectiveWidgets.weather
-                if (fullscreen && weatherCfg.frame.enabled && weatherCfg.showCameraButton &&
-                    config.activeMainScreen != PanelConfig.MAIN_SCREEN_WEATHER && !ambient
-                ) {
-                    val camAlpha = (slotAlpha * (1f - backdropFade(frameNowMs))).coerceIn(0f, 1f)
-                    if (camAlpha > 0.004f) {
-                        drawWeatherCameraButton(
-                            accessoryCanvas,
-                            dx = tx + slideX,
-                            dy = ty,
-                            alpha = camAlpha,
-                            recordHit = recordHit && presence >= 0.5f && !aod,
-                        )
-                    } else if (recordHit && presence >= 0.5f) {
-                        weatherCameraButton = null
-                    }
-                }
-            },
             preserveWeatherPillBounds = !fullscreen && config.activeMainScreen == PanelConfig.MAIN_SCREEN_WEATHER,
         ) { c, rect, radius, tint, rim ->
             // Obey the global GlassStyle, glassOnWidgets toggle, and per-element WIDGETS override.
@@ -5736,7 +5737,7 @@ class RearDialView(context: Context) : View(context) {
                 android.graphics.RectF(pendingRect.left, pendingRect.top,
                     pendingRect.right, pendingRect.bottom),
                 clip,
-                alpha,
+                alpha * pageForegroundAlpha,
                 android.graphics.Matrix(m),
                 glassKey,
                 glyph,
@@ -5810,7 +5811,6 @@ class RearDialView(context: Context) : View(context) {
     }
 
     /** Each wave's journey out of the cone, this frame. See the speaker. */
-    private val waveOut = FloatArray(WAVE_MAX)
 
     /**
      * A ring of glass whose band is still to be laid over the panel.
@@ -5870,6 +5870,7 @@ class RearDialView(context: Context) : View(context) {
      */
     private class PendingOver(
         val matrix: android.graphics.Matrix,
+        val alpha: Float,
         val draw: (Canvas) -> Unit,
     )
 
@@ -5878,22 +5879,28 @@ class RearDialView(context: Context) : View(context) {
     /** Returns false when there is no overlay pass, and the caller should just draw. */
     private fun deferOver(canvas: Canvas, draw: (Canvas) -> Unit): Boolean {
         if (!config.theme.isGlass || !recordingScene) return false
-        pendingOver.add(PendingOver(android.graphics.Matrix(canvas.getMatrix()), draw))
+        pendingOver.add(PendingOver(android.graphics.Matrix(canvas.getMatrix()), pageForegroundAlpha, draw))
         return true
     }
 
     private fun drawPendingOver(canvas: Canvas) {
+        var alpha = 1f
+        var fadeLayer = -1
         for (o in pendingOver) {
+            if (o.alpha != alpha) {
+                if (fadeLayer >= 0) canvas.restoreToCount(fadeLayer)
+                alpha = o.alpha
+                fadeLayer = if (alpha < .999f) {
+                    canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (alpha * 255f).toInt())
+                } else -1
+            }
             canvas.save()
-            // CONCAT, not setMatrix: inside layered()/pageNode the canvas starts at identity so
-            // concat(o.matrix) reproduces o.matrix verbatim, and when GROUP_OVER is the last
-            // overlay drawn directly onto onDraw's canvas, concat preserves the panel->display
-            // (fitX, fitY) scale instead of resetting it to 1x and shifting the glass clock off
-            // center on higher-res panels like the 17 Pro Max.
+            // The overlay canvas may already be scaled from panel units to the display.
             canvas.concat(o.matrix)
             o.draw(canvas)
             canvas.restore()
         }
+        if (fadeLayer >= 0) canvas.restoreToCount(fadeLayer)
     }
 
     private val ringPoint = FloatArray(2)
@@ -6135,7 +6142,7 @@ class RearDialView(context: Context) : View(context) {
         if (!config.theme.isGlass && groundApart && front == null) {
             // ORIGINAL's page recorded without its ground, as GLASS's is: the ground stays
             // where it is under the page as that slides (drawPanelPicture).
-        } else if (!config.theme.isGlass || front != null) {
+        } else if (!config.theme.isGlass || front != null || canvas !is android.graphics.RecordingCanvas) {
             if (opaqueMainScreen || preWidgetsPull) canvas.drawColor(0xFF000000.toInt())
             else drawWeatheredGround(canvas)
         } else if (!groundApart) {
@@ -6310,7 +6317,11 @@ class RearDialView(context: Context) : View(context) {
                 }
                 if (aod) {
                     aodReturnPage = saved
-                    val aodPage = if (wantsWidgetsPage && saved == targetWidgetsPage) targetWidgetsPage else newClockPage
+                    val aodPage = when {
+                        wantsWidgetsPage && saved == targetWidgetsPage -> targetWidgetsPage
+                        wantsMediaPage && saved == mediaPage -> mediaPage
+                        else -> newClockPage
+                    }
                     pager.goTo(aodPage, frameNowMs)
                 } else {
                     pager.goTo(saved, frameNowMs)
@@ -6347,6 +6358,14 @@ class RearDialView(context: Context) : View(context) {
         } else {
             0f
         }
+        // The pager carries the release velocity. The wallpaper, home and player
+        // must all use its position, including when a swipe regrabs mid-settle.
+        val mediaPull = paging
+        val mediaAlpha = Tween.easeInOut(mediaPull)
+        // The glow blends the pages together while their foregrounds take turns.
+        val homeAlpha = clockForegroundAlpha(mediaPull)
+        val mediaContentAlpha = Tween.easeInOut(((mediaPull - .5f) / .5f).coerceIn(0f, 1f))
+        if (mediaPull <= .001f) mediaHomeBlurValid = false
         val widgetsAt = targetWidgetsPage * Panel.HEIGHT.toFloat()
         val widgetLift = widgetsAt - paged
         val fullscreenPresence = if (wantsWidgetsPage) {
@@ -6402,12 +6421,15 @@ class RearDialView(context: Context) : View(context) {
         val widgetsBlurP = if (wantsWidgetsPage && !renderingStaticClockPreview && !previewForceClock && !liveOverlayActive) {
             widgetsBackdropP
         } else 0f
-        widgetsBlurNow = widgetsBlurP
-        val widgetsMainOutEase = if (widgetsBlurP > 0.001f) {
-            Tween.easeInOut((widgetsBlurP / 0.82f).coerceIn(0f, 1f))
-        } else 0f
-        val widgetsTextKeep = (1f - widgetsMainOutEase).coerceIn(0f, 1f)
-        widgetsMainTextKeepNow = widgetsTextKeep
+        widgetsBlurNow = maxOf(widgetsBlurP, mediaPull)
+        val mainOut = maxOf(widgetsBlurP, if (liveOverlayActive) 0f else mediaPull)
+        val widgetsMainOutEase = maxOf(
+            Tween.easeInOut((widgetsBlurP / 0.82f).coerceIn(0f, 1f)),
+            if (liveOverlayActive) 0f else mediaAlpha,
+        )
+        // The music transition fades the home as one layer. Widgets retain
+        // their existing per-element treatment.
+        widgetsMainTextKeepNow = 1f - Tween.easeInOut((widgetsBlurP / .82f).coerceIn(0f, 1f))
         if (!hidden &&
             (
                 (
@@ -6431,11 +6453,8 @@ class RearDialView(context: Context) : View(context) {
         // The transport records where it rests against this, so it has to be the offset
         // the readout is actually displaced by — not the pager's raw position, which now
         // counts from a page above.
-        pagedNow = paged - readoutAt
         // Re-earned every frame. The row records it as it draws, and if the row is not
         // there to record it the page falls back to its own arrangement.
-        transportHomeKnown = false
-        nameHomeKnown = false
 
         // The notice pushes the READOUT down, and only while the readout is the page you
         // are on. Off-page it must not: the readout sits a full panel height above, so
@@ -6488,6 +6507,8 @@ class RearDialView(context: Context) : View(context) {
                 try {
                     if (widgetsBlurP > 0.001f) {
                         drawWidgetsBlurredBackground(base, widgetsBlurP, backdropFade(frameNowMs))
+                    } else if (mediaPull > .001f) {
+                        drawMediaGround(base, mediaPull, mediaAlpha)
                     } else if (baseOpaqueMainScreen) {
                         base.drawColor(0xFF000000.toInt())
                     } else {
@@ -6497,13 +6518,8 @@ class RearDialView(context: Context) : View(context) {
                 vinylNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
                 val disc = vinylNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
                 try {
-                    // The record is contents, so it goes when the panel does. The ground
-                    // stays. See the run block's note.
-                    if (!hidden) {
-                        disc.save()
-                        disc.translate(dx, dy + readoutPush)
-                        drawVinyl(disc, paging, panelPush, geometry)
-                        disc.restore()
+                    if (!hidden && mediaContentAlpha > .004f) {
+                        drawPlayerCover(disc, mediaPull, mediaContentAlpha, dx, dy, panelPush, geometry)
                     }
                 } finally {
                     vinylNode.endRecording()
@@ -6518,22 +6534,14 @@ class RearDialView(context: Context) : View(context) {
                 }
                 if (groundApart) behind.drawRenderNode(vinylNode) else behind.drawRenderNode(groundNode)
             } else if (!hidden) {
-                if (widgetsBlurP > 0.001f) {
+                if (widgetsBlurP > .001f) {
                     drawWidgetsBlurredBackground(canvas, widgetsBlurP, backdropFade(frameNowMs))
+                } else if (mediaPull > .001f) {
+                    drawMediaGround(canvas, mediaPull, mediaAlpha)
                 } else if (preWidgetsPull && !opaqueMainScreen) {
                     drawWeatheredGround(canvas)
                 }
-                canvas.save()
-            // NOT paged. The record is the one thing that does not scroll away — it
-            // travels between the two pages instead, shrinking and moving to the middle
-            // as the readout leaves over the top of it. That is the whole gesture: the
-            // panel turns into a record player rather than showing a second screen.
-            // Rides the readout's push while it is behind the readout, and none of it
-            // once it has become the media page's record — where the notice shrinks it
-            // instead of moving it.
-            canvas.translate(dx, dy + readoutPush)
-            drawVinyl(canvas, paging, panelPush, geometry)
-            canvas.restore()
+                if (mediaContentAlpha > .004f) drawPlayerCover(canvas, mediaPull, mediaContentAlpha, dx, dy, panelPush, geometry)
             }
         }
 
@@ -6693,168 +6701,91 @@ class RearDialView(context: Context) : View(context) {
         // the canvas side rides down and some of it leaves the bottom of the panel,
         // which is the trade: a notification is asking for attention, and for five
         // seconds it gets it.
-        canvas.save()
-        canvas.translate(dx, dy + readoutPush - (paged - readoutAt))
-        if (!hidden && !gone) drawCanvasSide(canvas, dx, dy + readoutPush - (paged - readoutAt))
-        if (!hidden && !gone) drawExtras(canvas)
-
         val unlocked = 1f - lockSwap(frameNowMs)
-        val awakeToggle = 1f - aodFade(frameNowMs)
-        val camReadoutAlpha = ease("toggle:cam-readout", if (config.showCamera) 1f else 0f, HYPER_TOGGLE_MS, linear = true)
-            .let(Tween::hyperOsEaseOut)
-        val camInfoAlpha = ease("toggle:cam-info", if (config.showCameraInfo) 1f else 0f, HYPER_TOGGLE_MS, linear = true)
-            .let(Tween::hyperOsEaseOut)
         val closeInfoAlpha = ease("toggle:close-info", if (config.showCloseInfo) 1f else 0f, HYPER_TOGGLE_MS, linear = true)
             .let(Tween::hyperOsEaseOut)
-        val isClockMainScreen = renderingStaticClockPreview || previewForceClock || config.activeMainScreen == PanelConfig.MAIN_SCREEN_CLOCK
-        val sharedCamera = isClockMainScreen && !gone && config.showCamera && config.showCameraInfo
         val sharedClose = !gone && config.showClose && config.showCloseInfo
-        if (sharedCamera) {
-            // drawn after both pages
-        } else if (camReadoutAlpha > 0.004f && !hidden && !gone && unlocked > 0.004f) {
-            val a = unlocked * camReadoutAlpha * (if (isClockMainScreen) 1f else (1f - noticing).coerceIn(0f, 1f))
-            if (a > 0.004f) {
-                fading(canvas, cameraFadeBounds(), a) {
-                    drawCamera(canvas, dx, dy + readoutPush - (paged - readoutAt), alpha = a)
+        if (!hidden && !gone && homeAlpha > .004f) {
+            drawPageForeground(canvas, homeAlpha) {
+                val readoutDy = dy + readoutPush - (paged - readoutAt)
+                canvas.translate(dx, readoutDy)
+                drawCanvasSide(canvas, dx, readoutDy)
+                drawExtras(canvas)
+                if (!sharedClose && config.showClose && unlocked > .004f) {
+                    fading(canvas, closeFadeBounds(), unlocked) {
+                        drawClose(canvas, dx, readoutDy, alpha = unlocked)
+                    }
+                } else if (!sharedClose) {
+                    closeButton = null
                 }
-            } else {
-                cameraButton = null
-            }
-        } else {
-            cameraButton = null
-        }
-        // The close button belongs to the READOUT and scrolls away with it. It was
-        // briefly pinned across both pages, on the reasoning that it is the panel's one
-        // permanent control — but it closes the readout, and on a page that is not the
-        // readout it is a button for somewhere else. The way back from the media page is
-        // the swipe that got you there.
-        if (sharedClose) {
-            // drawn after both pages
-        } else if (config.showClose && !hidden && !gone && unlocked > 0.004f) {
-            fading(canvas, closeFadeBounds(), unlocked) {
-                drawClose(canvas, dx, dy + readoutPush - (paged - readoutAt), alpha = unlocked)
             }
         } else {
             closeButton = null
         }
-        canvas.restore()
 
-        // The media page: everything on the second page except the record, which was
-        // drawn behind the readout and has been travelling here the whole time.
-        //
-        // OUTSIDE the paged translate, which is the whole point and was wrong first
-        // time: this page does not scroll, it assembles in place as the readout leaves
-        // over the top of it. Nested inside, every part of it was drawn a full panel
-        // height above the screen and the page came up as a bare record on black.
-        // THE MEDIA PAGE STAYS UP UNDER THE LOCK, and so does the record on the readout.
-        //
-        // Both were taken away at first — the page faded out on the lock's drum and the
-        // disc left through the bottom — and it was more than the job needed. The lock
-        // exists to stop a pocket PRESSING something, and the slider already sits over the
-        // band that holds every control on either page. What was left was a panel that
-        // went blank whenever a notification arrived, which is a lot of ceremony for a
-        // record sleeve nobody can tap.
-        if (!hidden && paging > 0.001f) {
-            canvas.save()
-            // NOT pushed by the notice. Everything on this page is anchored to the
-            // bottom of the panel and pushing it down puts the transport buttons off the
-            // screen — which is what happened, and you cannot press what has left. The
-            // record gives up the room instead.
-            canvas.translate(dx, dy)
-            // With the readout, the media page is a morph: the transport and the title
-            // grow out of the readout's media strip as the swipe goes. Without it there
-            // is no strip to grow out of, and they merely appeared in place — so there
-            // the media page arrives as a page, sliding up from below while the clock
-            // page slides away above it. The rings stay put: they are the lenses'.
-            if (gone) canvas.translate(0f, mediaAt - paged)
-            drawMediaPage(canvas, paging, dx, dy, panelPush, geometry, volumeFraction)
-
-            canvas.restore()
-        } else if (paging <= 0.001f) {
-            volumeBar = null
+        if (!hidden && mediaContentAlpha > .004f) {
+            drawPageForeground(canvas, mediaContentAlpha) {
+                positionMediaPage(canvas, mediaPull, dx, dy)
+                drawMediaPage(canvas, 1f, dx, dy, panelPush, geometry, volumeFraction,
+                    interactivePage = !aod && pager.restingAt(mediaPage))
+            }
+        } else {
+            scrubBar = null
         }
 
         // The page above the readout. Assembled in place like the media page below it and
         // for the same reason — the readout is what moves, and a second thing sliding in
         // from the other edge would be two animations explaining one gesture.
-        if (!hidden && noticing > 0.001f) {
-            if (widgetsBlurP > 0.001f && widgetsMainTextKeepNow <= 0.004f) {
-                cameraButton = null
+        if (!hidden && noticing > .001f && homeAlpha > .004f) {
+            if (mainOut > 0.001f && widgetsMainTextKeepNow <= 0.004f) {
                 closeButton = null
             } else {
-            canvas.save()
-            // IT REALLY IS ABOVE, so it arrives by being above and coming down.
-            //
-            // The media page below assembles in place and fades up, and that is right
-            // for it: the record is already travelling and carrying the movement, so a
-            // second thing flying in would be two animations explaining one gesture.
-            // Nothing carries the movement here. A page that materialises where it
-            // stands reads as a screen being switched rather than a surface being
-            // scrolled, and the whole point of putting this above the readout is that it
-            // IS above the readout.
-            //
-            // A full panel height up at rest on the readout, level with it at the top of
-            // the scroll — so it tracks the finger exactly, the way the thing you are
-            // dragging should.
-            noticeLift = if (widgetsBlurP > 0.001f) 0f else (paged - clockAt)
-            widgetsNoticing = noticing
-            widgetsDx = dx
-            widgetsDy = dy - noticeLift
-            canvas.translate(dx, dy - noticeLift)
-            if (widgetsBlurP > 0.001f && widgetsMainOutEase > 0.001f) {
-                val mainScale = 1f - 0.09f * widgetsMainOutEase
-                canvas.translate(0f, -30f * widgetsMainOutEase)
-                canvas.scale(mainScale, mainScale, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * 0.5f, Panel.HEIGHT * 0.5f)
-            }
-            drawNoticePage(canvas)
-            run {
-                val pageDy = dy - noticeLift
-                val awake = (1f - backdropFade(frameNowMs)) * widgetsMainTextKeepNow
-                val present = unlocked * (1f - aodFade(frameNowMs)) * widgetsMainTextKeepNow
-                val gapY = (geometry.personal.cy + geometry.work.cy) / 2f
-                val camW = CAMERA_H * Glyphs.aspect(PanelIcons.CAMERA, config.theme)
-                val camRight = RING_BAY_X + camW / 2f
-                val camBottom = gapY + CAMERA_H / 2f
-                val closeCy = Panel.HEIGHT - CORNER_MARGIN - CLOSE_R
-                if (sharedCamera) {
-                    // drawn after both pages
-                } else if (isClockMainScreen && camInfoAlpha > 0.004f && awake > 0.004f) {
-                    // The camera keeps the readout's own corner, bottom right — the corner the
-                    // unlock slider comes into. It gives way the way the slider arrives: down
-                    // and out as the slider comes in, back up as it leaves, by the slider's
-                    // own swap and over the slider's own travel. The touch target follows.
-                    val swap = lockSwap(frameNowMs)
-                    val drop = swap * (markRegion().height() + LOCK_BAND_SLOP)
-                    val a = awake * camInfoAlpha
-                    canvas.save()
-                    canvas.translate(0f, drop)
-                    fading(canvas, cameraFadeBounds(), a) {
-                        drawCamera(canvas, dx, pageDy + drop, alpha = a, tint = config.cameraInfoTint, key = "camera:info")
+                drawPageForeground(canvas, homeAlpha) {
+                    // IT REALLY IS ABOVE, so it arrives by being above and coming down.
+                    //
+                    // The media page below assembles in place and fades up, and that is right
+                    // for it: the record is already travelling and carrying the movement, so a
+                    // second thing flying in would be two animations explaining one gesture.
+                    // Nothing carries the movement here. A page that materialises where it
+                    // stands reads as a screen being switched rather than a surface being
+                    // scrolled, and the whole point of putting this above the readout is that it
+                    // IS above the readout.
+                    //
+                    // A full panel height up at rest on the readout, level with it at the top of
+                    // the scroll — so it tracks the finger exactly, the way the thing you are
+                    // dragging should.
+                    noticeLift = if (mainOut > 0.001f) 0f else (paged - clockAt)
+                    widgetsNoticing = minOf(noticing, homeAlpha)
+                    widgetsDx = dx
+                    widgetsDy = dy - noticeLift
+                    canvas.translate(dx, dy - noticeLift)
+                    if (mainOut > 0.001f && widgetsMainOutEase > 0.001f) {
+                        val mainScale = 1f - 0.09f * widgetsMainOutEase
+                        canvas.translate(0f, (if (mediaPull > widgetsBlurP) 30f else -30f) * widgetsMainOutEase)
+                        canvas.scale(mainScale, mainScale, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * 0.5f, Panel.HEIGHT * 0.5f)
                     }
-                    canvas.restore()
-                } else {
-                    cameraButton = null
-                }
-                if (isClockMainScreen && noticing >= 0.5f && widgetsFullscreenPresence < 0.5f) {
-                    weatherCameraButton = null
-                }
-                if (sharedClose) {
-                    // drawn after both pages
-                } else if (closeInfoAlpha > 0.004f && present > 0.004f) {
-                    val a = present * closeInfoAlpha
-                    fading(canvas, android.graphics.RectF(
-                        RING_BAY_X - CLOSE_R - FADE_PAD, closeCy - CLOSE_R - FADE_PAD,
-                        RING_BAY_X + CLOSE_R + FADE_PAD, closeCy + CLOSE_R + FADE_PAD,
-                    ), a) {
-                        drawClose(canvas, dx, pageDy, PointF(RING_BAY_X, closeCy), alpha = a, tint = config.closeInfoTint, key = "close:info")
+                    drawNoticePage(canvas)
+                    run {
+                        val pageDy = dy - noticeLift
+                        val closeCy = Panel.HEIGHT - CORNER_MARGIN - CLOSE_R
+                        val present = unlocked * (1f - aodFade(frameNowMs)) * widgetsMainTextKeepNow
+                        if (sharedClose) {
+                            // drawn after both pages
+                        } else if (closeInfoAlpha > 0.004f && present > 0.004f) {
+                            val a = present * closeInfoAlpha
+                            fading(canvas, android.graphics.RectF(
+                                RING_BAY_X - CLOSE_R - FADE_PAD, closeCy - CLOSE_R - FADE_PAD,
+                                RING_BAY_X + CLOSE_R + FADE_PAD, closeCy + CLOSE_R + FADE_PAD,
+                            ), a) {
+                                drawClose(canvas, dx, pageDy, PointF(RING_BAY_X, closeCy), alpha = a, tint = config.closeInfoTint, key = "close:info")
+                            }
+                        } else closeButton = null
                     }
-                } else closeButton = null
-            }
-            canvas.restore()
+                }
             }
         }
-        if (!hidden && (sharedCamera || sharedClose)) {
-            drawSharedButtons(canvas, dx, dy, sharedCamera, sharedClose, unlocked * widgetsMainTextKeepNow,
+        if (!hidden && sharedClose && homeAlpha > .004f) {
+            drawSharedClose(canvas, dx, dy, unlocked * widgetsMainTextKeepNow * homeAlpha,
                 readoutPush - (paged - readoutAt).coerceAtLeast(0f))
         }
         canvas.restore()   // the readout clip
@@ -7675,17 +7606,10 @@ class RearDialView(context: Context) : View(context) {
         return rippleFrom + (rippleTo - rippleFrom) * Tween.easeInOut(span.coerceIn(0f, 1f))
     }
 
-    /**
-     * Where the camera button is, in the view's own coordinates, or null when it is not
-     * shown. See [drawCamera] for why the drift is subtracted out of it.
-     */
-    var cameraButton: android.graphics.RectF? = null
-        private set
-    var weatherCameraButton: android.graphics.RectF? = null
-        private set
-
-    /** Set by RearActivity. Nothing on the front screen listens. */
-    var onCameraTap: (() -> Unit)? = null
+    internal fun canSwipeToCamera(): Boolean =
+        interactive && displayAwake && !aod && !ambient && !locked && !urgentShowing &&
+            !selectorOpen && !controlCenterUp && !snap.open && pager.page == clockPage &&
+            !isShowingFullscreenWidgets()
     var onWeatherRefreshTap: (() -> Unit)? = null
 
     /**
@@ -7713,13 +7637,8 @@ class RearDialView(context: Context) : View(context) {
      * At either end the geometry is exactly what each page had on its own; in between the
      * three buttons walk from one arrangement to the other, growing as they go.
      */
-    private val transportHomeX = FloatArray(3)
-    private var transportHomeY = 0f
-    private var transportHomeH = 0f
-    private var transportHomeKnown = false
 
     /** Scratch for mapping those three centres out of the readout's matrix. */
-    private val transportPoints = FloatArray(6)
 
     /**
      * And where the name rests, for the same reason and by the same method.
@@ -7729,17 +7648,9 @@ class RearDialView(context: Context) : View(context) {
      * Recorded here as the row draws so the page can carry it across rather than fade one
      * copy out under another fading in.
      */
-    private val nameHomeCard = android.graphics.RectF()
-    private var nameHomeLeft = 0f
-    private var nameHomeTitle = 0f
-    private var nameHomeArtist = 0f
-    private var nameHomeWidth = 0f
-    private var nameHomeKnown = false
-    private val namePoints = FloatArray(4)
 
     /** This frame's scroll, for the parts drawn on one page that belong to both. */
     private var pagingNow = 0f
-    private var pagedNow = 0f
 
     /** How far onto the notification page the panel is, for the touch handler. */
     private var noticing = 0f
@@ -7868,6 +7779,8 @@ class RearDialView(context: Context) : View(context) {
         return mediaCommands[i]
     }
 
+    fun onMediaControl(x: Float, y: Float): Boolean = mediaAt(x, y) != null
+
     /** Set by RearActivity, which forwards the press to the main process. */
     var onMediaTap: ((String) -> Unit)? = null
 
@@ -7876,7 +7789,6 @@ class RearDialView(context: Context) : View(context) {
      * songs, pause and play again — are a double tap to RearActivity's detector, and must
      * not put the panel to sleep.
      */
-    fun onMediaControl(x: Float, y: Float): Boolean = mediaAt(x, y) != null || near(muteButton, x, y)
 
     /**
      * On anything a single tap presses on its way up: the media controls above, and the
@@ -7935,10 +7847,9 @@ class RearDialView(context: Context) : View(context) {
                 (config.effectiveWidgets.fullscreen && pager.restingAt(fullscreenWidgetsPage()))
             )
         if (onWidgets && SystemClock.uptimeMillis() - lastWidgetTapAt < 1_000L) return true
-        val onCamera = !ambient && (near(cameraButton, x, y) || near(weatherCameraButton, x, y))
         val onClose = (config.showClose || config.showCloseInfo) &&
             if (ambient) near(mascotButton, x, y) else near(closeButton, x, y)
-        return onCamera || onClose
+        return onClose
     }
 
     private fun near(r: android.graphics.RectF?, x: Float, y: Float): Boolean {
@@ -8045,9 +7956,7 @@ class RearDialView(context: Context) : View(context) {
         return false
     }
 
-    private var downOnCamera = false
     private var downOnClose = false
-    private var downOnMute = false
     private var downOnMedia: String? = null
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
@@ -8073,7 +7982,6 @@ class RearDialView(context: Context) : View(context) {
         if (noticePullTouch(event)) return true
         if (portalPullTouch(event)) return true
         if (snap.touch(event, SystemClock.uptimeMillis())) return true
-        val onCamera = !ambient && (near(cameraButton, event.x, event.y) || near(weatherCameraButton, event.x, event.y))
         // In ambient mode the whole panel is the way back, not just the button. The
         // mascot is walking and the button is a 16-unit disc on the back of a phone
         // being held — asking someone to hit either is asking them to look at it, which
@@ -8090,23 +7998,21 @@ class RearDialView(context: Context) : View(context) {
         // live in. Nothing here needs a showMedia check: the strip is null unless the
         // row was actually drawn.
         val onMedia = if (ambient) null else mediaAt(event.x, event.y)
-        val onMute = !ambient && near(muteButton, event.x, event.y)
         // Checked after mute, so the button wins where their slop regions overlap: it
         // sits inside the volume area, and a press meant for mute that instead began a
         // volume drag would look identical and do the wrong thing.
-        val onVolume = !ambient && !onMute && near(volumeBar, event.x, event.y)
         // The open area, which is everything above the buttons that is not the strip.
         // A scrub is only offered where there is something to scrub to: a live stream or
         // a player that reports no timeline has no position to drag, and a dial that
         // followed the finger and then sprang back would be a control that lies.
-        val onScrub = !ambient && !onMute && !onVolume &&
+        val onScrub = !ambient &&
             (media?.durationMs ?: 0L) > 0L && near(scrubBar, event.x, event.y)
         val tappedWidgetAction = widgetTapAt(event.x, event.y)
         if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             widgetTapAction = tappedWidgetAction
             if (tappedWidgetAction != 0) lastWidgetTapAt = SystemClock.uptimeMillis()
         }
-        val hit = onCamera || onMedia != null || onVolume || onScrub || onMute ||
+        val hit = onMedia != null || onScrub ||
             widgetTapAction != 0 || ((config.showClose || config.showCloseInfo) && onClose)
 
         return when (event.actionMasked) {
@@ -8120,18 +8026,10 @@ class RearDialView(context: Context) : View(context) {
                 drag = Drag.UNDECIDED
                 downX = event.x
                 downY = event.y
-                downOnCamera = onCamera
                 downOnClose = (config.showClose || config.showCloseInfo) && onClose
-                downOnMute = onMute
                 downOnMedia = onMedia
                 dragInBounds = true
-                volumeDragArmed = onVolume
                 scrubDragArmed = onScrub
-                volumeDownY = event.y
-                volumeDownGhost = mutedFrom
-                volumeDownLevel = if (onVolume) {
-                    audio?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)?.toFloat() ?: 0f
-                } else 0f
                 // All three are armed on the way down; which one gets the gesture is
                 // decided on the first move that clears the slop.
                 pager.onDown(event.y, SystemClock.uptimeMillis(), event.eventTime)
@@ -8139,13 +8037,13 @@ class RearDialView(context: Context) : View(context) {
                 gestureLastX = event.x; gestureLastY = event.y; gestureLastAt = event.eventTime
                 removeCallbacks(selectorLongPress)
                 selectorLongPressArmed = !aod && !ambient && downX >= Panel.CUTOUT_RIGHT &&
-                    pager.restingAt(clockPage) && !onCamera && onMedia == null && !onClose && widgetTapAction == 0
+                    pager.restingAt(clockPage) && onMedia == null && !onClose && widgetTapAction == 0
                 if (selectorLongPressArmed) {
                     postDelayed(selectorLongPress, 420L)
                 }
                 // The notifications are the shell's list now (ShellNotices), pulled down from
                 // the top edge on any page: the clock page keeps no wheel of its own.
-                hit || (!ambient && pager.enabled()) || onVolume || onScrub || selectorLongPressArmed
+                hit || (!ambient && pager.enabled()) || onScrub || selectorLongPressArmed
             }
             android.view.MotionEvent.ACTION_MOVE -> {
                 trackGesture(event.x, event.y, event.eventTime)
@@ -8154,9 +8052,7 @@ class RearDialView(context: Context) : View(context) {
                 val slop = if (widgetTapAction == 14) DRAG_SLOP * 2f else DRAG_SLOP
                 if (drag == Drag.UNDECIDED && maxOf(dxTravel, dyTravel) >= slop) {
                     widgetTapAction = 0
-                    downOnCamera = false
                     downOnClose = false
-                    downOnMute = false
                     downOnMedia = null
                     selectorLongPressArmed = false
                     removeCallbacks(selectorLongPress)
@@ -8164,7 +8060,6 @@ class RearDialView(context: Context) : View(context) {
                     // place, so the other two remain reachable from inside it.
                     val sideways = dxTravel > dyTravel
                     drag = when {
-                        !sideways && volumeDragArmed -> Drag.VOLUME
                         sideways && scrubDragArmed -> Drag.SCRUB
                         sideways && config.effectiveWidgets.fullscreen && config.effectiveWidgets.fullscreenCarousel &&
                             pager.restingAt(fullscreenWidgetsPage()) &&
@@ -8238,9 +8133,7 @@ class RearDialView(context: Context) : View(context) {
                 selectorLongPressArmed = false
                 removeCallbacks(selectorLongPress)
                 widgetTapAction = 0
-                downOnCamera = false
                 downOnClose = false
-                downOnMute = false
                 downOnMedia = null
                 if (drag == Drag.WIDGET_SWIPE) {
                     val now = SystemClock.uptimeMillis()
@@ -8294,13 +8187,9 @@ class RearDialView(context: Context) : View(context) {
                 val wasDrag = drag != Drag.UNDECIDED
                 val movedPastSlop = maxOf(Math.abs(event.x - downX), Math.abs(event.y - downY)) >=
                     if (widgetTapAction == 14) DRAG_SLOP * 2f else DRAG_SLOP
-                val startedOnCamera = downOnCamera
                 val startedOnClose = downOnClose
-                val startedOnMute = downOnMute
                 val startedOnMedia = downOnMedia
-                downOnCamera = false
                 downOnClose = false
-                downOnMute = false
                 downOnMedia = null
                 drag = Drag.UNDECIDED
                 // A drag is not a tap, and must not also fire whatever it started on or ended on.
@@ -8386,10 +8275,8 @@ class RearDialView(context: Context) : View(context) {
                         }
                         invalidate()
                     }
-                    startedOnCamera && onCamera -> onCameraTap?.invoke()
                     // Before the close branch: a transport press is a press on the
                     // readout, not a request to sweep it away.
-                    startedOnMute && onMute -> toggleMute()
                     startedOnMedia != null && onMedia == startedOnMedia -> {
                         val now = android.os.SystemClock.uptimeMillis()
                         when (onMedia) {
@@ -8480,33 +8367,6 @@ class RearDialView(context: Context) : View(context) {
         canvas.restore()
     }
 
-    /** Room for the camera glyph, its margin and the drift. See [fading]. */
-    // The whole button and its glass disc, with room: it started FADE_PAD from the right
-    // edge, which cut the camera through its middle for as long as a fade ran — the
-    // deferred glass button records the clip it was given, and this layer's bounds were it.
-    private fun cameraFadeBounds(shiftY: Float = 0f, transformWeight: Float = 1f): android.graphics.RectF {
-        val rect = android.graphics.RectF(
-            Panel.WIDTH - CAMERA_H * 3f - FADE_PAD, Panel.HEIGHT - MARK_BOTTOM - MARK_H - FADE_PAD + shiftY,
-            Panel.WIDTH.toFloat() + FADE_PAD, Panel.HEIGHT.toFloat() + FADE_PAD + shiftY,
-        )
-        if (transformWeight > 0.001f) {
-            val dpToPanel = PanelConfig.PANEL_DP
-            val cScale = 1f + (config.cameraScale.coerceIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX) - 1f) * transformWeight
-            val cDx = config.cameraOffsetX.coerceIn(PanelConfig.CAMERA_OFFSET_X_MIN, PanelConfig.CAMERA_OFFSET_X_MAX) * dpToPanel * transformWeight
-            val cDy = config.cameraOffsetY.coerceIn(PanelConfig.CAMERA_OFFSET_Y_MIN, PanelConfig.CAMERA_OFFSET_Y_MAX) * dpToPanel * transformWeight
-            val cRot = config.cameraRotation.coerceIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX) * transformWeight
-            val centreY = Panel.HEIGHT - MARK_BOTTOM - MARK_H / 2f
-            val h = CAMERA_H
-            val w = h * Glyphs.aspect(PanelIcons.CAMERA, config.theme)
-            val margin = Panel.HEIGHT - (centreY + h / 2f)
-            val pivotX = Panel.WIDTH - margin - w / 2f
-            val pivotY = centreY + shiftY
-            applyElementTransformToBand(rect, pivotX, pivotY, cDx, cDy, cScale, cRot)
-            rect.inset(-48f, -48f)
-        }
-        return rect
-    }
-
     /** The same for the close button, in the opposite corner. */
     /**
      * How far down the extras row moves to hang in the bottom-right corner with the same
@@ -8518,136 +8378,32 @@ class RearDialView(context: Context) : View(context) {
         CLOSE_CX + CLOSE_R + FADE_PAD, CLOSE_CY + CLOSE_R + FADE_PAD,
     )
 
-    /**
-     * The camera and the controller when both the readout and the clock page show them: one
-     * button each, travelling from its place on one page to its place on the other as the
-     * pages turn ([noticing]), its colour and its fade blending between the two pages' — not
-     * two buttons scrolling away with their pages. [readoutDy] is where the readout stands
-     * (the notice's push, and how far it has paged down towards the media page, which it
-     * still scrolls away with).
-     */
-    private fun drawSharedButtons(
-        canvas: Canvas, dx: Float, dy: Float, camera: Boolean, close: Boolean, unlocked: Float, readoutDy: Float,
-    ) {
+    /** Move the shared close control between its readout and clock positions. */
+    private fun drawSharedClose(canvas: Canvas, dx: Float, dy: Float, unlocked: Float, readoutDy: Float) {
         val t = noticing
         val awake = 1f - backdropFade(frameNowMs)
         canvas.save()
         canvas.translate(dx, dy)
-        if (camera) {
-            val alpha = unlocked + (awake - unlocked) * t
-            if (alpha > 0.004f) {
-                // Both pages keep it in the readout's corner: on the clock page it steps down
-                // out of the slider's way as the slider arrives (see drawNoticePage's caller).
-                val drop = lockSwap(frameNowMs) * (markRegion().height() + LOCK_BAND_SLOP)
-                val shift = readoutDy + (drop - readoutDy) * t
-                val h = CAMERA_H
-                val centreY = Panel.HEIGHT - MARK_BOTTOM - MARK_H / 2f
-                val margin = Panel.HEIGHT - (centreY + h / 2f)
-                val at = PointF(Panel.WIDTH - margin, centreY + h / 2f + shift)
-                val ink = RampColor.lerp(colorFor("camera", config.cameraTint), colorFor("camera:info", config.cameraInfoTint), t)
-                fading(canvas, cameraFadeBounds(shiftY = shift, transformWeight = t), alpha) {
-                    drawCamera(canvas, dx, dy, at, alpha = alpha, ink = ink, transformWeight = t)
-                }
-            } else cameraButton = null
-        }
-        if (close) {
-            val present = unlocked * awake
-            val alpha = unlocked + (present - unlocked) * t
-            if (alpha > 0.004f) {
-                // The readout's top-left, by the masthead; the clock page's bottom-left,
-                // under the bay the rings leave.
-                val fromX = CLOSE_CX
-                val fromY = (if (firstCardTop > 0f) firstCardTop / 2f else CLOSE_CY) + readoutDy
-                val toX = RING_BAY_X
-                val toY = Panel.HEIGHT - CORNER_MARGIN - CLOSE_R
-                val e = Tween.easeInOut(t)
-                val at = PointF(fromX + (toX - fromX) * e, fromY + (toY - fromY) * e)
-                val ink = RampColor.lerp(colorFor("close", config.closeColor), colorFor("close:info", config.closeInfoTint), t)
-                fading(canvas, android.graphics.RectF(
-                    at.x - CLOSE_R - FADE_PAD, at.y - CLOSE_R - FADE_PAD,
-                    at.x + CLOSE_R + FADE_PAD, at.y + CLOSE_R + FADE_PAD,
-                ), alpha) {
-                    drawClose(canvas, dx, dy, at, alpha = alpha, ink = ink)
-                }
-            } else closeButton = null
-        }
-        canvas.restore()
-    }
-
-    private fun drawCamera(
-        canvas: Canvas, dx: Float, dy: Float, at: PointF? = null, alpha: Float = 1f,
-        /** The page's own colour, and the name it eases under — see PanelConfig.showCameraInfo. */
-        tint: Int = config.cameraTint, key: String = "camera",
-        /** A colour already worked out — the shared button's blend — taken as it is. */
-        ink: Int? = null,
-        transformWeight: Float = if (key == "camera:info") 1f else 0f,
-    ) {
-        val visibleAlpha = alpha * (1f - sleepBackdropFade)
-        if (visibleAlpha <= 0.004f) {
-            cameraButton = null
-            return
-        }
-        val h = CAMERA_H
-        val w = h * Glyphs.aspect(PanelIcons.CAMERA, config.theme)
-        val centreY = Panel.HEIGHT - MARK_BOTTOM - MARK_H / 2f
-        val margin = Panel.HEIGHT - (centreY + h / 2f)
-        val bottom = at?.y ?: (centreY + h / 2f)
-        val right = at?.x ?: (Panel.WIDTH - margin)
-        val dpToPanel = PanelConfig.PANEL_DP
-        val tw = transformWeight.coerceIn(0f, 1f)
-        val targetCamScale = 1f + (config.cameraScale.coerceIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX) - 1f) * tw
-        val targetCamDx = config.cameraOffsetX.coerceIn(PanelConfig.CAMERA_OFFSET_X_MIN, PanelConfig.CAMERA_OFFSET_X_MAX) * dpToPanel * tw
-        val targetCamDy = config.cameraOffsetY.coerceIn(PanelConfig.CAMERA_OFFSET_Y_MIN, PanelConfig.CAMERA_OFFSET_Y_MAX) * dpToPanel * tw
-        val targetCamRot = config.cameraRotation.coerceIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX) * tw
-        val cScale = ease("camera:user-scale", targetCamScale, 150f, linear = true)
-        val cDx = ease("camera:user-ox", targetCamDx, 150f, linear = true)
-        val cDy = ease("camera:user-oy", targetCamDy, 150f, linear = true)
-        val cRot = ease("camera:user-rot", targetCamRot, 150f, linear = true)
-        val pivotX = right - w / 2f
-        val pivotY = bottom - h / 2f
-
-        val uSaved = saveAndApplyElementTransform(canvas, pivotX, pivotY, cDx, cDy, cScale, cRot)
-        try {
-            glassButton(
-                canvas, pivotX, pivotY, h, discH = MediaLayout.GLYPH_H, alpha = visibleAlpha,
-                glassKey = com.newrearui.launcher.data.GlassElementKey.CAMERA,
-                glassGroupEnabled = config.glassOnDateBattery,
-            ) { c ->
-                extras.color = ink ?: colorFor(key, tint)
-                drawIcon(c, PanelIcons.CAMERA, right - w - (h - w) / 2f, bottom - h, h)
+        val present = unlocked * awake
+        val alpha = unlocked + (present - unlocked) * t
+        if (alpha > 0.004f) {
+            // The readout's top-left, by the masthead; the clock page's bottom-left,
+            // under the bay the rings leave.
+            val fromX = CLOSE_CX
+            val fromY = (if (firstCardTop > 0f) firstCardTop / 2f else CLOSE_CY) + readoutDy
+            val toX = RING_BAY_X
+            val toY = Panel.HEIGHT - CORNER_MARGIN - CLOSE_R
+            val e = Tween.easeInOut(t)
+            val at = PointF(fromX + (toX - fromX) * e, fromY + (toY - fromY) * e)
+            val ink = RampColor.lerp(colorFor("close", config.closeColor), colorFor("close:info", config.closeInfoTint), t)
+            fading(canvas, android.graphics.RectF(
+                at.x - CLOSE_R - FADE_PAD, at.y - CLOSE_R - FADE_PAD,
+                at.x + CLOSE_R + FADE_PAD, at.y + CLOSE_R + FADE_PAD,
+            ), alpha) {
+                drawClose(canvas, dx, dy, at, alpha = alpha, ink = ink)
             }
-        } finally {
-            if (uSaved >= 0) canvas.restoreToCount(uSaved)
-        }
-
-        val hitRect = android.graphics.RectF(
-            right - w + dx, bottom - h + dy, right + dx, bottom + dy,
-        )
-        applyElementTransformToBand(hitRect, pivotX + dx, pivotY + dy, cDx, cDy, cScale, cRot)
-        cameraButton = hitRect
-    }
-
-    /** Places the Weather clock-pill-styled camera launch button in the middle-left gap mirrored from PIN X. */
-    private fun drawWeatherCameraButton(
-        canvas: Canvas,
-        dx: Float,
-        dy: Float,
-        alpha: Float,
-        recordHit: Boolean = true,
-    ) {
-        val visibleAlpha = alpha * (1f - sleepBackdropFade)
-        if (visibleAlpha <= 0.004f) {
-            if (recordHit) weatherCameraButton = null
-            return
-        }
-        val closeBox = betweenCamerasLockBox()
-        drawWeatherPillCameraButton(canvas, closeBox, alpha = visibleAlpha)
-        if (recordHit) {
-            weatherCameraButton = android.graphics.RectF(
-                closeBox.left + dx, closeBox.top + dy,
-                closeBox.right + dx, closeBox.bottom + dy,
-            )
-        }
+        } else closeButton = null
+        canvas.restore()
     }
 
     private var rearToastText: String? = null
@@ -9208,11 +8964,16 @@ class RearDialView(context: Context) : View(context) {
             // which is another way altogether: in from the bottom ring and out by the top one,
             // and it jumped from the one to the other.
             when {
-                swapAt == 0L -> { swapFrom = media; swapAt = now; swapCover = coverBitmap; swapFromDisc = null }
+                swapAt == 0L -> {
+                    swapFrom = media
+                    swapAt = now
+                    swapCover = covers.displayedFor(media?.artPath)
+                    swapFromDisc = null
+                }
                 !swapArriving -> Unit
                 else -> {
                     swapFrom = media
-                    swapCover = coverBitmap
+                    swapCover = covers.displayedFor(media?.artPath)
                     swapFromDisc = swapArrivingDisc
                     swapAt = now
                     swapArriving = false
@@ -9249,6 +9010,12 @@ class RearDialView(context: Context) : View(context) {
             departing = null
         }
         media = next
+        if (next == null) {
+            mediaBackdrop.clear()
+            mediaIcon.clear()
+        } else if (!next.playing) {
+            mediaBackdrop.pause()
+        }
         invalidate()
     }
 
@@ -9387,10 +9154,8 @@ class RearDialView(context: Context) : View(context) {
     private var pageSaved = Int.MIN_VALUE
 
     /** The volume area's touch target, or null when the media page is not up. */
-    private var volumeBar: android.graphics.RectF? = null
 
     /** The mute button, beside the speaker rather than on it — see drawMediaPage. */
-    private var muteButton: android.graphics.RectF? = null
 
     /**
      * The music stream's volume, 0..1.
@@ -9619,44 +9384,6 @@ class RearDialView(context: Context) : View(context) {
      */
     private var mutedFrom = 0f
 
-    private fun toggleMute() {
-        val a = audio ?: return
-        // Read BEFORE the toggle, and only when engaging it: after the call the stream
-        // reports zero, and on the way back out the live level is the answer again.
-        // ADJUST_MUTE and ADJUST_UNMUTE rather than ADJUST_TOGGLE_MUTE. The toggle asks
-        // the system which way to go, and the system's answer comes from the same
-        // overloaded flag: at zero volume it already considers the stream muted, so
-        // "toggle" on a stream the user had merely turned down would UNMUTE it and put
-        // the volume back up. Saying which direction is meant removes the question.
-        val wasMuted = muted()
-        if (!wasMuted) mutedFrom = volumeLevel()
-        runCatching {
-            a.adjustStreamVolume(
-                android.media.AudioManager.STREAM_MUSIC,
-                if (wasMuted) android.media.AudioManager.ADJUST_UNMUTE
-                else android.media.AudioManager.ADJUST_MUTE,
-                0,
-            )
-        }
-        mutedHere = !wasMuted
-        if (wasMuted) {
-            // Land on the level the ghost was showing, which is not necessarily the one
-            // Android remembers: the ghost can have been dragged while muted, and the
-            // arc has been promising that number the whole time. Honouring the system's
-            // own memory instead would make the visible promise the wrong one.
-            val max = a.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-            if (max > 0) applyVolume(Math.round(mutedFrom * max).coerceIn(0, max))
-            mutedFrom = 0f
-            // applyVolume can trip the system flag again on the way past zero, so the
-            // panel's own state is restated after it rather than before.
-            mutedHere = false
-        }
-        performHapticFeedback(
-            android.view.HapticFeedbackConstants.CLOCK_TICK,
-            android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING,
-        )
-        invalidate()
-    }
 
     /**
      * Muted, as this panel means it: a deliberate silence with a level to come back to.
@@ -9788,6 +9515,8 @@ class RearDialView(context: Context) : View(context) {
         lockExpiredSent = false
     }
 
+    fun isShowingMediaPage(): Boolean = mediaPageAvailable() && pager.page == mediaPage
+
     fun prepareForIdle() {
         if (locked || aod || urgentShowing) return
         val now = SystemClock.uptimeMillis()
@@ -9795,7 +9524,7 @@ class RearDialView(context: Context) : View(context) {
         if (controlCenterUp) closeControlCenter()
         if (selectorOpen) closeMainScreenSelector(now)
         if (snap.open) snap.close(now)
-        if (IdleMotion.returnHome(overlay, pager.page == clockPage, isShowingFullscreenWidgets())) {
+        if (!isShowingMediaPage() && IdleMotion.returnHome(overlay, pager.page == clockPage, isShowingFullscreenWidgets())) {
             pager.goTo(clockPage, now, 300f)
         }
         invalidate()
@@ -11174,14 +10903,17 @@ class RearDialView(context: Context) : View(context) {
             PAGE_NOTICES -> clockPage
             else -> m.page.coerceIn(0, (pager.pages - 1).coerceAtLeast(0))
         }
-        val stayingWidgetsAod = m.aod && wantsFullscreenWidgetsPage() && requestedPage == fullscreenWidgetsPage()
-        if (stayingWidgetsAod) pager.jumpTo(requestedPage)
+        val stayingPageAod = m.aod && (
+            (wantsFullscreenWidgetsPage() && requestedPage == fullscreenWidgetsPage()) ||
+                (mediaPageAvailable() && requestedPage == mediaPage)
+            )
+        if (stayingPageAod) pager.jumpTo(requestedPage)
         val leavingAod = aod && !m.aod
         if (aod != m.aod) aod = m.aod
         if (m.locked) aodSliderShown = true
         if (m.locked && !locked) lock() else if (!m.locked && locked) unlock()
         if (!m.locked && lockAt == 0L) aodSliderShown = false
-        if (stayingWidgetsAod) {
+        if (stayingPageAod) {
             aodReturnPage = requestedPage
             pager.jumpTo(requestedPage)
         } else if (leavingAod) pager.goTo(requestedPage, SystemClock.uptimeMillis(), AOD_FADE_MS.toFloat())
@@ -11563,61 +11295,32 @@ class RearDialView(context: Context) : View(context) {
      * one leaving and one arriving — and the thing that draws a record has no business
      * knowing about that.
      */
-    private fun drawVinyl(
-        canvas: Canvas,
-        paging: Float,
-        notice: Float,
-        rings: PanelGeometry,
-    ) {
-        // The track that is playing, or the one that just stopped. A cover cannot leave
-        // if it is deleted the instant the music ends — this used to return here and the
-        // disc simply blinked out, which is the one exit a physical object never makes.
+    private fun positionMediaPage(canvas: Canvas, progress: Float, dx: Float, dy: Float) {
+        canvas.translate(dx, dy - (1f - progress) * 120f)
+        val scale = .95f + .05f * progress
+        canvas.scale(scale, scale, (Panel.CUTOUT_RIGHT + Panel.WIDTH) * .5f, Panel.HEIGHT * .5f)
+    }
+
+    private fun drawPlayerCover(canvas: Canvas, progress: Float, alpha: Float, dx: Float, dy: Float,
+                                notice: Float, rings: PanelGeometry) {
+        val saved = canvas.save()
+        positionMediaPage(canvas, progress, dx, dy)
+        if (alpha < .999f) {
+            canvas.saveLayerAlpha(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), (alpha * 255).toInt())
+        }
+        drawVinyl(canvas, notice, rings)
+        canvas.restoreToCount(saved)
+    }
+
+    private fun drawVinyl(canvas: Canvas, notice: Float, rings: PanelGeometry) {
         val m = media ?: departing ?: return
         val swap = mediaSwap(frameNowMs)
-        if (swap <= 0.001f) return
-
-        // THE LOCK LEAVES THE RECORD ALONE, at the user's decision after seeing it both
-        // ways. It was sent out and brought back at first, on the same exit the music
-        // stopping gives it — which animated well, and was the wrong call: the disc is
-        // scenery rather than a control, so hiding it bought no safety and cost the panel
-        // most of what it looks like. What has to go is anything that can be PRESSED, and
-        // the slider covers that band on both pages by itself.
-        val base = discAt(paging, notice)
-        // Slides out of the bottom when the music stops. It arrived as an object and it
-        // leaves as one, the way a record comes off a deck.
-        // AND IT GETS OUT OF THE WAY OF THE PAGE ABOVE. The record is drawn behind every
-        // page, which is right for the two that were built around it and wrong for the
-        // notification page: a clock, a date and a card of somebody's messages, all laid
-        // over a black disc with grooves in it. The date in particular was unreadable
-        // wherever it crossed the label.
-        //
-        // It goes DOWN rather than fading, and it goes down with the scroll, because that
-        // is what the gesture is already saying: the readout is sliding off the bottom and
-        // the record is part of the readout. Sunk until only a slice of its top edge shows
-        // along the bottom of the panel — enough to say what is still down there, not
-        // enough to read anything through.
-        val sunk =
-            if (config.mediaArt == MediaArt.VINYL) {
-                noticing * (Panel.HEIGHT * (1f - VINYL_PEEK) - (base.cy - base.radius))
-            } else {
-                // THE SQUARE IS NOT SCENERY. Everything above about the lock and the peek
-                // is true of the record and false of the row's thumbnail, which is a
-                // control-sized picture sitting in the very band the slider covers and in
-                // the corner the page above the readout is supposed to clear.
-                //
-                // So it leaves through the bottom on the lock's own drum, the way the
-                // rest of the row does — on the readout page only, weighted by how far it
-                // has travelled toward the media page, where it is the picture in the
-                // middle and the slider covers its band by itself. And on the page above
-                // it goes ALL the way down rather than to a peek: a peek is a slice of a
-                // record's top edge saying what is down there, and a slice of a thumbnail
-                // is a stripe of nothing in particular.
-                val exit = Panel.HEIGHT - (base.cy - base.radius)
-                maxOf(noticing, lockSwap(frameNowMs) * (1f - paging)) * exit
-            }
+        if (swap <= .001f) return
+        val base = mediaDisc(notice)
+        val paging = 1f
         val resting = MediaLayout.Disc(
             base.cx,
-            base.cy + (1f - swap) * (Panel.HEIGHT + base.radius) + maxOf(0f, sunk),
+            base.cy + (1f - swap) * (Panel.HEIGHT + base.radius),
             base.radius,
         )
 
@@ -11777,25 +11480,12 @@ class RearDialView(context: Context) : View(context) {
         // turntable rather than a cover.
         if (config.mediaArt != MediaArt.VINYL) {
             val square = sleeveArt(sleeve) ?: return
-            val face = android.graphics.RectF(
-                disc.cx - disc.radius, disc.cy - disc.radius,
-                disc.cx + disc.radius, disc.cy + disc.radius,
+            mediaIcon.draw(
+                canvas, square, disc.cx, disc.cy, disc.radius,
+                if (config.mediaCoverRounded) config.mediaCoverRadius else 0f,
+                0f,
+                shade(VINYL_LABEL_ALPHA), SQUARE_EDGE,
             )
-            canvas.save()
-            canvas.clipRect(face)
-            artPaint.alpha = 255
-            canvas.drawBitmap(
-                square, null,
-                ArtPlacement.destination(face, square.width, square.height, 0f, 0f, 1f),
-                artPaint,
-            )
-            canvas.restore()
-            // A hairline of the row's colour around it, because a photograph on black
-            // with no edge has no size — the corners of a dark cover simply dissolve.
-            vinylPaint.style = Paint.Style.STROKE
-            vinylPaint.strokeWidth = SQUARE_EDGE
-            vinylPaint.color = shade(VINYL_LABEL_ALPHA)
-            canvas.drawRect(face, vinylPaint)
             return
         }
 
@@ -11998,8 +11688,6 @@ class RearDialView(context: Context) : View(context) {
                 config.activeMainScreen,
                 fadeToBlack = fade,
                 recordTouchBounds = noticing >= 0.5f && widgetsMainTextKeepNow > 0.5f,
-                hitOffsetX = lastDriftDx * fade,
-                hitOffsetY = (lastDriftDy - noticeLift) - lastDriftDy * undoDrift,
                 drawBackground = widgetsBlurNow <= 0.001f,
                 contentAlpha = widgetsMainTextKeepNow,
             )
@@ -13621,9 +13309,8 @@ class RearDialView(context: Context) : View(context) {
         dy: Float,
         notice: Float,
         rings: PanelGeometry,
-        /** The eased volume the arc is actually drawn at, so the glyph rides its head
-         *  rather than the raw value and arrives ahead of it. */
         volumeShown: Float,
+        interactivePage: Boolean,
     ) {
         val m = media ?: return
         // Each part in its own colour: see PanelConfig.mediaPlaybackColor and the rest.
@@ -13632,6 +13319,7 @@ class RearDialView(context: Context) : View(context) {
         val buttonsTint = colorFor("media:buttons", config.mediaButtonsTint)
         val titleTint = colorFor("media:title", config.mediaTitleTint)
         val artistTint = colorFor("media:artist", config.mediaArtistTint)
+        val overGlow = config.theme.isGlass && config.mediaColorBackground && m.artPath.isNotEmpty()
         val alpha = { a: Int -> (a * paging).toInt().coerceIn(0, 255) }
         fun shade(base: Int, a: Int) = (base and 0x00FFFFFF) or (alpha(a) shl 24)
 
@@ -13686,76 +13374,15 @@ class RearDialView(context: Context) : View(context) {
         val titleBase = MediaPage.TITLE_BASELINE - lift
         val artistBase = MediaPage.ARTIST_BASELINE - lift
 
-        val nt = if (nameHomeKnown) paging else 1f
-        // The row sets the name lighter than the panel, on the grounds that it is somebody
-        // else's writing rather than a label this app chose, and this page has always set
-        // it at the panel's weight. A weight cannot be interpolated — it is a different
-        // typeface, not a number — so the swap happens at the midpoint of the travel,
-        // where the type is moving and resizing fastest and is least likely to be read.
         val wasPen = extras
-        extras = if (nt < 0.5f) extrasMedia else extrasBody
-
+        extras = extrasBody
+        extras.color = shade(titleTint, 255)
         extras.textSize = typed(MediaPage.TITLE_SIZE)
-        val pageTitle = sequenced("page:title", m.title) { extras.measureText(it) }
-        var pageWant = sequencedWidth
-        var pageArtist = ""
+        line(canvas, "page:title", m.title, cx, titleBase, extras.textSize, PAGE_TEXT_WIDTH)
         if (m.artist.isNotBlank()) {
+            extras.color = shade(artistTint, MediaLayout.ARTIST_ALPHA)
             extras.textSize = typed(MediaPage.ARTIST_SIZE)
-            pageArtist = sequenced("page:artist", m.artist) { extras.measureText(it) }
-            pageWant = maxOf(pageWant, sequencedWidth)
-        }
-        if (config.theme.isGlass || config.theme.isModernFlat) {
-            var w = pageWant
-            // EASED TO THE NEW WIDTH, not cut to it. The name changes while you are looking
-            // at it, and a card that jumps to the next title's width reads as a second
-            // thing happening — the card flinching at the same moment the words turn over.
-            // Grown, the two are one event: the sheet opens out and the new name arrives
-            // on it. The same wheel the text itself rolls on, near enough.
-            w = ease("page:card:w", minOf(w, PAGE_TEXT_WIDTH), CARD_GROW_MS, back = true)
-            // Where it is GOING, and then where it is: the row's card travels to this
-            // one, corner by corner, and its radius with it. No fade — the card the row
-            // drew and the card under the record are one sheet.
-            val toL = cx - w / 2f - TRACK_PAD_X
-            val toT = titleBase - typed(MediaPage.TITLE_SIZE) - TRACK_PAD_Y
-            val toR = cx + w / 2f + TRACK_PAD_X
-            val toB = (if (m.artist.isNotBlank()) artistBase else titleBase) + TRACK_PAD_Y
-            if (nameHomeKnown) {
-                cardRect.set(
-                    nameHomeCard.left + (toL - nameHomeCard.left) * nt,
-                    nameHomeCard.top + (toT - nameHomeCard.top) * nt,
-                    nameHomeCard.right + (toR - nameHomeCard.right) * nt,
-                    nameHomeCard.bottom + (toB - nameHomeCard.bottom) * nt,
-                )
-            } else {
-                cardRect.set(toL, toT, toR, toB)
-            }
-            glassCard(
-                canvas, cardRect,
-                ROW_CARD_RADIUS + (CARD_RADIUS - ROW_CARD_RADIUS) * nt,
-            )
-        }
-
-        // ---- the name, in flight ----------------------------------------------
-        //
-        // Drawn LEFT-aligned at an interpolated left edge rather than centred, which is
-        // not a change of appearance: a centred line IS a left-aligned line placed at
-        // half its own width back from the centre, and saying it that way gives one
-        // number to interpolate instead of two incompatible alignments.
-        val titleSize =
-            MediaLayout.TEXT_SIZE + (MediaPage.TITLE_SIZE - MediaLayout.TEXT_SIZE) * nt
-        val artistSize =
-            MediaLayout.TEXT_SIZE + (MediaPage.ARTIST_SIZE - MediaLayout.TEXT_SIZE) * nt
-        val bandW = nameHomeWidth + (PAGE_TEXT_WIDTH - nameHomeWidth) * nt
-        val tBase = nameHomeTitle + (titleBase - nameHomeTitle) * nt
-        val aBase = nameHomeArtist + (artistBase - nameHomeArtist) * nt
-
-        extras.textSize = typed(titleSize)
-        extras.color = solid(titleTint, 0xFF)
-        line(canvas, "page:title", pageTitle, nt, cx, tBase, typed(titleSize), bandW)
-        if (m.artist.isNotBlank()) {
-            extras.textSize = typed(artistSize)
-            extras.color = solid(artistTint, MediaLayout.ARTIST_ALPHA)
-            line(canvas, "page:artist", pageArtist, nt, cx, aBase, typed(artistSize), bandW)
+            line(canvas, "page:artist", m.artist, cx, artistBase, extras.textSize, PAGE_TEXT_WIDTH)
         }
         extras = wasPen
         extras.textAlign = Paint.Align.LEFT
@@ -13773,7 +13400,7 @@ class RearDialView(context: Context) : View(context) {
             gh * Glyphs.aspect(PanelIcons.NEXT, config.theme),
         )
         val total = widths.sum() + MediaPage.TRANSPORT_GAP * 2f
-        var x = cx - total / 2f
+        val x = cx - total / 2f
         val top = MediaPage.TRANSPORT_CY - gh / 2f
         val centres = mutableListOf<Float>()
 
@@ -13793,50 +13420,45 @@ class RearDialView(context: Context) : View(context) {
             canvas.translate(0f, lockOut * (Panel.HEIGHT - top + gh))
         }
 
-        // WHERE THE THREE ACTUALLY ARE THIS FRAME. The arrangement above is where they
-        // are GOING; transportHomeX is where the readout's row left them. They travel
-        // between the two on the scroll, growing from the row's glyph height to this
-        // page's as they go, and they no longer fade — a fade is for something arriving,
-        // and nothing arrives here. They were already on the panel.
         val pageCx = floatArrayOf(
             x + widths[0] / 2f,
             x + widths[0] + MediaPage.TRANSPORT_GAP + widths[1] / 2f,
-            x + widths.sum() - widths[2] / 2f + MediaPage.TRANSPORT_GAP * 2f,
+            x + total - widths[2] / 2f,
         )
-        val pageCy = top + gh / 2f
-        val t = if (transportHomeKnown) paging else 1f
-        val bh = transportHomeH + (gh - transportHomeH) * t
-        val bcy = transportHomeY + (pageCy - transportHomeY) * t
-        val bTop = bcy - bh / 2f
-        fun travelled(i: Int) =
-            if (!transportHomeKnown) pageCx[i]
-            else transportHomeX[i] + (pageCx[i] - transportHomeX[i]) * t
-
+        val bcy = top + gh / 2f
         extras.color = solid(buttonsTint, 0xFF)
-        val prevCx = travelled(0)
-        val prevX = prevCx - bh * Glyphs.aspect(PanelIcons.PREV, config.theme) / 2f
-        glassButton(canvas, prevCx, bcy, bh) { c ->
+        val prevCx = pageCx[0]
+        val prevX = prevCx - gh * Glyphs.aspect(PanelIcons.PREV, config.theme) / 2f
+        fun shadeTransport(c: Canvas, x: Float) {
+            if (!overGlow) return
+            mediaContrast.color = if (android.graphics.Color.luminance(buttonsTint) > .3f) 0x40000000 else 0x32ffffff
+            c.drawCircle(x, bcy, gh * DISC_RADIUS, mediaContrast)
+        }
+        glassButton(canvas, prevCx, bcy, gh, alpha = paging) { c ->
+            shadeTransport(c, prevCx)
             extras.color = solid(buttonsTint, 0xFF)
-            drawIcon(c, PanelIcons.PREV, prevX, bTop, bh)
+            drawIcon(c, PanelIcons.PREV, prevX, top, gh)
         }
         centres += prevCx
 
         // The play/pause drum again. Same clip-and-slide as the row's.
-        val playCx = travelled(1)
-        val playX = playCx - bh * Glyphs.aspect(PanelIcons.PAUSE, config.theme) / 2f
-        glassButton(canvas, playCx, bcy, bh) { c ->
+        val playCx = pageCx[1]
+        val playX = playCx - gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme) / 2f
+        glassButton(canvas, playCx, bcy, gh, alpha = paging) { c ->
+            shadeTransport(c, playCx)
             c.save()
-            c.clipRect(playX, bTop - bh, playX + bh, bTop + bh * 2f)
-            drawPlayPause(c, playX, bTop, bh, solid(buttonsTint, 0xFF))
+            c.clipRect(playX, top - gh, playX + gh, top + gh * 2f)
+            drawPlayPause(c, playX, top, gh, solid(buttonsTint, 0xFF))
             c.restore()
         }
         centres += playCx
 
-        val nextCx = travelled(2)
-        val nextX = nextCx - bh * Glyphs.aspect(PanelIcons.NEXT, config.theme) / 2f
-        glassButton(canvas, nextCx, bcy, bh) { c ->
+        val nextCx = pageCx[2]
+        val nextX = nextCx - gh * Glyphs.aspect(PanelIcons.NEXT, config.theme) / 2f
+        glassButton(canvas, nextCx, bcy, gh, alpha = paging) { c ->
+            shadeTransport(c, nextCx)
             extras.color = solid(buttonsTint, 0xFF)
-            drawIcon(c, PanelIcons.NEXT, nextX, bTop, bh)
+            drawIcon(c, PanelIcons.NEXT, nextX, top, gh)
         }
         centres += nextCx
         canvas.restore()
@@ -13846,242 +13468,18 @@ class RearDialView(context: Context) : View(context) {
         // the panel's bottom corners was the same two numbers again, five hundred units
         // from the dial they belong to and from each other.
 
-        // ---- the speaker, riding the head of the volume arc -------------------
-        //
-        // It travels with the arc and turns with it, so the glyph is the arc's pointer
-        // rather than a legend parked beside it — the reading is one object, and where
-        // it is IS the value.
-        //
-        // Which costs it its old job. It used to be the mute button, and the whole lower
-        // ring is drawn over the camera glass where there is no digitizer: anywhere the
-        // arc goes is somewhere a finger cannot follow. So mute moved to a TAP anywhere
-        // in the volume area — drag to set it, tap to silence it — and this is now purely
-        // something to look at.
-        val isMuted = muted()
-        val level = if (isMuted) 0f else volumeLevel()
-        // THE CONE IS A GLYPH; THE WAVES ARE DRAWN.
-        //
-        // It used to be three whole glyphs — no waves, one wave, and the three-wave one
-        // above a single threshold at half volume — so the middle of the range had no
-        // picture of its own. There is no fourth glyph to reach for: this font's only
-        // clean two-wave speaker is Octicons' f485, whose cone is an OUTLINE where every
-        // FontAwesome one here is solid, and putting the two side by side on a dial is a
-        // mismatch you notice immediately. Clipping a wave off the three-wave glyph was
-        // the other attempt, and its arcs merge into one run at the top and bottom rows,
-        // so every clip leaves a stub where it cut through them.
-        //
-        // So the bare cone is the glyph and the waves are arcs, which the panel draws
-        // everywhere already — the rings, the ticks, and this glyph's own mute slash.
-        // Nothing has to match a typeface, the count is free, and it scales exactly.
-        val speaker = PanelIcons.VOLUME_OFF
-        val waves = if (isMuted) 0 else MediaPage.volumeWaves(level)
-        val ring = rings.work
-        // In the RING's frame, not the page's — see the note by drawMediaRings. This
-        // orbits a ring that does not drift, so it must not drift either.
-        canvas.save()
-        canvas.translate(-dx, -dy)
-        // OUTSIDE the arc. Inside is the camera lens — there is no display in the hole a
-        // ring encircles, so a glyph put there is drawn onto glass.
-        //
-        // The glyph is CENTRED on its orbit, so half its height comes off the clearance
-        // too — missing that is what made a stated gap of ten read as stuck to the ring.
-        val orbit = ring.radius + ring.stroke / 2f + MediaPage.MUTE_GAP + MediaPage.MUTE_H / 2f
-        // The arc's head, held back to wherever the glyph still fits on the panel.
-        //
-        // At this size it cannot reach the end. The lower ring is centred 420 down a 572
-        // panel and the glyph orbits 178 units out, so at five o'clock its bottom lands
-        // twenty units past the edge — it rides the head to about four fifths of the
-        // range and then holds while the arc carries on. See MediaPage.speakerLimit,
-        // which works that limit out from the sizes rather than stating an angle.
-        val head = (MediaPage.VOLUME_ARC_START + MediaPage.VOLUME_ARC_SWEEP * volumeShown)
-            .coerceAtMost(MediaPage.speakerLimit(ring.cy, orbit, Panel.HEIGHT.toFloat()))
-        val radians = Math.toRadians(head.toDouble())
-        val hx = ring.cx + orbit * Math.cos(radians).toFloat()
-        val hy = ring.cy + orbit * Math.sin(radians).toFloat()
-        val mh = MediaPage.MUTE_H
-        val speakerW = mh * speaker.aspect
-
-        extras.color = shade(
-            volumeTint,
-            ((if (isMuted) MediaLayout.ARTIST_ALPHA else 0xFF) * paging).toInt()
-                .coerceIn(0, 255),
-        )
-        canvas.save()
-        // Turned to the arc's own angle, so the speaker points out of the ring wherever
-        // it has got to. The glyph's natural direction is +x, which is the angle's own
-        // direction, so the rotation IS the angle.
-        canvas.rotate(head, hx, hy)
-
-        // THE WAVES ARE WORKED OUT FIRST, because the button is sized from them.
-        //
-        // Each has its own leg — see the loop below — and the disc swells with the sum of
-        // them, so a wave leaving the cone pushes the glass out as it goes. Reading them
-        // here rather than in the loop is what lets one number serve both: `ease` is
-        // driven by the frame clock and returns the same value twice in a frame, but
-        // asking it twice for the same thing is the kind of coupling that quietly stops
-        // being true when somebody changes the easing.
-        for (i in 1..WAVE_MAX) {
-            waveOut[i - 1] = ease("vol:wave:" + i, if (i <= waves) 1f else 0f, WAVE_MS)
-        }
-        // HOW FAR THE SOUND HAS GOT, measured from the cone's mouth. Not how MANY waves
-        // there are — the outermost one is what the bubble has to contain, and a wave is
-        // still travelling for the whole of its leg.
-        var reach = 0f
-        for (i in 1..WAVE_MAX) {
-            val out = waveOut[i - 1]
-            if (out > 0.01f) reach = maxOf(reach, (WAVE_FIRST + WAVE_STEP * (i - 1)) * out)
-        }
-        // The far edge of that wave, from the disc's centre: the mouth is offset from the
-        // centre by half the cone, and the arc is a stroke with width of its own.
-        // OPENS QUICKLY, THEN SETTLES. Sized to exactly contain the outermost wave, the
-        // glass met the sound at its edge and read as a bubble straining to hold something
-        // — worst at two waves, where the disc reached 1.51 of the glyph's cell and the
-        // wave ended at 1.51. Scaling everything up instead fixed the low end and overshot
-        // the top, which had been right all along.
-        //
-        // So the reach is curved rather than scaled. A root gives the most room where the
-        // sound has travelled least and none at all at full volume, which lands the three
-        // steps where they should be — and because a root of a fraction is always larger
-        // than the fraction, the glass still holds the wave at every point in between.
-        val fullReach = WAVE_FIRST + WAVE_STEP * (WAVE_MAX - 1)
-        val opened =
-            if (reach <= 0f) 0f
-            else Math.sqrt((reach / fullReach).toDouble()).toFloat() * fullReach
-        val soundEdge = speakerW / 2f + opened * mh +
-            mh * WAVE_STROKE / 2f + mh * SPEAKER_WAVE_MARGIN
-
-        // A BUTTON, because it is one. It mutes when you tap it, and everything else on
-        // this panel that does something when tapped sits on a disc of glass. This was the
-        // last control still drawn as a bare mark, which read as a label for the ring
-        // rather than as a thing to press.
-        //
-        // Centred on the orbit point, which is where drawIcon's square cell lands anyway,
-        // so the two agree without being told to. The disc is a circle turned about its own
-        // centre, so the rotation the speaker rides makes no difference to its shape.
-        // SIZED TO HOLD THE SOUND. A fixed swell was the first attempt and it was the
-        // wrong quantity: at one wave the disc had grown by a third and the wave had
-        // travelled further than that, so the thing the bubble was meant to be showing
-        // was outside it. Sized from the wave's own reach it cannot happen — the glass
-        // is always big enough for what is inside it, and it grows because the sound does.
-        //
-        // Never smaller than the glyph's own cell, so a muted speaker is a button the same
-        // size as every other button rather than a shrunken one.
-        // WHERE THE BUBBLE'S MIDDLE ACTUALLY IS.
-        //
-        // It was centred on the glyph, which is only right when the glyph is all there is.
-        // The waves leave the cone's mouth and travel one way — outward, along the arc —
-        // so what the glass has to hold is lopsided, and a bubble centred on the cone grows
-        // as much empty space behind the speaker as it does room in front of it.
-        //
-        // The contents run from the glyph's own left edge to the far side of the outermost
-        // wave, so the centre is the middle of THAT and the radius is half of it. Measured
-        // along the direction the speaker points, then placed in the panel's coordinates.
-        // Plus air all round. Sized to exactly enclose its contents the glass sat on them,
-        // and a bubble that meets what it holds at every point reads as shrink-wrap rather
-        // than as a vessel. Symmetric, so it does not undo the centring above.
-        val need = (soundEdge + mh / 2f) / 2f * SPEAKER_BUBBLE_ROOM
-        val shift = (soundEdge - mh / 2f) / 2f
-        val bubbleX = hx + Math.cos(radians).toFloat() * shift
-        val bubbleY = hy + Math.sin(radians).toFloat() * shift
-
-        drawIcon(
-            canvas, speaker,
-            hx - speakerW / 2f - (mh - speakerW) / 2f, hy - mh / 2f, mh,
-            smooth = true,
-        )
-        // The waves, concentric on the cone's mouth and clipped to a wedge, so they read
-        // as sound leaving the speaker rather than as rings around it.
-        run {
-            closePaint.style = Paint.Style.STROKE
-            closePaint.strokeCap = Paint.Cap.ROUND
-            closePaint.strokeWidth = mh * WAVE_STROKE
-            val originX = hx + speakerW / 2f
-            for (i in 1..WAVE_MAX) {
-                // A WAVE LEAVES THE CONE AND TRAVELS OUT, rather than appearing where it
-                // will end up. That is what sound does, and it is also what makes a
-                // change of one step legible: a wave arriving at full radius is a shape
-                // switching on somewhere in the corner of your eye, where one moving
-                // outward from the speaker's mouth reads as the speaker doing something.
-                //
-                // Each has its own leg, so going from one wave to three sends two out
-                // together from where they belong rather than as one group. Turning down
-                // runs the same journey backwards, into the cone.
-                val out = waveOut[i - 1]
-                if (out <= 0.01f) continue
-                // Radius from the cone's mouth outward. Alpha with it, so a wave that has
-                // barely left is not a hard dot sitting on the speaker's lip.
-                val r = mh * (WAVE_FIRST + WAVE_STEP * (i - 1)) * out
-                closePaint.color = (extras.color and 0x00FFFFFF) or
-                    ((((extras.color ushr 24) and 0xFF) * out).toInt()
-                        .coerceIn(0, 255) shl 24)
-                scratch.set(originX - r, hy - r, originX + r, hy + r)
-                canvas.drawArc(scratch, -WAVE_SPREAD / 2f, WAVE_SPREAD, false, closePaint)
-            }
-            closePaint.strokeWidth = 0f
-        }
-        if (isMuted) {
-            // TWO strokes: a wider one in the panel's own background, then the slash
-            // itself inside it. The gap is what makes the line read as a cut THROUGH the
-            // speaker rather than a wire laid across it — the same trick the close
-            // button's X uses to look like missing material.
-            closePaint.style = Paint.Style.STROKE
-            closePaint.strokeCap = Paint.Cap.ROUND
-            val x0 = hx - speakerW / 2f - MUTE_SLASH
-            val y0 = hy + mh / 2f + MUTE_SLASH
-            val x1 = hx + speakerW / 2f + MUTE_SLASH
-            val y1 = hy - mh / 2f - MUTE_SLASH
-            closePaint.strokeWidth = MUTE_SLASH * 3f
-            closePaint.color = colorFor("bg", config.background or (0xFF shl 24))
-            canvas.drawLine(x0, y0, x1, y1, closePaint)
-            closePaint.strokeWidth = MUTE_SLASH
-            closePaint.color = extras.color
-            canvas.drawLine(x0, y0, x1, y1, closePaint)
-        }
-        canvas.restore()
-
-        // THE BUBBLE, OUTSIDE THE ROTATION. A circle does not need turning, and turning it
-        // costs something real: a pane is noted by mapping its square through the canvas's
-        // matrix, and the bounding box of a rotated square is up to half again as wide as
-        // the square. That was invisible while the bubble sat on the rotation's own pivot;
-        // centred anywhere else it would swing the glass off the speaker and breathe with
-        // the angle. Placed unrotated, it is simply a circle where the circle belongs.
-        // ON THE SCROLL, like the transport it sits beside. The speaker belongs to the
-        // media page and was the one control still switching on when the page arrived
-        // rather than coming in with it.
-        glassButton(
-            canvas, bubbleX, bubbleY, mh,
-            discH = maxOf(mh, need / DISC_RADIUS),
-            alpha = paging,
-        ) { }
-        canvas.restore()
-
         // Targets, and only once the page has arrived — the same rule the row follows.
         // A button that can be pressed while it is still fading in is a button in a place
         // it does not yet occupy.
         // And their targets go with them, from the first frame of the movement rather
         // than the last. A glyph on its way off the panel must not still answer.
-        if (paging >= 0.999f && lockOut <= 0.001f) {
+        if (interactivePage && lockOut <= 0.001f) {
             mediaStripPage = mediaPage
             mediaStrip = android.graphics.RectF(
                 centres.first() - MediaPage.TRANSPORT_GAP + dx, top + dy,
                 centres.last() + MediaPage.TRANSPORT_GAP + dx, top + gh + dy,
             )
             mediaCentres = centres.map { it + dx }
-            // The volume is a full-height strip down the right edge, and the position
-            // takes the open area to its left. They swapped places: the volume used to
-            // have the whole area and the position had nothing, which put the wide
-            // horizontal region on the control with no width to it and left a timeline
-            // with nowhere to be dragged.
-            //
-            // FULL HEIGHT, deliberately, and it is the one target here that ignores the
-            // notification push. There is no edge to find on the back of a phone, so the
-            // strip runs the whole way and spends its range over the middle 70% — see
-            // MediaPage.stripFraction. Starting it below a card would move the volume's
-            // ends every time a notification arrived.
-            volumeBar = android.graphics.RectF(
-                MediaPage.volumeStripLeft(Panel.WIDTH.toFloat()) + dx, dy,
-                Panel.WIDTH + dx, Panel.HEIGHT + dy,
-            )
             // The scrub area starts below whatever a notification is occupying, so a drag
             // meant for the position cannot begin on a card.
             scrubBar = android.graphics.RectF(
@@ -14089,31 +13487,10 @@ class RearDialView(context: Context) : View(context) {
                 MediaPage.volumeStripLeft(Panel.WIDTH.toFloat()) + dx,
                 MediaPage.dragAreaBottom() + dy,
             )
-            // Mute is a BUTTON again, not the whole area. Tap-anywhere-to-mute meant
-            // every stray touch on two thirds of the page silenced the music, which is
-            // the one thing on this panel you would not want to happen by accident.
-            //
-            // It sits just clear of the cutout at the speaker's own height, because the
-            // speaker itself is over camera glass with no digitizer behind it. Tracking
-            // the glyph's height is what keeps the two associated when they cannot share
-            // a position.
-            // NO drift correction on this one. `hy` comes from the ring's frame, which
-            // is the view's frame — the rings do not drift — so subtracting the drift
-            // again would walk the target away from the glyph it belongs to, in the
-            // opposite direction to the bug it was meant to fix.
-            muteButton = android.graphics.RectF(
-                Panel.CUTOUT_RIGHT.toFloat(),
-                hy - MediaPage.MUTE_TARGET_H / 2f,
-                Panel.CUTOUT_RIGHT + MediaPage.MUTE_TARGET_W,
-                hy + MediaPage.MUTE_TARGET_H / 2f,
-            )
-
         } else {
-            volumeBar = null
             scrubBar = null
-            muteButton = null
         }
-        if (m.playing) animating = true
+        if (m.playing && !aod) animating = true
     }
 
     /**
@@ -14256,7 +13633,7 @@ class RearDialView(context: Context) : View(context) {
         /** The column a line may scroll inside, or 0 to cut it short instead. */
         width: Float = 0f,
         animate: Boolean = true,
-        fitTravelT: Float? = null,
+        centerFitting: Boolean = false,
         fitCenterX: Float = clip.centerX(),
     ) {
         val state = rolls[key] ?: run {
@@ -14291,8 +13668,8 @@ class RearDialView(context: Context) : View(context) {
         // Each row of the wheel can itself be scrolling. The two clips nest: this one
         // is the line's band, the marquee's is the text column, and a long title being
         // replaced by another long title needs both at once.
-        state.leaving?.let { line(canvas, it, x, baseline + turn * height, width, clip, fitTravelT, fitCenterX) }
-        line(canvas, state.shown, x, baseline - (1f - turn) * height, width, clip, fitTravelT, fitCenterX)
+        state.leaving?.let { line(canvas, it, x, baseline + turn * height, width, clip, centerFitting, fitCenterX) }
+        line(canvas, state.shown, x, baseline - (1f - turn) * height, width, clip, centerFitting, fitCenterX)
         canvas.restore()
     }
 
@@ -14304,17 +13681,15 @@ class RearDialView(context: Context) : View(context) {
         baseline: Float,
         width: Float,
         band: android.graphics.RectF,
-        fitTravelT: Float? = null,
+        centerFitting: Boolean = false,
         fitCenterX: Float = band.centerX(),
     ) {
         val measured = extras.measureText(text)
-        if (fitTravelT != null && width > 0f) {
+        if (centerFitting && width > 0f) {
             val wasAlign = extras.textAlign
             if (measured <= width) {
                 extras.textAlign = Paint.Align.CENTER
-                val fromCx = nameHomeLeft + measured / 2f
-                val cx = fromCx + (fitCenterX - fromCx) * fitTravelT
-                canvas.drawText(text, cx, baseline, extras)
+                canvas.drawText(text, fitCenterX, baseline, extras)
             } else {
                 extras.textAlign = Paint.Align.LEFT
                 marquee(canvas, text, band.left, baseline, width, band)
@@ -14344,39 +13719,24 @@ class RearDialView(context: Context) : View(context) {
      * Generous on width — a rolling replacement can be wider than the text it replaces,
      * and a clip cut to the outgoing string would shave the incoming one.
      */
-    /**
-     * One line of the track's name, wherever along its travel it happens to be.
-     *
-     * ANCHORED THE WAY EACH END ANCHORS IT, and getting this wrong is what made the name
-     * shift about while it changed. A line that FITS is centred — which is what the media
-     * page has always done, and it matters for more than symmetry: the wheel draws the
-     * outgoing title and the incoming one at the same moment, and centring puts each on
-     * its own middle. Pinning them to a left edge computed from the incoming string's
-     * width drags the outgoing one sideways as the card grows, which is a layout shift
-     * with nothing behind it. A line that does NOT fit is left-aligned at the band's
-     * edge, because a marquee has to start somewhere definite.
-     *
-     * [t] runs 0 at the readout's row to 1 here. At 1 this is exactly what the page drew
-     * before there was any travel at all.
-     */
+    /** Center titles that fit and marquee longer titles inside the same band. */
     private fun line(
         canvas: Canvas,
         key: String,
         text: String,
-        t: Float,
         cx: Float,
         baseline: Float,
         size: Float,
         width: Float,
     ) {
-        val bandLeft = nameHomeLeft + ((cx - width / 2f) - nameHomeLeft) * t
+        val bandLeft = cx - width / 2f
         rolling(
             canvas, key, text, bandLeft, baseline,
             android.graphics.RectF(
                 bandLeft, baseline - size, bandLeft + width, baseline + size * 0.35f,
             ),
             width = width,
-            fitTravelT = t,
+            centerFitting = true,
             fitCenterX = cx,
         )
     }
@@ -14789,36 +14149,7 @@ class RearDialView(context: Context) : View(context) {
             a.radius + (b.radius - a.radius) * t,
         )
 
-    /**
-     * Where the record is, between its two pages.
-     *
-     * One disc, two destinations, interpolated. It is not two records cross-fading, and
-     * that is the point of the gesture: the object stays put under your finger while the
-     * readout slides off over the top of it, then settles into the middle of a page that
-     * is about the music. Cross-fading would make it a slide transition between screens,
-     * which is a different and much cheaper effect.
-     */
-    private fun discAt(paging: Float, notice: Float): MediaLayout.Disc {
-        // Where the cover sits on the READOUT page, which is the one thing the two styles
-        // genuinely differ about. The record is a panel-height object behind everything;
-        // the square is the row's own thumbnail, tucked in the corner beside the track
-        // name. Both then travel to the same place on the media page — which is what lets
-        // one piece of arithmetic carry either of them.
-        val readout =
-            if (config.mediaArt == MediaArt.VINYL) {
-                MediaLayout.vinyl(
-                    Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(),
-                    Panel.CUTOUT_RIGHT.toFloat(),
-                )
-            } else {
-                val half = MARK_H / 2f
-                MediaLayout.Disc(
-                    cx = CONTENT_EDGE + half,
-                    cy = Panel.HEIGHT - MARK_BOTTOM - half,
-                    radius = half,
-                )
-            }
-        if (paging <= 0.001f) return readout
+    private fun mediaDisc(notice: Float): MediaLayout.Disc {
         val contentLeft = Panel.CUTOUT_RIGHT.toFloat()
         aodContentLeft = contentLeft
         val cx = MediaPage.centreX(Panel.WIDTH.toFloat(), contentLeft)
@@ -14827,18 +14158,13 @@ class RearDialView(context: Context) : View(context) {
         // band the same way and by the same mechanism — the record already knows how to
         // be smaller when something is above it, so two things above it simply shrink it
         // twice and neither needs to know about the other.
-        val cardExtraPad = if (config.theme.isGlass || config.theme.isModernFlat) TRACK_PAD_Y else 0f
         val lockBottomShift = maxOf(
             0f,
             (MediaPage.STACK_TOP - MediaPage.DISC_GAP) -
-                (MediaPage.TITLE_BASELINE - lockLift() - typed(MediaPage.TITLE_SIZE) - cardExtraPad - 6f),
+                (MediaPage.TITLE_BASELINE - lockLift() - typed(MediaPage.TITLE_SIZE) - 6f),
         )
         val (pageCy, pageRadius) = MediaPage.disc(notice + lyricBand(notice), bottomShift = lockBottomShift)
-        return MediaLayout.Disc(
-            cx = readout.cx + (cx - readout.cx) * paging,
-            cy = readout.cy + (pageCy - readout.cy) * paging,
-            radius = readout.radius + (pageRadius - readout.radius) * paging,
-        )
+        return MediaLayout.Disc(cx, pageCy, pageRadius)
     }
 
     /**
@@ -15086,7 +14412,7 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private fun mediaRegion(mark: android.graphics.RectF) = android.graphics.RectF(
-        CONTENT_EDGE, mark.top, mediaRight(config.theme), mark.bottom,
+        CONTENT_EDGE, mark.top, (Panel.WIDTH - MARK_BOTTOM).toFloat(), mark.bottom,
     )
 
     /**
@@ -15097,7 +14423,7 @@ class RearDialView(context: Context) : View(context) {
      * room for the progress bar would have quietly stretched both.
      */
     private fun mediaClip(mark: android.graphics.RectF) = android.graphics.RectF(
-        CONTENT_EDGE, mark.top, mediaRight(config.theme),
+        CONTENT_EDGE, mark.top, (Panel.WIDTH - MARK_BOTTOM).toFloat(),
         // ROOM FOR THE PLAY BAR'S THUMB. The clip used to stop at the progress bar's own
         // bottom edge, which is right for a four-unit line and wrong for a thumb standing
         // proud of it — the lower half was cut off against a panel that had twenty units
@@ -15184,19 +14510,6 @@ class RearDialView(context: Context) : View(context) {
         // once, and the only honest way to say where it is on the panel is to ask. The
         // slide is then taken back off, because the destination wants the place the row
         // RESTS, not the place the scroll has already dragged it to.
-        transportPoints[0] = prev + gh * Glyphs.aspect(PanelIcons.PREV, config.theme) / 2f
-        transportPoints[2] = play + gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme) / 2f
-        transportPoints[4] = next + gh * Glyphs.aspect(PanelIcons.NEXT, config.theme) / 2f
-        transportPoints[1] = discCy
-        transportPoints[3] = discCy
-        transportPoints[5] = discCy
-        canvas.getMatrix().mapPoints(transportPoints)
-        transportHomeX[0] = transportPoints[0] - dxNow
-        transportHomeX[1] = transportPoints[2] - dxNow
-        transportHomeX[2] = transportPoints[4] - dxNow
-        transportHomeY = transportPoints[1] + pagedNow - dyNow
-        transportHomeH = gh
-        transportHomeKnown = true
 
         // AND THE ROW ONLY DRAWS THEM WHERE IT OWNS THEM. Off rest they belong to the
         // travelling set, which the media page draws — see drawMediaPage. Drawing both
@@ -15258,25 +14571,11 @@ class RearDialView(context: Context) : View(context) {
                 textLeft + w + ROW_CARD_PAD_X,
                 bottom,
             )
-            // Where this card rests, in the media page's space. See nameHomeCard.
-            nameHomeCard.set(cardRect)
-            canvas.getMatrix().mapRect(nameHomeCard)
-            nameHomeCard.offset(-dxNow, pagedNow - dyNow)
             if (pagingNow <= 0.001f) glassCard(canvas, cardRect, ROW_CARD_RADIUS)
         }
 
         // And where the two lines rest. Mapped, like the transport's, because this row is
         // drifting and pushed and slid all at once.
-        namePoints[0] = textLeft
-        namePoints[1] = baseline
-        namePoints[2] = textLeft
-        namePoints[3] = baseline + MediaLayout.LINE
-        canvas.getMatrix().mapPoints(namePoints)
-        nameHomeLeft = namePoints[0] - dxNow
-        nameHomeTitle = namePoints[1] + pagedNow - dyNow
-        nameHomeArtist = namePoints[3] + pagedNow - dyNow
-        nameHomeWidth = row.textWidth
-        nameHomeKnown = true
 
         // The same wheel the media page uses, for the same reason: a track changing is
         // news and should be seen changing. `rolling` hands each line to the marquee when
@@ -15292,7 +14591,6 @@ class RearDialView(context: Context) : View(context) {
         extras.textSize = typed(MediaLayout.TEXT_SIZE)
         extras.color = colorFor("media:title", config.mediaTitleTint)
         // Only where the row owns them. Off rest the name belongs to the travelling copy
-        // the media page draws — see nameHomeCard.
         if (pagingNow <= 0.001f) rolling(
             canvas, "row:title", rowTitle, textLeft, baseline,
             android.graphics.RectF(
@@ -15352,40 +14650,8 @@ class RearDialView(context: Context) : View(context) {
         mediaCentres = row.centres.map { it + dx }
     }
 
-    /**
-     * The cover, decoded once and cached against the file's identity.
-     *
-     * Same trick and same reason as [customArt]: there is ONE cover file and it is
-     * overwritten in place, so the path never changes and caching on the path alone
-     * would pin the first album forever. Keyed on size and modification time instead,
-     * which is what actually changes when a track does.
-     */
-    private fun coverArt(path: String): android.graphics.Bitmap? {
-        if (path.isEmpty()) return null
-        val file = java.io.File(path)
-        val key = "$path:${file.lastModified()}:${file.length()}"
-        if (key != coverKey) {
-            coverKey = key
-            val decoded = try {
-                android.graphics.BitmapFactory.decodeFile(path)
-            } catch (_: Exception) {
-                null
-            }
-            // Decode first, release after, and only on success — a failed decode must
-            // not destroy the image a draw in flight is still holding.
-            if (decoded != null) {
-                // NOT recycled. The bitmap being replaced may be the one a departing
-                // cover is still drawing — recycling it would draw from freed memory,
-                // and a cover animation is not worth a crash. Letting the collector have
-                // it is a 140-pixel PNG's worth of patience.
-                coverBitmap = decoded
-            }
-        }
-        return coverBitmap
-    }
-
-    private var coverKey: String? = null
-    private var coverBitmap: android.graphics.Bitmap? = null
+    private val covers = MediaCoverCache()
+    private fun coverArt(path: String) = covers.read(path)
 
     /** ACRNM maker's mark, or the user's image. White mask, tinted at draw time — never
      *  edit the drawable. */
@@ -15536,6 +14802,65 @@ class RearDialView(context: Context) : View(context) {
      * which also covers the front screen's preview, where there is no recording canvas to
      * draw a node into at all.
      */
+    private val mediaBackdrop = MediaBackdrop()
+    private val mediaHomeBlur = android.graphics.RenderNode("media-home-blur")
+    private val mediaHomeDim = Paint()
+    private var mediaHomeBlurValid = false
+    private var mediaHomeBlurConfig: PanelConfig? = null
+    private var mediaHomeBlurFade = -1f
+    private val mediaContrast = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val mediaIcon = MediaIconPainter()
+
+    private fun mediaBackgroundArtwork(): android.graphics.Bitmap? {
+        val current = media ?: return null
+        if (!config.mediaColorBackground || renderingStaticClockPreview ||
+            previewForceClock || backdropFade(frameNowMs) >= .999f
+        ) return null
+        return sleeveArt(current)
+    }
+
+    private fun drawMediaGround(canvas: Canvas, progress: Float, alpha: Float) {
+        val fade = backdropFade(frameNowMs)
+        val art = if (alpha > .004f) mediaBackgroundArtwork() else null
+        val motionFrameMs = if (media?.playing == true && !aod && !ambient) frameNowMs else 0L
+        val pauseBlend = ease("media:glow-paused", if (media?.playing == true) 0f else 1f, 260f)
+        if (art != null && alpha >= .999f && mediaBackdrop.draw(canvas, art, fade, motionFrameMs, pauseBlend = pauseBlend)) return
+        if (alpha < .999f || !canvas.isHardwareAccelerated) drawActiveMainScreenBackground(canvas, fade)
+        if (canvas.isHardwareAccelerated) {
+            // Reuse a low-resolution blur of the wallpaper throughout the gesture.
+            // Crossfading it avoids changing buffer sizes and blur radii during a swipe.
+            if (!mediaHomeBlurValid || mediaHomeBlurConfig !== config || mediaHomeBlurFade != fade ||
+                (alpha >= .999f && isActiveMainBackgroundAnimated()) ||
+                !mediaHomeBlur.hasDisplayList()
+            ) {
+                val w = (Panel.WIDTH + 3) / 4
+                val h = (Panel.HEIGHT + 3) / 4
+                mediaHomeBlur.setPosition(0, 0, w, h)
+                val into = mediaHomeBlur.beginRecording(w, h)
+                try {
+                    into.scale(.25f, .25f)
+                    drawActiveMainScreenBackground(into, fade)
+                } finally {
+                    mediaHomeBlur.endRecording()
+                }
+                mediaHomeBlur.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(
+                    WIDGETS_BG_BLUR * .25f, WIDGETS_BG_BLUR * .25f, android.graphics.Shader.TileMode.CLAMP,
+                ))
+                mediaHomeBlurValid = true
+                mediaHomeBlurConfig = config
+                mediaHomeBlurFade = fade
+            }
+            mediaHomeBlur.alpha = Tween.easeInOut(progress)
+            val saved = canvas.save()
+            canvas.scale(4f, 4f)
+            canvas.drawRenderNode(mediaHomeBlur)
+            canvas.restoreToCount(saved)
+        }
+        mediaHomeDim.color = ((alpha * WIDGETS_BG_DIM * (1f - fade) * 255f).toInt().coerceIn(0, 255)) shl 24
+        canvas.drawRect(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat(), mediaHomeDim)
+        if (art != null) mediaBackdrop.draw(canvas, art, fade, motionFrameMs, opacity = alpha, pauseBlend = pauseBlend)
+    }
+
     private fun drawWeatheredGround(canvas: Canvas) {
         val keep = 1f - backdropFade(frameNowMs)
         if (weatherReady && keep > 0.001f) {
@@ -16272,14 +15597,15 @@ class RearDialView(context: Context) : View(context) {
             return
         }
         // Asked as the demo starts, so the sheet is there before the media page comes round.
-        fetchDemoLyrics()
+        if (config.showMedia && config.showLyrics) fetchDemoLyrics()
         // A demo that lets the display doze halfway through a take is not a demo.
         animating = true
         keepAwakeFor()
         val index = demoSegments.indexOf(step)
         if (index == demoStep) return
         demoStep = index
-        pager.settleTo(step.page, frameNowMs)
+        // Demo steps use logical page IDs. The media page is now above the clock.
+        pager.settleTo(if (step.page == PAGE_MEDIA && config.showMedia) mediaPage else clockPage, frameNowMs)
         // Fired on ENTERING the segment only, or the cell would restart every frame and
         // never fill.
         if (step.charge) showCharging(DEMO_CHARGE)
@@ -16495,10 +15821,8 @@ class RearDialView(context: Context) : View(context) {
          * tight all round. This is the middle, and it is air rather than waste because the
          * bubble is centred on what it holds now.
          */
-        private const val SPEAKER_BUBBLE_ROOM = 1.40f
 
         /** Air between the outermost wave and the glass holding it. */
-        private const val SPEAKER_WAVE_MARGIN = 0.12f
 
         /**
          * How long the record takes to swing from one side of its shake to the other.
@@ -16608,39 +15932,8 @@ class RearDialView(context: Context) : View(context) {
          */
         private const val CLOSE_CY = MARK_BOTTOM + CLOSE_R
 
-        /** Camera button height in panel units; its width follows the glyph's aspect. */
-        private const val CAMERA_H = 30f
-        /** on the clock page with no readout: the column in the rings' bay the camera sits on, and the controller under it */
         private const val RING_BAY_X = 330f
         private const val CORNER_BUTTON_GAP = 16f
-
-        /**
-         * The media row's right edge: where the camera button starts, less a gap.
-         *
-         * NOT the bar column's right edge, which is where it used to stop. The row is
-         * three things side by side and the bars are one thing; stopping the row where
-         * the bars stop left 80 units of empty panel between it and the camera while the
-         * track title was being clipped at thirteen characters.
-         *
-         * Derived from the camera's own placement rather than measured against it, so
-         * the two cannot drift apart. Held whether or not the camera is drawn — a row
-         * whose width depended on another switch would resize when that was toggled.
-         */
-        private fun mediaRight(theme: com.newrearui.launcher.data.PanelTheme): Float {
-            val bottom = (Panel.HEIGHT - MARK_BOTTOM - MARK_H / 2f) + CAMERA_H / 2f
-            val right = Panel.WIDTH - (Panel.HEIGHT - bottom)
-            return right - CAMERA_H * Glyphs.aspect(PanelIcons.CAMERA, theme) - MEDIA_CAMERA_GAP
-        }
-
-        /**
-         * Between the last transport button and the camera.
-         *
-         * WIDER than the gap inside the row, deliberately, and this is the one place the
-         * even spacing does not apply. The camera is not part of the player — it opens
-         * another app — and at the row's own spacing it read as a fourth transport
-         * button. The three belong together; this says the next thing does not.
-         */
-        private const val MEDIA_CAMERA_GAP = 44f
 
         /**
          * How far outside the drawn glyph a touch still counts.
@@ -16848,26 +16141,10 @@ class RearDialView(context: Context) : View(context) {
 
         /** The stroke through a muted speaker. */
         /** The waves beside the cone, as fractions of the glyph's height. */
-        private const val WAVE_FIRST = 0.34f
-        private const val WAVE_STEP = 0.24f
-        private const val WAVE_STROKE = 0.09f
 
         /** How much of each circle is drawn, in degrees, centred on straight out. */
-        private const val WAVE_SPREAD = 108f
 
         /** The most the speaker ever shows — see MediaPage.volumeWaves. */
-        private const val WAVE_MAX = 3
-
-        /**
-         * How long a wave takes to travel out of the cone, or back into it.
-         *
-         * Quick. This is feedback on a control being turned, not an event: a drag across
-         * the volume strip crosses both thresholds in well under a second, and a wave
-         * still ambling outward while the next one leaves would read as lag.
-         */
-        private const val WAVE_MS = 220f
-
-        private const val MUTE_SLASH = 2.5f
 
         /** How far outside the volume column a touch still counts. It is 10 units wide
          *  and this is the back of a phone. */
@@ -16911,7 +16188,6 @@ class RearDialView(context: Context) : View(context) {
          */
         private const val VINYL_BODY_ALPHA = 0xC4
 
-        /** The cover on the label, held back so the buttons over it stay findable. */
         /** How far the empty part of the battery is held back. See the battery block. */
         private const val BATTERY_SHELL_ALPHA = 0x59
 
@@ -17119,7 +16395,6 @@ class RearDialView(context: Context) : View(context) {
 
         /** And inside the one behind a track's name. */
         private const val TRACK_PAD_X = 14f
-        private const val TRACK_PAD_Y = 8f
 
         /** And inside the readout row's smaller one. */
         private const val ROW_CARD_PAD_X = 10f
@@ -17180,7 +16455,6 @@ class RearDialView(context: Context) : View(context) {
          * above something rather than floating on nothing; little enough that the clock
          * and the date have plain background under them.
          */
-        private const val VINYL_PEEK = 0.15f
 
         /** Long enough that the playback ring is visibly part-way round, not near an end. */
         /** Bladee's "Apple" as LRCLIB has it: 1:44. */

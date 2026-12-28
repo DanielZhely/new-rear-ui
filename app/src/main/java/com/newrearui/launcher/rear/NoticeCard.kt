@@ -53,6 +53,7 @@ private val icon: (String) -> Bitmap?,
     private var backdropLuminance: FloatArray? = null
     private var backdropMean = 0.5f
     private var backdropLocal = false
+    private var backdropBlend = 1f
     private val sampleRect = RectF()
     private val panelMatrix = android.graphics.Matrix()
     private var scaleX = 1f
@@ -67,8 +68,10 @@ private val icon: (String) -> Bitmap?,
         scaleY: Float = 1f,
         style: GlassStyle? = null,
         local: Boolean = false,
+        backdropBlend: Float = 1f,
     ) {
         this.backdrop = backdrop
+        this.backdropBlend = backdropBlend
         this.backdropLuminance = luminance
         this.backdropMean = meanLuminance
         this.backdropLocal = local
@@ -245,17 +248,28 @@ private val icon: (String) -> Bitmap?,
             canvas.saveLayerAlpha(rect.left - 8f, rect.top - 8f, rect.right + 8f, rect.bottom + 8f, (255 * alpha).toInt().coerceIn(0, 255))
         } else -1
         val drawn = try {
-            glass.drawPane(
-                canvas,
-                rect,
-                radius,
-                tint,
-                shape = shape,
-                rim = true,
-                source = backdrop,
-                local = backdropLocal,
-                radii = radii,
-            )
+            val source = backdrop
+            val blending = source != null && backdropBlend < .999f && canvas.isHardwareAccelerated
+            if (blending) {
+                glass.drawPane(canvas, rect, radius, tint, shape, source = null, radii = radii)
+            }
+            val blendLayer = if (blending) {
+                canvas.saveLayerAlpha(rect, (backdropBlend * 255f).toInt())
+            } else -1
+            try {
+                glass.drawPane(
+                    canvas,
+                    rect,
+                    radius,
+                    tint,
+                    shape = shape,
+                    source = source,
+                    local = backdropLocal,
+                    radii = radii,
+                )
+            } finally {
+                if (blendLayer >= 0) canvas.restoreToCount(blendLayer)
+            }
         } finally {
             if (layer >= 0) canvas.restoreToCount(layer)
         }

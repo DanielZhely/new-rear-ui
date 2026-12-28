@@ -48,7 +48,10 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             painter.appNameInk = value.portalAppNameColor
             painter.face = PanelType.face(resources, value.theme, value.font)
             painter.domeScale = value.domeScale
-            if (domeTurnOff) domePose = com.newrearui.launcher.rear.PortalDome.Pose(0f, 0f)
+            if (domeTurnOff) {
+                draggingDome = false
+                domePose = com.newrearui.launcher.rear.PortalDome.Pose(0f, 0f)
+            }
             invalidate()
         }
 
@@ -80,9 +83,11 @@ internal class PortalSheetPreview(context: Context) : View(context) {
 
     /** The pinned apps as the back has them (PortalAppsLoader.shown), in grid order. */
     fun apps(labels: List<String>, icons: List<Bitmap?>, pinnedCount: Int) {
+        val pinned = pinnedCount.coerceIn(0, labels.size)
+        if (this.labels.size != labels.size || this.pinnedCount != pinned) laid = null
         this.labels = labels
         this.icons = icons
-        this.pinnedCount = pinnedCount.coerceIn(0, labels.size)
+        this.pinnedCount = pinned
         invalidate()
     }
 
@@ -100,7 +105,8 @@ internal class PortalSheetPreview(context: Context) : View(context) {
 
     /** The last layout and what it was made for, so a frame of the border does not lay the sheet out again. */
     private var laid: PortalSheet.Layout? = null
-    private var laidFor: Triple<PortalGrid, Int, Int>? = null
+    private val sampleDpi = PortalSheetPainter.SliderLook(0.45f, "380 dpi")
+    private val sampleWidth = PortalSheetPainter.SliderLook(0.6f, "Compact")
 
     override fun onDraw(canvas: Canvas) {
         val w = Panel.WIDTH.toFloat(); val h = Panel.HEIGHT.toFloat()
@@ -109,14 +115,12 @@ internal class PortalSheetPreview(context: Context) : View(context) {
         dim.alpha = Math.round(dimAlpha * progress)
         canvas.drawRect(0f, 0f, w, h, dim)
         dim.alpha = dimAlpha
-        val key = Triple(com.newrearui.launcher.data.PortalGrid.R3C3, labels.size, pinnedCount)
-        val layout = laid?.takeIf { laidFor == key }
-            ?: PortalSheet.layout(
-                key.first, key.second,
-                guestOnTop = if (showGuestControls) true else null,
-                lensRight = rear.cutoutPx.toFloat(),
-                pinnedCount = key.third,
-            ).also { laid = it; laidFor = key }
+        val layout = laid ?: PortalSheet.layout(
+            PortalGrid.R3C3, labels.size,
+            guestOnTop = if (showGuestControls) true else null,
+            lensRight = rear.cutoutPx.toFloat(),
+            pinnedCount = pinnedCount,
+        ).also { laid = it }
         painter.dome = if (config.portalDome) domePose else null
         painter.domeScale = config.domeScale
         painter.draw(
@@ -128,9 +132,9 @@ internal class PortalSheetPreview(context: Context) : View(context) {
             icons = icons,
             labels = labels,
             guestOnTop = showGuestControls,
-            slider = if (showGuestControls) PortalSheetPainter.SliderLook(0.45f, "380 dpi") else null,
+            slider = if (showGuestControls) sampleDpi else null,
             names = config.portalAppNames,
-            width = if (showGuestControls) PortalSheetPainter.SliderLook(0.6f, "Compact") else null,
+            width = if (showGuestControls) sampleWidth else null,
         )
         if (painter.isNamesAnimating) postInvalidateOnAnimation()
     }

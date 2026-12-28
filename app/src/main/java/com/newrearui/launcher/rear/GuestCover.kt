@@ -51,8 +51,13 @@ internal class GuestCover private constructor(
 ) {
 
     /** [dx] px across (negative left), at [alpha], in one transaction; quiet once the layer is gone. */
-    fun place(dx: Float, alpha: Float) {
-        runCatching { SurfaceControl.Transaction().use { it.setPosition(layer, dx, 0f).setAlpha(layer, alpha).apply() } }
+    fun place(dx: Float, alpha: Float, vsyncId: Long = 0L) {
+        runCatching {
+            SurfaceControl.Transaction().use {
+                if (vsyncId > 0) it.setFrameTimeline(vsyncId)
+                it.setPosition(layer, dx, 0f).setAlpha(layer, alpha).apply()
+            }
+        }
     }
 
     /** Off the rear, and everything let go. */
@@ -79,7 +84,10 @@ internal class GuestCover private constructor(
          * content in it, or no trusted layer — nothing left behind then. The layer is [rear]'s
          * whole size, so a picture drawn into it (the screencap's) is not cut to the 17 Pro's.
          */
-        fun up(layerStack: Int, rear: RearGeometry, displayId: Int, leaveOut: SurfaceControl?, screencap: () -> Bitmap?): GuestCover? {
+        fun up(
+            layerStack: Int, rear: RearGeometry, displayId: Int, leaveOut: SurfaceControl?,
+            showImmediately: Boolean = true, screencap: () -> Bitmap?,
+        ): GuestCover? {
             // The frame's layer held for the capture (ShellLayer.lease): its thread may let it go.
             val shot = runCatching { ShellLayer.lease(listOf(leaveOut)) { RearCapture.capture(displayId, it) } }
                 .onFailure { once("no in-process capture (${(it.cause ?: it).javaClass.simpleName}: ${(it.cause ?: it).message}); screencap instead") }
@@ -91,17 +99,20 @@ internal class GuestCover private constructor(
             }
             val picture = if (shot == null) runCatching { screencap() }.getOrNull() else null
             if (shot == null && picture == null) { once("no picture of the rear — guests arrive uncovered"); return null }
-            return make(layerStack, rear, shot, picture, frameLeftOut = shot?.leftOut == true)
+            return make(layerStack, rear, shot, picture, frameLeftOut = shot?.leftOut == true, showImmediately)
         }
 
         /**
          * [picture], [rear]'s whole size (taken over: recycled here), as a cover. The frame is not
          * in it. Null, nothing left behind, where there can be none.
          */
-        fun ofPicture(layerStack: Int, rear: RearGeometry, picture: Bitmap): GuestCover? =
-            make(layerStack, rear, null, picture, frameLeftOut = true)
+        fun ofPicture(layerStack: Int, rear: RearGeometry, picture: Bitmap, showImmediately: Boolean = true): GuestCover? =
+            make(layerStack, rear, null, picture, frameLeftOut = true, showImmediately)
 
-        private fun make(layerStack: Int, rear: RearGeometry, shot: RearCapture.Shot?, picture: Bitmap?, frameLeftOut: Boolean): GuestCover? {
+        private fun make(
+            layerStack: Int, rear: RearGeometry, shot: RearCapture.Shot?, picture: Bitmap?,
+            frameLeftOut: Boolean, showImmediately: Boolean,
+        ): GuestCover? {
             var layer: SurfaceControl? = null
             try {
                 layer = ShellLayer.create(
@@ -121,10 +132,13 @@ internal class GuestCover private constructor(
                     }
                 }
                 val committed = CountDownLatch(1)
-                t.addTransactionCommittedListener({ it.run() }) { committed.countDown() }
-                t.setVisibility(layer, true).apply()
+                if (showImmediately) {
+                    t.addTransactionCommittedListener({ it.run() }) { committed.countDown() }
+                    t.setVisibility(layer, true)
+                }
+                t.apply()
                 t.close()
-                committed.await(COMMIT_WAIT_MS, TimeUnit.MILLISECONDS)
+                if (showImmediately) committed.await(COMMIT_WAIT_MS, TimeUnit.MILLISECONDS)
                 return GuestCover(layer, shot?.buffer, frameLeftOut)
             } catch (e: Throwable) {
                 if (e is ShellLayer.Untrusted) once("no trusted overlay (${e.message}) — guests arrive uncovered")

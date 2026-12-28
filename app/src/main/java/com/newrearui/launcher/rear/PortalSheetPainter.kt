@@ -1,5 +1,7 @@
 package com.newrearui.launcher.rear
 
+import androidx.core.graphics.withRotation
+
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.LinearGradient
@@ -268,6 +270,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         keypad: PortalSheet.Keypad? = null,
         grid: PortalSheet.PatternGrid? = null,
         keyboard: PortalSheet.Keyboard? = null,
+        rotation: Int = 0,
     ) {
         val arrived = Arrival.of(progress)
         if (arrived <= 0.004f) return
@@ -315,6 +318,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             }
             val t = layout.toggle
             if (t != null && !keepRightHidden && scroll > 0.5f && t.row.top + dy < h) drawToggle(canvas, t, dy, g, keepRight, pressed)
+            if (scroll > .5f) layout.rotations.forEachIndexed { index, box ->
+                if (box.top + dy < h) drawRotation(canvas, box, dy, g, index, rotation, pressed)
+            }
         } finally {
             canvas.restoreToCount(saved)
         }
@@ -322,7 +328,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
 
     /** A joined-line up arrow marks the hidden per-app DPI and width controls. */
     private fun drawSliderHint(canvas: Canvas, centerX: Float, dy: Float, scroll: Float) {
-        val label = "SWIPE UP FOR DPI + WIDTH"
+        val label = "SWIPE UP FOR DPI, WIDTH + ROTATION"
         val oldSize = text.textSize
         val oldColor = text.color
         val oldAlign = text.textAlign
@@ -1121,6 +1127,37 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
      * ORIGINAL: square, the panel's TRACK, its green when on, the thumb its green off and its
      * ground on.
      */
+    private fun drawRotation(canvas: Canvas, b: PortalSheet.Box, dy: Float, g: Float, index: Int, rotation: Int, pressed: Int) {
+        grown(canvas, b.centerX, b.centerY + dy, g) {
+            buttonRect.set(b.left, b.top + dy, b.right, b.bottom + dy)
+            val selected = rotation == index
+            drawButton(canvas, buttonRect, if (pressed == PRESS_ROTATION + index) .5f else 0f, false,
+                elementKey = GlassElementKey.PORTAL_SLIDER)
+            val cx = b.centerX
+            val cy = b.centerY + dy
+            val oldSize = text.textSize
+            text.textSize = oldSize.coerceAtMost(25f)
+            canvas.drawText(ROTATION_LABELS[index], cx + 12f, cy - (text.ascent() + text.descent()) / 2f, text)
+            text.textSize = oldSize
+            val arrow = cx - 32f
+            markPaint.style = Paint.Style.STROKE
+            markPaint.strokeCap = Paint.Cap.ROUND
+            markPaint.strokeWidth = 3.2f
+            markPaint.color = ink
+            canvas.withRotation(90f * index, arrow, cy) {
+                drawLine(arrow, cy + 9f, arrow, cy - 9f, markPaint)
+                drawLine(arrow - 7f, cy - 2f, arrow, cy - 9f, markPaint)
+                drawLine(arrow + 7f, cy - 2f, arrow, cy - 9f, markPaint)
+            }
+            if (selected) {
+                markPaint.color = if (theme.isModernFlat) RearThemeLook.accent(theme, palette) else GlassControlColors.DPI
+                val radius = b.height * RearThemeLook.tileCorner(theme)
+                buttonRect.inset(1.6f, 1.6f)
+                canvas.drawRoundRect(buttonRect, radius, radius, markPaint)
+            }
+        }
+    }
+
     private fun drawToggle(canvas: Canvas, t: PortalSheet.Toggle, dy: Float, g: Float, on: Boolean, pressed: Int) {
         grown(canvas, t.row.centerX, t.row.centerY + dy, g) {
             buttonRect.set(t.row.left, t.row.top + dy, t.row.right, t.row.bottom + dy)
@@ -1327,6 +1364,8 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         const val PRESS_THUMB = 11
         /** [draw]'s pressed: "Keep right of the cameras"'s row. */
         const val PRESS_TOGGLE = 12
+        const val PRESS_ROTATION = 15
+        private val ROTATION_LABELS = arrayOf("0°", "90°", "180°", "270°")
         /** [pressed] for the middle-left lock dismiss circle with an X. */
         const val PRESS_LOCK_CLOSE = 99
         /** [pressed] for the lock's key i: this plus i. */

@@ -131,11 +131,21 @@ internal class FaceScan(
             val frame = if (degrees == 0) raw else Bitmap.createBitmap(
                 raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(degrees.toFloat()) }, true,
             ).also { if (it !== raw) raw.recycle() }
+            var releaseHere = true
             try {
-                val faces = Tasks.await(detector.process(InputImage.fromBitmap(frame, 0)), 3, TimeUnit.SECONDS)
+                val detection = detector.process(InputImage.fromBitmap(frame, 0))
+                val faces = try {
+                    Tasks.await(detection, 3, TimeUnit.SECONDS)
+                } finally {
+                    // A timed-out wait doesn't stop the detector. It can still read this bitmap.
+                    if (!detection.isComplete) {
+                        releaseHere = false
+                        detection.addOnCompleteListener(app.mainExecutor) { frame.recycle() }
+                    }
+                }
                 if (!stopped) challenge?.frame(frame, faces, timestamp, engine, ::hint, ::complete)
             } finally {
-                frame.recycle()
+                if (releaseHere) frame.recycle()
             }
         } catch (e: Throwable) {
             failed(e, FaceHint.ERROR)

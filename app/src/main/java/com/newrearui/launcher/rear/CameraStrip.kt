@@ -62,7 +62,7 @@ class CameraStrip(
     @Volatile private var volumeRevealRequested = false
     @Volatile private var stripBackground = false
     @Volatile private var fallbackAccent: Int = CameraStripVolume.DARK_FALLBACK_COLOR
-    /** Visual style of the curved volume bar: real Glass (when theme.isGlass && glassEnabled) or Material You. */
+    /** The bar color follows the theme independently of drawer control styling. */
     @Volatile private var useGlassBar = true
     @Volatile private var currentGlassStyle: GlassStyle? = null
     @Volatile private var currentMaterial: MaterialYouPalette = MaterialYouPalette()
@@ -82,10 +82,9 @@ class CameraStrip(
         theme: PanelTheme,
         glassStyle: GlassStyle?,
         materialYou: MaterialYouPalette,
-        glassEnabled: Boolean,
         panelAccent: Int = fallbackAccent,
     ) {
-        val nextGlass = theme.isGlass && glassEnabled
+        val nextGlass = theme.isGlass
         if (nextGlass != useGlassBar || glassStyle != currentGlassStyle ||
             materialYou != currentMaterial || panelAccent != fallbackAccent
         ) {
@@ -101,6 +100,7 @@ class CameraStrip(
     fun setStripBackground(enabled: Boolean) {
         if (stripBackground != enabled) {
             stripBackground = enabled
+            if (!enabled) keyboardTop = null
             styleVersion++
         }
     }
@@ -124,7 +124,10 @@ class CameraStrip(
     fun show(color: Int?) {
         color?.let { target = it; poke() }
         fade.show(now())
-        if (thread?.isAlive == true) return
+        if (thread?.isAlive == true) {
+            wakeWorker()
+            return
+        }
         if (failedAt != 0L && System.nanoTime() - failedAt < RETRY_NS) return
         val myGen = ++gen
         thread = Thread({ run(myGen) }, "portal-strip").apply { isDaemon = true; start() }
@@ -132,7 +135,16 @@ class CameraStrip(
 
     /** Fades out; gone once faded. */
     @Synchronized
-    fun hide() = fade.hide(now())
+    fun hide() {
+        fade.hide(now())
+        volumeDragging = false
+        volumeRevealRequested = false
+        resetVolume.set(true)
+        wakeWorker()
+    }
+
+    private val resetVolume = java.util.concurrent.atomic.AtomicBoolean(true)
+    private fun wakeWorker() = java.util.concurrent.locks.LockSupport.unpark(thread)
 
     /** Around [app] from the next frame (GuestShape.appOnRear), or the whole area for null. Any thread. */
     fun follow(app: GuestShape.Bounds?) { this.app = app }
@@ -146,6 +158,7 @@ class CameraStrip(
         volumeTarget = fraction.coerceIn(0f, 1f)
         if (reveal) volumeRevealRequested = true
         volumePoked = true
+        wakeWorker()
     }
 
     /** Mark whether the user is actively dragging the camera-strip volume bar. Any thread. */
@@ -155,14 +168,14 @@ class CameraStrip(
             volumeRevealRequested = true
             volumePoked = true
         }
+        wakeWorker()
     }
 
-    /** Request an immediate volume re-read on the next frame (revealing if [revealIfChanged]). Any thread. */
-    fun pokeVolume(revealIfChanged: Boolean = true) {
-        if (!revealIfChanged) volume()?.let { lastPolledExternal = it.coerceIn(0f, 1f) }
+    /** Wake the sampler without doing an audio binder call on the caller's thread. */
+    fun pokeVolume() {
         volumePoked = true
+        wakeWorker()
     }
-    @Volatile private var lastPolledExternal: Float? = null
 
     /** How far the sheet is open: while it is open at all, no samples. Any thread. */
     fun sheetOpen(progress: Float) { sheet = progress }
@@ -190,9 +203,7 @@ class CameraStrip(
             val ease = StripColor.Ease()
             val volEase = CameraStripVolume.Ease(CameraStripVolume.EASE_MS)
             val visEase = CameraStripVolume.Ease(VIS_EASE_MS)
-            volume()?.let { volumeTarget = it.coerceIn(0f, 1f) }
-            var lastSeenVol = lastPolledExternal ?: volumeTarget
-            lastPolledExternal = null
+            var lastSeenVol: Float? = null
             var volShownUntil = 0L
             var ignorePollUntil = 0L
             var wasDragging = false
@@ -244,6 +255,15 @@ class CameraStrip(
                 val level = level(myGen) ?: break
                 val now = now()
                 val showStripBg = stripBackground && !dark
+                if (resetVolume.getAndSet(false)) {
+                    // A quick sleep/wake can reuse this thread before the fade completes.
+                    lastSeenVol = null
+                    volShownUntil = 0L
+                    ignorePollUntil = 0L
+                    wasDragging = false
+                    nextVolume = now
+                    visEase.at(0f, now, immediate = true)
+                }
                 // A poke brings the next sample forward to a quick one.
                 if (poked) { poked = false; pace.poke(); nextSample = minOf(nextSample, now + StripColor.FAST_MS) }
                 if (volumePoked) { volumePoked = false; nextVolume = now }
@@ -284,14 +304,11 @@ class CameraStrip(
                 } else if (now >= nextVolume && wanted() && !dark && now >= ignorePollUntil) {
                     volume()?.let { read ->
                         val clamped = read.coerceIn(0f, 1f)
-                        lastPolledExternal?.let { seeded ->
-                            lastSeenVol = seeded
-                            lastPolledExternal = null
-                        }
-                        if (abs(clamped - lastSeenVol) > 0.002f) {
+                        val previous = lastSeenVol
+                        if (previous == null || abs(clamped - previous) > 0.002f) {
                             lastSeenVol = clamped
-                            volumeTarget = clamped
-                            volShownUntil = now + VOLUME_HOLD_MS
+                            if (!volumeDragging && !volumeRevealRequested) volumeTarget = clamped
+                            if (previous != null) volShownUntil = now + VOLUME_HOLD_MS
                         }
                     }
                     nextVolume = now + VOLUME_POLL_MS
@@ -409,7 +426,8 @@ class CameraStrip(
                 val backgroundDue = if (showStripBg && sheet <= 0f) minOf(nextSample, nextKeyboard) else Long.MAX_VALUE
                 val volumeDue = if (!dark) maxOf(nextVolume, ignorePollUntil) else Long.MAX_VALUE
                 val nextPoll = minOf(backgroundDue, volumeDue, nextHide)
-                Thread.sleep(if (busy) FRAME_MS else minOf(IDLE_MS, maxOf(nextPoll - now(), 1L)))
+                if (busy) Thread.sleep(FRAME_MS)
+                else java.util.concurrent.locks.LockSupport.parkNanos(minOf(IDLE_MS, maxOf(nextPoll - now(), 1L)) * 1_000_000L)
             }
         } catch (_: InterruptedException) {
         } catch (e: ShellLayer.Untrusted) {

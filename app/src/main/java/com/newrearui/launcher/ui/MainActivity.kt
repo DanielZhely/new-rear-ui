@@ -24,6 +24,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withResumed
 import com.newrearui.launcher.Panel
 import com.newrearui.launcher.data.ArtConfig
 import com.newrearui.launcher.data.ArtImport
@@ -35,7 +36,6 @@ import com.newrearui.launcher.data.PanelConfig
 import com.newrearui.launcher.data.PanelFont
 import com.newrearui.launcher.data.PanelTheme
 import com.newrearui.launcher.data.PortalApps
-import com.newrearui.launcher.data.StatePayload
 import com.newrearui.launcher.rear.WidgetId
 import com.newrearui.launcher.rear.Parallax
 import com.newrearui.launcher.rear.RearActivity
@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
     internal val uiShowLabel = mutableStateOf("Show on the back")
     internal val uiHasNotificationAccess = mutableStateOf(false)
     internal val uiFaceEnrolled = mutableStateOf(false)
+    internal val uiFaceCameraAllowed = mutableStateOf(false)
     internal val uiGeocodingPlace = mutableStateOf(false)
     internal val uiPreviewWidgetsAod = mutableStateOf(false)
     internal val uiPreviewWidgetIndex = mutableStateOf(0)
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
     internal val uiUpdateState = mutableStateOf(UpdateCheck.State())
 
     private var previewView: PanelPreviewView? = null
+    private var previewBound = false
     private var currentTab = TAB_GENERAL
     private var panelHidden = false
     private var stopWatchingConfig: (() -> Unit)? = null
@@ -115,6 +117,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val target = savedInstanceState?.getString("fontWidgetTarget")
+        pendingImportTargetWidget = WidgetId.entries.firstOrNull { it.name == target }
+        pendingImportForMiFitness = savedInstanceState?.getBoolean("fontFitnessTarget") == true
         uiConfigState.value = loadConfig()
         uiHasNotificationAccess.value = Setup.notificationAccess(this)
         uiUpdateState.value = UpdateCheck.state(this)
@@ -128,6 +133,12 @@ class MainActivity : ComponentActivity() {
 
         bindPreview()
         refreshStatus()
+        val saved = uiConfigState.value
+        if (savedInstanceState?.getBoolean("geocoding") == true &&
+            !saved.weatherUseDevice && saved.weatherPlace.isNotBlank() && saved.weatherLat == null
+        ) {
+            onPlaceTyped(saved.weatherPlace)
+        }
 
         if (noticeDue()) {
             activeDialog.value = ActiveDialog.PrivacyNotice {
@@ -138,10 +149,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("fontWidgetTarget", pendingImportTargetWidget?.name)
+        outState.putBoolean("fontFitnessTarget", pendingImportForMiFitness)
+        outState.putBoolean("geocoding", uiGeocodingPlace.value)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onPause() {
         super.onPause()
         stopWatchingConfig?.invoke()
         stopWatchingConfig = null
+        if (uiPreviewConfigState.value != null) {
+            clearLivePreview()
+            graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, loadConfig()))
+        }
         // Backgrounding re-locks revealed account details.
         Unlock.lockForBackground()
     }
@@ -149,8 +171,15 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         uiFaceEnrolled.value = com.newrearui.launcher.face.FaceStore(this).enrolled()
+        uiFaceCameraAllowed.value = checkSelfPermission(android.Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
         graph.bridge.syncRearFace()
         uiHasNotificationAccess.value = Setup.notificationAccess(this)
+        val hadActivityPermission = uiHasActivityPermission.value
+        refreshActivityPermission()
+        if (hadActivityPermission != uiHasActivityPermission.value) {
+            sendBroadcast(Intent(RearPanelService.ACTION_REFRESH_STEPS).setPackage(packageName))
+        }
         syncFromConfig(force = true)
         stopWatchingConfig = ConfigStore(this).listen {
             runOnUiThread { syncFromConfig(force = false) }
@@ -162,7 +191,7 @@ class MainActivity : ComponentActivity() {
         if (graph.bridge.status().granted) graph.bridge.bind()
         refreshStatus()
         buildSetupRows(autoOpen = false)
-        checkForUpdates(force = true)
+        checkForUpdates()
     }
 
     internal fun checkForUpdates(force: Boolean = false) {
@@ -198,6 +227,7 @@ class MainActivity : ComponentActivity() {
         fakeNotifHandler.removeCallbacksAndMessages(null)
         geocodeJob?.cancel()
         imageImportJob?.cancel()
+        previewBound = false
         runCatching { unregisterReceiver(previewRelay) }
         super.onDestroy()
     }
@@ -240,43 +270,39 @@ class MainActivity : ComponentActivity() {
         val cfg = pendingLiveConfig ?: return@Runnable
         pendingLiveConfig = null
         lastLivePushMs = android.os.SystemClock.uptimeMillis()
-        graph.bridge.update(StatePayload.encode(PanelState.EMPTY, cfg, WeatherPoll.latest))
+        graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, cfg))
+    }
+
+    private fun clearLivePreview() {
+        livePreviewHandler.removeCallbacks(flushLivePreview)
+        pendingLiveConfig = null
+        uiPreviewConfigState.value = null
     }
 
     internal fun writeConfig(edit: (PanelConfig) -> PanelConfig) {
-        livePreviewHandler.removeCallbacks(flushLivePreview)
-        pendingLiveConfig = null
+        clearLivePreview()
         val store = ConfigStore(this)
-        var prev = store.load()
+        lateinit var prev: PanelConfig
         val config = store.update { current ->
             prev = current
             withResolvedTheme(edit(current), current)
         }
-        if (WeatherPoll.needsRefresh(prev, config)) {
-            WeatherPoll.nudge()
-        }
         if (prev.frontSwipe != config.frontSwipe) {
             graph.bridge.setFrontSwipe(config.frontSwipe)
         }
-        uiPreviewConfigState.value = null
         uiConfigState.value = config
         if (prev.activeMainScreen != config.activeMainScreen && currentTab == TAB_SCREENS) {
             uiPreviewSurface.value = PREVIEW_AUTO
         }
         lastLivePushMs = android.os.SystemClock.uptimeMillis()
-        graph.bridge.update(StatePayload.encode(PanelState.EMPTY, config, WeatherPoll.latest))
+        graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, config))
         refreshPreview()
-        sendBroadcast(
-            Intent(RearActivity.ACTION_MEDIA_COMMAND)
-                .setPackage(packageName)
-                .putExtra(RearActivity.EXTRA_MEDIA_COMMAND, RearActivity.MEDIA_SYNC),
-        )
     }
 
     private fun syncFromConfig(force: Boolean) {
         val config = withResolvedTheme(ConfigStore(this).load())
         if (force || uiConfigState.value != config) {
-            if (force) uiPreviewConfigState.value = null
+            if (force) clearLivePreview()
             uiConfigState.value = config
             refreshPreview()
         }
@@ -285,8 +311,10 @@ class MainActivity : ComponentActivity() {
     // ── Preview wiring ───────────────────────────────────────────────────────
 
     internal fun obtainPreviewView(context: Context): PanelPreviewView {
+        val first = previewView == null
         val v = previewView ?: PanelPreviewView(context).also { previewView = it }
         refreshPreview()
+        if (first && previewBound) requestPreviewState()
         return v
     }
 
@@ -302,7 +330,7 @@ class MainActivity : ComponentActivity() {
             livePreviewHandler.removeCallbacks(flushLivePreview)
             pendingLiveConfig = null
             lastLivePushMs = now
-            graph.bridge.update(StatePayload.encode(PanelState.EMPTY, resolved, WeatherPoll.latest))
+            graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, resolved))
         } else {
             pendingLiveConfig = resolved
             livePreviewHandler.removeCallbacks(flushLivePreview)
@@ -322,6 +350,11 @@ class MainActivity : ComponentActivity() {
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        previewBound = true
+        if (previewView != null) requestPreviewState()
+    }
+
+    private fun requestPreviewState() {
         sendBroadcast(
             Intent(RearActivity.ACTION_MEDIA_COMMAND)
                 .setPackage(packageName)
@@ -336,7 +369,7 @@ class MainActivity : ComponentActivity() {
         val config = uiPreviewConfigState.value ?: loadConfig()
         preview.config = config
         preview.state = PanelState.EMPTY
-        preview.weather = WeatherPoll.latest
+        preview.weather = WeatherPoll.readingFor(config)
         applyTabToPreview(preview, currentTab)
         loadPortalPreview(config.portalApps, config.portalOnlySelected)
     }
@@ -707,7 +740,7 @@ class MainActivity : ComponentActivity() {
             false -> setXiaomiRearAppPub(installed = true)
             null -> if (panelHidden) {
                 panelHidden = false
-                graph.bridge.show(StatePayload.encode(PanelState.EMPTY, loadConfig(), WeatherPoll.latest))
+                graph.bridge.show(WeatherPoll.payload(PanelState.EMPTY, loadConfig()))
                 refreshControl(steps)
             } else {
                 panelHidden = true
@@ -792,8 +825,9 @@ class MainActivity : ComponentActivity() {
     internal fun onPlaceTyped(typed: String) {
         val current = ConfigStore(this).load()
         geocodeJob?.cancel()
+        uiGeocodingPlace.value = false
+        if (current.weatherUseDevice) return
         if (typed.isBlank()) {
-            uiGeocodingPlace.value = false
             if (current.weatherPlace.isNotEmpty() || current.weatherPlaceLabel.isNotEmpty() ||
                 current.weatherLat != null || current.weatherLon != null
             ) {
@@ -810,7 +844,9 @@ class MainActivity : ComponentActivity() {
         }
         if (typed == current.weatherPlace && current.weatherLat != null && current.weatherLon != null) return
         if (typed != current.weatherPlace) {
-            writeConfig { it.copy(weatherPlace = typed) }
+            // A new query must never be saved with the previous city's coordinates,
+            // even if the activity is recreated before the debounce expires.
+            writeConfig { it.copy(weatherPlace = typed, weatherPlaceLabel = "", weatherLat = null, weatherLon = null) }
         }
         uiGeocodingPlace.value = true
         geocodeJob = lifecycleScope.launch {
@@ -819,7 +855,7 @@ class MainActivity : ComponentActivity() {
             uiGeocodingPlace.value = false
             if (isFinishing || isDestroyed) return@launch
             writeConfig {
-                if (it.weatherPlace != typed) it
+                if (it.weatherUseDevice || it.weatherPlace != typed) it
                 else it.copy(
                     weatherPlaceLabel = place?.label.orEmpty(),
                     weatherLat = place?.latitude,
@@ -833,7 +869,11 @@ class MainActivity : ComponentActivity() {
         val allowed = checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
         when {
-            !on -> writeConfig { it.copy(weatherUseDevice = false) }
+            !on -> {
+                writeConfig { it.copy(weatherUseDevice = false) }
+                val config = uiConfigState.value
+                if (config.weatherPlace.isNotBlank() && config.weatherLat == null) onPlaceTyped(config.weatherPlace)
+            }
             allowed -> {
                 geocodeJob?.cancel()
                 uiGeocodingPlace.value = false
@@ -849,10 +889,11 @@ class MainActivity : ComponentActivity() {
     private val askLocation = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        writeConfig { it.copy(weatherUseDevice = granted) }
+        if (granted) onLocationToggle(true)
     }
 
-    private var fontImportForWidgets = false
+    internal val importedFontsRevision = mutableStateOf(0)
+    private var fontImportJob: Job? = null
 
     private var pendingImportTargetWidget: WidgetId? = null
     private var pendingImportForMiFitness = false
@@ -875,7 +916,6 @@ class MainActivity : ComponentActivity() {
         if (forWidgets) {
             pickWidgetFont.launch(arrayOf("font/*", "application/*"))
         } else {
-            fontImportForWidgets = false
             pickFont.launch(arrayOf("font/*", "application/*"))
         }
     }
@@ -895,49 +935,34 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun removeFontPub(font: PanelFont) {
-        val cur = ConfigStore(this).load()
-        PanelFonts.remove(font)
-        val clearedWidgets = cur.widgets.let { w ->
-            w.copy(
-                font = if (PanelFonts.sameChoice(w.font, font)) null else w.font,
-                charging = if (PanelFonts.sameChoice(w.charging.frame.font, font)) w.charging.copy(frame = w.charging.frame.copy(font = null)) else w.charging,
-                weather = if (PanelFonts.sameChoice(w.weather.frame.font, font)) w.weather.copy(frame = w.weather.frame.copy(font = null)) else w.weather,
-                clockTimer = if (PanelFonts.sameChoice(w.clockTimer.frame.font, font)) w.clockTimer.copy(frame = w.clockTimer.frame.copy(font = null)) else w.clockTimer,
-                system = if (PanelFonts.sameChoice(w.system.frame.font, font)) w.system.copy(frame = w.system.frame.copy(font = null)) else w.system,
-                timer = if (PanelFonts.sameChoice(w.timer.frame.font, font)) w.timer.copy(frame = w.timer.frame.copy(font = null)) else w.timer,
-                note = if (PanelFonts.sameChoice(w.note.frame.font, font)) w.note.copy(frame = w.note.frame.copy(font = null)) else w.note,
-                fitness = if (PanelFonts.sameChoice(w.fitness.frame.font, font)) w.fitness.copy(frame = w.fitness.frame.copy(font = null)) else w.fitness,
-            )
-        }
-        if (PanelFonts.sameChoice(cur.font, font) ||
-            PanelFonts.sameChoice(cur.fitnessMainScreenFont, font) ||
-            clearedWidgets != cur.widgets
-        ) {
-            writeConfig { c ->
-                c.copy(
-                    font = if (PanelFonts.sameChoice(c.font, font)) null else c.font,
-                    fitnessMainScreenFont = if (PanelFonts.sameChoice(c.fitnessMainScreenFont, font)) null else c.fitnessMainScreenFont,
-                    widgets = clearedWidgets,
-                )
+        val app = applicationContext
+        lifecycleScope.launch {
+            val removed = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                if (!PanelFonts.remove(app, font)) return@withContext false
+                ConfigStore(app).update { PanelFonts.withoutImported(app, it, font) }
+                true
             }
+            importedFontsRevision.value++
+            toast(if (removed) "${font.name} removed" else "Could not remove ${font.name}")
         }
-        toast("${font.name} removed")
     }
 
     internal fun toastPub(message: String) = toast(message)
 
     private fun handlePickedFont(uri: Uri?, forWidgets: Boolean) {
-        if (uri == null) return
         val widgetTarget = pendingImportTargetWidget
         val fitnessTarget = pendingImportForMiFitness
         pendingImportTargetWidget = null
         pendingImportForMiFitness = false
-        lifecycleScope.launch {
+        if (uri == null) return
+        fontImportJob?.cancel()
+        fontImportJob = lifecycleScope.launch {
             val font = PanelFonts.importOffMain(this@MainActivity, uri)
             if (font == null) {
                 toast("That file is not a font the panel can use")
                 return@launch
             }
+            importedFontsRevision.value++
             when {
                 fitnessTarget -> setMiFitnessFontPub(font)
                 widgetTarget != null -> setSingleWidgetFont(widgetTarget, font)
@@ -1079,13 +1104,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    internal fun pickVideoPub() = pickVideo.launch(arrayOf("video/*"))
+    private var videoReadJob: Job? = null
+
+    internal fun pickVideoPub() {
+        videoReadJob?.cancel()
+        pickVideo.launch(arrayOf("video/*"))
+    }
 
     private val pickVideo = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@registerForActivityResult
-        VideoFiles.hold(this, uri)
         val keep = ConfigStore(this).load().video
         editVideoPub(
             uri,
@@ -1101,25 +1130,38 @@ class MainActivity : ComponentActivity() {
         uri: Uri,
         initial: com.newrearui.launcher.data.VideoConfig = ConfigStore(this).load().video,
     ) {
-        val duration = runCatching {
-            val r = MediaMetadataRetriever()
-            try {
-                r.setDataSource(this, uri)
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
-            } finally {
-                r.release()
+        videoReadJob?.cancel()
+        videoReadJob = lifecycleScope.launch {
+            val duration = withContext(Dispatchers.IO) {
+                runCatching {
+                    val r = MediaMetadataRetriever()
+                    try {
+                        r.setDataSource(applicationContext, uri)
+                        r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                    } finally {
+                        r.release()
+                    }
+                }.getOrNull() ?: 0L
             }
-        }.getOrNull() ?: 0L
-        if (duration <= 0L) {
-            toast("Could not read that video")
-            return
+            lifecycle.withResumed {
+                if (isFinishing || isDestroyed || activeDialog.value != null) return@withResumed
+                if (duration <= 0L) {
+                    if (initial.originalUri == uri.toString()) {
+                        toast("Could not read the original video. Choose it again.")
+                        pickVideoPub()
+                    } else {
+                        toast("Could not read that video")
+                    }
+                    return@withResumed
+                }
+                activeDialog.value = ActiveDialog.VideoEditor(
+                    source = uri,
+                    durationMs = duration,
+                    initial = initial,
+                    initialBehind = ConfigStore(this@MainActivity).load().background,
+                )
+            }
         }
-        activeDialog.value = ActiveDialog.VideoEditor(
-            source = uri,
-            durationMs = duration,
-            initial = initial,
-            initialBehind = ConfigStore(this).load().background,
-        )
     }
 
     internal fun openAppPickerPub() {
@@ -1161,19 +1203,33 @@ class MainActivity : ComponentActivity() {
     // ── Advanced / Debug / Xiaomi Rear App ───────────────────────────────────
 
     internal fun resetEverythingPub() {
+        clearLivePreview()
+        imageImportJob?.cancel()
+        cropArtworkJob?.cancel()
+        cropBackdropJob?.cancel()
+        fontImportJob?.cancel()
+        videoReadJob?.cancel()
+        geocodeJob?.cancel()
+        uiGeocodingPlace.value = false
         val store = ConfigStore(this)
         for (slot in ArtImport.Slot.entries) ArtImport.clear(this, slot)
-        com.newrearui.launcher.ui.video.VideoFiles.keepOnly(this)
-        val clean = withResolvedTheme(PanelConfig.DEFAULT)
-        store.save(clean)
+        VideoFiles.release(this, store.load().video.originalUri)
+        VideoFiles.keepOnly(this)
+        // Step history belongs to the sensor tracker. Resetting appearance must
+        // not zero it on the panel only to jump back on the next step.
+        val clean = store.update { current ->
+            withResolvedTheme(PanelConfig.DEFAULT.copy(
+                fitnessSteps = current.fitnessSteps,
+                fitnessStepBuckets = current.fitnessStepBuckets,
+            ))
+        }
         graph.bridge.setFrontSwipe(clean.frontSwipe)
-        uiPreviewConfigState.value = null
         uiPreviewWidgetsAod.value = false
         uiPreviewSelector.value = false
         uiPreviewWidgetIndex.value = 0
         uiExpandedWidgetId.value = null
         uiConfigState.value = clean
-        graph.bridge.update(StatePayload.encode(PanelState.EMPTY, clean, WeatherPoll.latest))
+        graph.bridge.update(WeatherPoll.payload(PanelState.EMPTY, clean))
         refreshPreview()
         toast("Every setting reset")
     }
@@ -1213,7 +1269,7 @@ class MainActivity : ComponentActivity() {
                     true -> {
                         toast(if (installed) "Xiaomi's rear-screen app restored" else "Xiaomi's rear-screen app removed")
                         graph.bridge.show(
-                            StatePayload.encode(PanelState.EMPTY, loadConfig(), WeatherPoll.latest),
+                            WeatherPoll.payload(PanelState.EMPTY, loadConfig()),
                         )
                     }
                     false -> toast("That did not work — see the log")

@@ -144,6 +144,7 @@ class RearUserService : IRearService.Stub {
         // DPI changes not yet handed on go now, or they are lost with us.
         flushDpi(all = true)
         flushWidth(all = true)
+        flushRotation()
         guestRef.set(null)
         runCatching {
             noRestrictWorker.shutdown()
@@ -287,6 +288,7 @@ class RearUserService : IRearService.Stub {
 
     override fun setDozing(dozing: Boolean) {
         this.dozing = dozing
+        if (dozing) cameraHome = null
         // The back going to sleep locks it again (BackLock): the next look asks for the code.
         if (dozing) synchronized(lockGuard) { rearLock.dark() }
         // The panel's own sleep timer can run out while it sits behind a guest; that is
@@ -565,19 +567,36 @@ class RearUserService : IRearService.Stub {
      * The panel is not dismissed first: the camera stacks on top of it, and closing the
      * camera reveals it again. That is measured behaviour, not an assumption.
      */
-    override fun openCamera(displayId: Int): Boolean {
+    override fun openCamera(displayId: Int) = openCameraWithHome(displayId, null)
+
+    @Volatile private var cameraHome: android.graphics.Bitmap? = null
+
+    override fun openCameraWithHome(displayId: Int, home: android.graphics.Bitmap?): Boolean {
         if (displayId < 0) return false
         // The back is the camera's from here: a sheet up would sit over it with its blocker.
         closeSheetNow("the camera is opening")
         // Which would come up on the rear under a private display's layer.
         guest?.takeIf { it.onPrivate }?.let { if (markOnTop(it.task, false)) guestBehind(it.pkg) }
-        val out = exec("am start --display $displayId -f $CAMERA_FLAGS -n $CAMERA_COMPONENT")
+        val plate = if (!dozing && !pocketed) {
+            runCatching { CameraReturn.plate(coverStack, geometry) }.getOrNull()
+        } else null
+        val out = try {
+            exec("am start --display $displayId -f $CAMERA_FLAGS $NO_SLIDE -n $CAMERA_COMPONENT")
+        } catch (error: Throwable) {
+            plate?.remove()
+            throw error
+        }
         val ok = !out.contains("Error", ignoreCase = true)
-        if (!ok) Log.w(TAG, "camera launch refused: ${out.take(200)}")
+        if (!ok) {
+            plate?.remove()
+            Log.w(TAG, "camera launch refused: ${out.take(200)}")
+        }
         if (ok) {
+            cameraHome = home
             cameraLaunched = true
             cameraWasOnTop = false
             cameraLaunchedAt = android.os.SystemClock.elapsedRealtime()
+            if (plate != null) revealCamera(plate, displayId, cameraLaunchedAt)
             // NO TAP BY THE LENSES ANY MORE (the owner, 2026-11-16): a swipe in from the right edge
             // closes it, and the pull from the bottom — the tap in the band beside the cameras was
             // the only way once, and now only closed it by accident. [watchBandTaps] is left for the
@@ -586,6 +605,52 @@ class RearUserService : IRearService.Stub {
             syncTouchWatch()
         }
         return ok
+    }
+
+    /**
+     * Camera briefly reports HAS_DRAWN at the front screen's size with an empty
+     * buffer. Keep the two preview marks until the actual rear window has drawn.
+     * Give up promptly on a system prompt, a new drag or a failed launch.
+     */
+    private fun revealCamera(plate: GuestCover, displayId: Int, launch: Long) {
+        runCatching {
+            guarded {
+                try {
+                    fun valid() = !dozing && !panelAod && !pocketed && cameraLaunched &&
+                        cameraLaunchedAt == launch && !cameraReturning.get()
+                    val until = android.os.SystemClock.uptimeMillis() + 1_350L
+                    val rear = geometry
+                    var readyAt = 0L
+                    while (valid() && android.os.SystemClock.uptimeMillis() < until) {
+                        val dump = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
+                        val top = FocusDump.focusedPackage(dump, displayId)
+                        if (top != null && top != CAMERA_PACKAGE && top != PKG) return@guarded
+                        val task = FocusDump.focusedTask(dump, displayId)
+                        val correctSize = top == CAMERA_PACKAGE && task != null && GuestDrawn.drawn(
+                            exec("dumpsys window $CAMERA_PACKAGE"), task, displayId, rear.widthPx, rear.heightPx,
+                            exactSize = true,
+                        )
+                        if (correctSize) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (readyAt == 0L) readyAt = now
+                            if (now - readyAt >= 180L) break
+                        } else readyAt = 0L
+                        Thread.sleep(30L)
+                    }
+                    val start = android.os.SystemClock.uptimeMillis()
+                    CameraFrameClock.animate { now, vsync ->
+                        val t = ((now - start) / 100f).coerceAtLeast(0f)
+                        if (t >= 1f || !valid()) false
+                        else {
+                            plate.place(0f, 1f - t, vsync)
+                            true
+                        }
+                    }
+                } finally {
+                    plate.remove()
+                }
+            }.apply { name = "camera-opening"; isDaemon = true; start() }
+        }.onFailure { plate.remove() }
     }
 
     /**
@@ -652,9 +717,38 @@ class RearUserService : IRearService.Stub {
      * The camera we opened closed from the back by a pull or a swipe: Back to it, and its task gone
      * if Back is not enough ([sendCameraBack], the band tap's own way). Off the touch reader.
      */
-    private fun closeCameraFromBack(why: String) {
+    private val cameraReturning = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var cameraDrag: CameraEdgeDrag? = null
+
+    private fun cameraEdgeTouch(e: RearTouches.Event, onEdge: Boolean): Boolean {
+        if (e is RearTouches.Down) {
+            cameraDrag?.cancel()
+            cameraDrag = if (onEdge && !sheetUp && !notices.isUp && !panelControlCenter &&
+                guest?.onTop != true && cameraUp() && !pocketed
+            ) CameraEdgeDrag(e) else null
+            return cameraDrag != null
+        }
+        val drag = cameraDrag ?: return false
+        if (drag.feed(e)) closeCameraFromBack("right edge drag", drag)
+        if (e is RearTouches.Up) cameraDrag = null
+        // Consume even a cancelled edge contact. EdgeGestures would otherwise
+        // translate the same short pull into an unconditional Back on release.
+        return true
+    }
+
+    private fun closeCameraFromBack(why: String, drag: CameraEdgeDrag? = null) {
+        if (!cameraReturning.compareAndSet(false, true)) return
+        val launch = cameraLaunchedAt
         Log.i(TAG, "camera close: $why")
-        runCatching { pokeWorker.execute { sendCameraBack(rearDisplay()) } }
+        runCatching {
+            guarded {
+                try {
+                    if (cameraUp() && launch == cameraLaunchedAt) sendCameraBack(rearDisplay(), animate = true, drag = drag)
+                } finally {
+                    cameraReturning.set(false)
+                }
+            }.apply { isDaemon = true; name = "camera-return"; start() }
+        }.onFailure { cameraReturning.set(false) }
     }
 
     private fun stopBandTaps() {
@@ -667,7 +761,7 @@ class RearUserService : IRearService.Stub {
      * the watch is over — the panel has the focus again, so the camera is gone. Anything
      * else in focus, a system warning say, gets no Back and the watch goes on.
      */
-    private fun sendCameraBack(displayId: Int): Boolean {
+    private fun sendCameraBack(displayId: Int, animate: Boolean = false, drag: CameraEdgeDrag? = null): Boolean {
         val before = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
         val focused = FocusDump.focusedPackage(before, displayId)
         // The camera this Back is for: its task, and which opening of it this is.
@@ -679,10 +773,105 @@ class RearUserService : IRearService.Stub {
                 if (over) "; the panel is back, the watch ends" else "; still watching")
             // The camera is over: released if it was seen up, else only forgotten — either
             // way the back is no longer the camera's (cameraUp).
-            if (over) { if (cameraWasOnTop) closeCamera() else cameraLaunched = false }
+            if (over) { if (cameraWasOnTop) closeCamera() else { cameraLaunched = false; cameraHome = null } }
             return !over
         }
-        Log.i(TAG, "camera close: a tap in the zone — Back to display $displayId")
+        fun valid() = !dozing && cameraLaunchedAt == backLaunch && !panelAod && !pocketed
+        if (animate && (!valid() || !cameraLaunched)) return false
+        val transition = if (animate) runCatching {
+            CameraReturn.capture(coverStack, geometry, displayId, cameraHome)
+        }.onFailure { Log.w(TAG, "camera return: no preview", it) }.getOrNull() else null
+        transition.use {
+            // A drag can span a focus change. Verify the task immediately before Back.
+            fun stillCamera(): Boolean {
+                val latest = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
+                return FocusDump.focusedPackage(latest, displayId) == CAMERA_PACKAGE &&
+                    FocusDump.focusedTask(latest, displayId) == backTask && cameraLaunched && valid()
+            }
+            if (transition == null) {
+                if (drag != null) {
+                    val timeout = android.os.SystemClock.uptimeMillis() + 12_000L
+                    while (!drag.released && cameraLaunched && valid() && android.os.SystemClock.uptimeMillis() < timeout) {
+                        Thread.sleep(12L)
+                    }
+                    if (!drag.released || !drag.close) return true
+                }
+                if (animate && !stillCamera()) return false
+                sendBackToFocusedCamera(displayId, backTask, backLaunch)
+                return true
+            }
+            val focusChanged = java.util.concurrent.atomic.AtomicBoolean()
+            val cameraTaskHidden = java.util.concurrent.atomic.AtomicBoolean()
+            val committed = transition.animateReturn(
+                drag,
+                valid = { valid() && !focusChanged.get() },
+                stillTracking = { cameraLaunched && (cameraDrag == null || cameraDrag === drag) },
+            ) {
+                guarded {
+                    if (!stillCamera()) {
+                        focusChanged.set(true)
+                        return@guarded
+                    }
+                    val panelTask = taskId()
+                    if (panelTask <= 0) {
+                        sendBackToFocusedCamera(displayId, backTask, backLaunch, settleMs = CAMERA_PREVIEW_BACK_MS)
+                        return@guarded
+                    }
+                    // Restore the existing panel without a second system slide.
+                    // Once the panel leads the rear stack, the camera watcher can
+                    // release the now hidden camera task.
+                    cameraWasOnTop = true
+                    if (backTask != null && TaskShaper.returnFromCamera(panelTask, backTask)) {
+                        val deadline = android.os.SystemClock.uptimeMillis() + 180L
+                        while (valid() && android.os.SystemClock.uptimeMillis() < deadline) {
+                            val latest = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
+                            if (FocusDump.focusedTask(latest, displayId) == panelTask &&
+                                FocusDump.focusedPackage(latest, displayId) == PKG
+                            ) {
+                                cameraTaskHidden.set(true)
+                                Log.i(TAG, "camera close: live panel raised and camera task hidden")
+                                return@guarded
+                            }
+                            Thread.sleep(24L)
+                        }
+                    }
+                    if (stillCamera()) {
+                        sendBackToFocusedCamera(displayId, backTask, backLaunch, settleMs = CAMERA_PREVIEW_BACK_MS)
+                    }
+                }.apply { name = "camera-back"; isDaemon = true; start() }
+            }
+            if (!committed) return true
+            val deadline = android.os.SystemClock.uptimeMillis() + 2_100L
+            var homeVisibleAt = 0L
+            // HyperOS starts its own task-close animation as focus goes to the panel.
+            // Keep the captured home in front until that animation has cleared the rear.
+            while (valid() && !focusChanged.get() && android.os.SystemClock.uptimeMillis() < deadline) {
+                val dump = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
+                val top = FocusDump.focusedPackage(dump, displayId)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (top == PKG) {
+                    if (homeVisibleAt == 0L) homeVisibleAt = now
+                    val liveTask = FocusDump.focusedTask(dump, displayId) ?: taskId()
+                    if ((cameraTaskHidden.get() || now - homeVisibleAt >= CAMERA_NATIVE_CLOSE_MS) &&
+                        drawnOn(PKG, liveTask, displayId)
+                    ) {
+                        transition.revealLiveHome(::valid)
+                        break
+                    }
+                } else {
+                    homeVisibleAt = 0L
+                    if (top != null && top != CAMERA_PACKAGE) break
+                }
+                Thread.sleep(48L)
+            }
+        }
+        return true
+    }
+
+    private fun sendBackToFocusedCamera(
+        displayId: Int, backTask: Int?, backLaunch: Long, settleMs: Long = BACK_SETTLE_MS,
+    ) {
+        Log.i(TAG, "camera close: Back to display $displayId")
         exec("input -d $displayId keyevent KEYCODE_BACK")
         // Seen in front, so the panel coming back next releases its process — see below.
         if (cameraLaunched) cameraWasOnTop = true
@@ -694,7 +883,7 @@ class RearUserService : IRearService.Stub {
         // destroyed, a recording finishes the way it does when Home is pressed, and the
         // front-screen half goes with it (measured: both tasks gone, the panel in focus).
         guarded {
-            try { Thread.sleep(BACK_SETTLE_MS) } catch (_: InterruptedException) { return@guarded }
+            try { Thread.sleep(settleMs) } catch (_: InterruptedException) { return@guarded }
             val dump = exec("dumpsys window displays | grep -E 'mDisplayId=|mFocusedApp='")
             if (FocusDump.focusedPackage(dump, displayId) != CAMERA_PACKAGE) return@guarded
             val task = FocusDump.focusedTask(dump, displayId) ?: return@guarded
@@ -710,7 +899,6 @@ class RearUserService : IRearService.Stub {
             Log.i(TAG, "camera close: still up after Back — removing its task $task")
             exec("am stack remove $task")
         }.apply { isDaemon = true; name = "camera-close-settle"; start() }
-        return true
     }
 
     /**
@@ -769,6 +957,7 @@ class RearUserService : IRearService.Stub {
         }
         Log.i(TAG, "camera: launched but never seen in front, and the panel is — forgotten")
         cameraLaunched = false
+        cameraHome = null
         stopBandTaps()
     }
 
@@ -792,6 +981,7 @@ class RearUserService : IRearService.Stub {
      */
     private fun closeCamera() {
         stopBandTaps()
+        cameraHome = null
         cameraLaunched = false
         cameraWasOnTop = false
         val tasks = StackList.taskIdsOf(exec("am stack list"), CAMERA_PACKAGE)
@@ -1098,7 +1288,7 @@ class RearUserService : IRearService.Stub {
     }
 
     override fun pokeVolume() {
-        strip.pokeVolume(revealIfChanged = true)
+        strip.pokeVolume()
     }
 
     private fun readMediaVolumeFraction(): Float? =
@@ -1282,9 +1472,8 @@ class RearUserService : IRearService.Stub {
         val hasGuestChrome = awakeOnRear && g?.keptRight == true && g.onTop && !lockVeiled
         strip.setStripBackground(hasGuestChrome)
         strip.dark = !awakeOnRear
-        if (hasGuestChrome || awakeOnRear) {
+        if (awakeOnRear) {
             strip.follow(if (hasGuestChrome) privateApp else null)
-            strip.pokeVolume(revealIfChanged = false)
             strip.show(null)
         } else {
             strip.hide()
@@ -1392,11 +1581,19 @@ class RearUserService : IRearService.Stub {
             val shownPkg = guest?.pkg
             val dpiWas = shownPkg?.let { portalDpi[it] }
             val widthWas = shownPkg?.let { portalWidth[it] }
+            val rotationWas = shownPkg?.let { portalRotation[it] }
+            synchronized(dpiLock) {
+                val rotations = rotationEdits.overlay(config.portalRotation, android.os.SystemClock.uptimeMillis())
+                if (rotations != portalRotation) {
+                    portalRotation = rotations
+                    shellSheet?.rotationValues(rotations)
+                }
+            }
             setPortalDpi { dpiEdits.overlay(config.portalDpi, android.os.SystemClock.uptimeMillis()) }
             val widths = synchronized(dpiLock) { widthEdits.overlay(config.portalWidth, android.os.SystemClock.uptimeMillis()) }
             if (widths != portalWidth) setPortalWidth { widths }
             // The guest's DPI or width set on the front: it restarts with it now (sizes read at start).
-            if (shownPkg != null && !sheetUp && (portalDpi[shownPkg] != dpiWas || portalWidth[shownPkg] != widthWas)) {
+            if (shownPkg != null && !sheetUp && (portalDpi[shownPkg] != dpiWas || portalWidth[shownPkg] != widthWas || portalRotation[shownPkg] != rotationWas)) {
                 restartGuest(shownPkg, "its size changed on the front")
             }
             sheetLook = Triple(config.theme, config.glassStyle, config.materialYouColors)
@@ -1415,7 +1612,7 @@ class RearUserService : IRearService.Stub {
                 com.newrearui.launcher.data.BackdropKind.COLOR -> config.background
                 else -> config.materialYouColors.primary
             }
-            strip.theme(config.theme, config.glassStyle, config.materialYouColors, config.glassOnPortal, stripAccent)
+            strip.theme(config.theme, config.glassStyle, config.materialYouColors, stripAccent)
             controlCenter.theme(config.theme, config.glassStyle, config.background, config.materialYouColors, config.primaryQuickTile, glassEnabled = config.glassOnControlCenter, seeThrough = config.glassSeeThrough, elements = config.glassElements)
             notices.privacy(config)
             notices.theme(config.theme, config.glassStyle, config.notificationTint, config.notificationGround, config.materialYouColors, glassEnabled = config.glassOnNotifications, seeThrough = config.glassSeeThrough, elements = config.glassElements, bodyText = config.notificationBodyTint)
@@ -1525,6 +1722,7 @@ class RearUserService : IRearService.Stub {
      * Written under [dpiLock].
      */
     @Volatile private var portalWidth: Map<String, Int> = emptyMap()
+    @Volatile private var portalRotation: Map<String, Int> = emptyMap()
     /** The portal frame's colour, for the sheet's width preview. */
     @Volatile private var portalFrameColor = 0xFFB14CFF.toInt()
     /** Display 1's own density as the first read found it (its override, else its physical); null before. */
@@ -1895,8 +2093,8 @@ class RearUserService : IRearService.Stub {
         val g = guestRef.get()?.takeIf { it.onPrivate } ?: return
         val seen = TaskRead.of(g.task) as? TaskRead.Seen ?: return
         // In the display's rows, its hidden top among them: the rear's are that many fewer.
-        val hidden = privateDisplay?.takeIf { it.displayId == g.privateDisplay }?.hidden ?: 0
-        val onDisplay = seen.bounds?.let { GuestShape.Bounds(it.left, it.top - hidden, it.right, it.bottom - hidden) }
+        val pd = privateDisplay?.takeIf { it.displayId == g.privateDisplay } ?: return
+        val onDisplay = seen.bounds?.let(pd.rotation::physical)
         val rect = GuestShape.appOnRear(geometry, onDisplay, privateArea())
         if (rect == privateApp) return
         privateApp = rect
@@ -1931,7 +2129,7 @@ class RearUserService : IRearService.Stub {
         val area = pd.area
         return runCatching {
             val shot = ShellLayer.lease(listOf(pd.layer)) { live ->
-                live.firstOrNull()?.let { RearCapture.layer(it, android.graphics.Rect(0, pd.hidden, area.width, pd.hidden + area.height)) }
+                live.firstOrNull()?.let { RearCapture.layer(it, android.graphics.Rect(0, pd.rotation.hidden, pd.rotation.logicalWidth, pd.rotation.logicalHeight)) }
             } ?: return@runCatching null
             try {
                 if (shot.secure) return@runCatching null
@@ -1940,7 +2138,11 @@ class RearUserService : IRearService.Stub {
                 hw.recycle()
                 val out = android.graphics.Bitmap.createBitmap(rear.widthPx, rear.heightPx, android.graphics.Bitmap.Config.ARGB_8888)
                 val c = android.graphics.Canvas(out)
-                c.drawBitmap(app, area.left.toFloat(), area.top.toFloat(), null)
+                val save = c.save()
+                c.translate(area.left + area.width * .5f, area.top + area.height * .5f)
+                c.rotate(pd.rotation.turns * 90f)
+                c.drawBitmap(app, -app.width * .5f, -app.height * .5f, null)
+                c.restoreToCount(save)
                 app.recycle()
                 val paint = android.graphics.Paint().apply { color = strip.color }
                 if (!pd.wide) for (b in StripColor.around(rear, privateApp ?: area, strip.keyboardTop)) {
@@ -1967,7 +2169,7 @@ class RearUserService : IRearService.Stub {
         val ctx = context ?: run { Log.w(TAG, "private display: no Context from this Shizuku"); return null }
         val pd = PrivateDisplay.open(
             ctx, coverStack, geometry, RearDensity.ofPrivate(pkg, portalDpi, geometry), wide,
-            width = if (wide) null else portalWidth[pkg], hidden = statusBarPx,
+            width = if (wide) null else portalWidth[pkg], hidden = statusBarPx, turns = portalRotation[pkg] ?: 0,
         ) { id ->
             exec("input -d $id keyevent KEYCODE_WAKEUP")
         } ?: return null
@@ -2084,7 +2286,7 @@ class RearUserService : IRearService.Stub {
             syncDensity("$pkg is landing")
             wake(displayId)
             val startedAt = android.os.SystemClock.uptimeMillis()
-            val area = pd.area
+            val area = pd.rotation.displayBounds
             if (cover == null) { awaitDrawn(pkg, task, pd.displayId, area); syncAppRect("it drew"); chromeShow() }
             syncSheetGuest()
             if (cover != null) {
@@ -2546,7 +2748,7 @@ class RearUserService : IRearService.Stub {
     private fun stripFor() {
         syncAppRect("it drew")
         strip.follow(privateApp)
-        if (guest?.keptRight == true) strip.show(stripColor()) else strip.hide()
+        if (guest?.keptRight == true) strip.show(stripColor()) else syncStrip()
     }
 
     /**
@@ -2560,18 +2762,19 @@ class RearUserService : IRearService.Stub {
         val pd = privateDisplay?.takeIf { !it.wide } ?: return null
         return runCatching {
             val at = StripColor.sample(geometry, privateApp ?: pd.area, pd.area.left)
-            val crop = android.graphics.Rect(at.left, at.top + pd.hidden, at.right, at.bottom + pd.hidden)
+            val src = pd.rotation.source(at)
+            val crop = android.graphics.Rect(src.left, src.top, src.right, src.bottom)
             // A quarter of the rows: the edge's colour does not need every one, and fewer cost less.
             // Its layer held for the capture (ShellLayer.lease): a close may let it go at any moment.
             val shot = ShellLayer.lease(listOf(pd.layer)) { live ->
-                live.firstOrNull()?.let { RearCapture.layer(it, crop, STRIP_SAMPLE_SCALE) }
+                live.firstOrNull()?.let { RearCapture.layer(it, crop, if (pd.rotation.sideways) 1f else STRIP_SAMPLE_SCALE) }
             } ?: return@runCatching BLACK
             try {
                 if (shot.secure) return@runCatching BLACK
                 val hw = android.graphics.Bitmap.wrapHardwareBuffer(shot.buffer, shot.space) ?: return@runCatching BLACK
                 val bmp = hw.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
                 hw.recycle()
-                val w = minOf(StripColor.SAMPLE_W, bmp.width)
+                val w = if (pd.rotation.sideways) bmp.width else minOf(StripColor.SAMPLE_W, bmp.width)
                 val srgb = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
                 val px = IntArray(w * bmp.height) { i ->
                     bmp.getColor(i % w, i / w).convert(srgb).toArgb()
@@ -2593,9 +2796,11 @@ class RearUserService : IRearService.Stub {
 
     private fun keyboardTop(): Int? {
         val pd = privateDisplay?.takeIf { !it.wide } ?: return null
+        // The keyboard no longer aligns with the bottom edge in a rotated app.
+        if (pd.rotation.turns != 0) return -1
         val probe = StripColor.keyboardProbe(geometry, privateApp ?: pd.area, pd.area) ?: return -1
         return runCatching {
-            val crop = android.graphics.Rect(probe.left, probe.top + pd.hidden, probe.right, probe.bottom + pd.hidden)
+            val crop = android.graphics.Rect(probe.left, probe.top + pd.rotation.hidden, probe.right, probe.bottom + pd.rotation.hidden)
             val shot = ShellLayer.lease(listOf(pd.layer)) { live ->
                 live.firstOrNull()?.let { RearCapture.layer(it, crop, KEYBOARD_SCALE) }
             } ?: return@runCatching null
@@ -2958,7 +3163,7 @@ class RearUserService : IRearService.Stub {
                             events++
                             if (panelAod || dozing || pocketed || placedDisplayId < 0) continue
                             val before = readMediaVolumeState()
-                            strip.pokeVolume(revealIfChanged = true)
+                            strip.pokeVolume()
                             volumeWorker.schedule({
                                 runCatching {
                                     if (!proc.isAlive || panelAod || dozing || pocketed || placedDisplayId < 0) return@runCatching
@@ -3102,6 +3307,8 @@ class RearUserService : IRearService.Stub {
 
     /** No touches read; a sheet up goes with it, since nothing could close it any more. */
     private fun stopTouchWatch() {
+        cameraDrag?.cancel()
+        cameraDrag = null
         stopVolumeKeyWatch()
         val proc = touchWatch.getAndSet(null) ?: return
         runCatching { proc.destroy() }
@@ -3215,6 +3422,7 @@ class RearUserService : IRearService.Stub {
             s.apps(portalApps)
             s.dpiValues(RearDensity.withDefaults(portalDpi))
             s.widthValues(portalWidth)
+            s.rotationValues(portalRotation)
             s.frameColor(portalFrameColor)
             s.dpiDefault(sliderDefault())
             s.keepRight(guest?.let { keepsRight(it) } == true)
@@ -3226,7 +3434,11 @@ class RearUserService : IRearService.Stub {
             s.appNameColor(sheetAppNameColor)
             // Again, now that it is published: a setPortalDpi between the first and here told
             // no sheet. The lock makes this one see that write.
-            synchronized(dpiLock) { s.dpiValues(RearDensity.withDefaults(portalDpi)); s.widthValues(portalWidth) }
+            synchronized(dpiLock) {
+                s.dpiValues(RearDensity.withDefaults(portalDpi))
+                s.widthValues(portalWidth)
+                s.rotationValues(portalRotation)
+            }
             // And the grid and the names: a payload between the first and here told no sheet.
             s.grid(portalGrid)
             s.names(portalNames)
@@ -3395,8 +3607,9 @@ class RearUserService : IRearService.Stub {
                 }
                 return
             }
-            if (notices.touchBanner(e)) return
+            if (!faceContact && !(sheetUp && sheetLocked) && notices.touchBanner(e)) return
             val gestureActions = from.feed(e)
+            if (cameraEdgeTouch(e, from.onBackBand)) return
             if (faceScreenTouch(e)) return
             if (notices.isUp && guest?.sheetOnTop != true) {
                 val topStart = gestureActions.filterIsInstance<EdgeGestures.Action.TopPullStart>().firstOrNull()
@@ -4441,6 +4654,7 @@ class RearUserService : IRearService.Stub {
             is PortalSheet.Hit.Button -> hit.index
             PortalSheet.Hit.SliderValue -> PortalSheetPainter.PRESS_VALUE
             PortalSheet.Hit.WidthValue -> PortalSheetPainter.PRESS_WIDTH_VALUE
+            is PortalSheet.Hit.Rotation -> PortalSheetPainter.PRESS_ROTATION + hit.turns
             PortalSheet.Hit.Width -> {
                 val track = layout.width?.track
                 val pkg = sliderGuest()
@@ -4582,6 +4796,11 @@ class RearUserService : IRearService.Stub {
                 steady(atMs)
                 val pkg = sliderGuest() ?: return
                 if (portalWidth.containsKey(pkg)) { setAppWidth(pkg, null); flashWidth(null) }
+            }
+            is PortalSheet.Hit.Rotation -> {
+                steady(atMs)
+                val pkg = sliderGuest() ?: return
+                if ((portalRotation[pkg] ?: 0) != hit.turns) setAppRotation(pkg, hit.turns)
             }
             // Shown switched at once, saved through the app, and the app relaunched in its new
             // place when the sheet is down: not under it, whose picture a cover would be of.
@@ -4834,7 +5053,7 @@ class RearUserService : IRearService.Stub {
             }
             PortalAction.Step.SHOW_LAYERS -> synchronized(placing) {
                 val g = guest ?: return
-                val area = privateArea()
+                val area = privateDisplay?.rotation?.displayBounds ?: privateArea()
                 val back = covered(g.pkg, { drawnOn(g.pkg, g.task, g.privateDisplay, area) }, { stripFor() }) {
                     // Back at its root may have put its task behind on its display: started again.
                     if (GuestTask.byId(exec("am stack list"), g.task)?.visible == false) {
@@ -5044,6 +5263,7 @@ class RearUserService : IRearService.Stub {
         if (events != null) {
             scheduleDpiFlush()
             scheduleWidthFlush()
+            flushRotation()
             syncBackLock(force = true)
             flushConfined()
             if (panelCovered) tellPanelCovered()
@@ -5110,6 +5330,28 @@ class RearUserService : IRearService.Stub {
 
     /** Guarded by [dpiLock], as [dpiEdits]: the widths set on the back until a payload carries them. */
     private val widthEdits = DpiEdits()
+    private val rotationEdits = DpiEdits(delayMs = 0)
+
+    private fun setAppRotation(pkg: String, turns: Int) {
+        synchronized(dpiLock) {
+            rotationEdits.put(pkg, turns.takeUnless { it == 0 }, android.os.SystemClock.uptimeMillis())
+            portalRotation = if (turns == 0) portalRotation - pkg else portalRotation + (pkg to turns)
+            shellSheet?.rotationValues(portalRotation)
+        }
+        flushRotation()
+        if (guest?.pkg == pkg) restartAfterSheet = pkg
+    }
+
+    private fun flushRotation() {
+        val ev = events ?: return
+        val due = synchronized(dpiLock) { rotationEdits.due(android.os.SystemClock.uptimeMillis()) }
+        for ((pkg, turns) in due) {
+            runCatching { ev.onPortalRotation(pkg, turns ?: 0) }.onFailure {
+                synchronized(dpiLock) { rotationEdits.unsend(pkg, turns) }
+                Log.w(TAG, "portal: rotation for $pkg not saved: ${it.message}")
+            }
+        }
+    }
 
     /** [flushWidth] when the next width falls due. Any thread. */
     private fun scheduleWidthFlush() {
@@ -5308,7 +5550,13 @@ class RearUserService : IRearService.Stub {
                             guest?.takeIf { it.onTop && it.onPrivate && !lockVeiled }?.let { veil(it) }
                         }
                         if (lockVeiled) {
-                            if (!backLocked()) unveil("the phone is unlocked")
+                            if (!backLocked()) {
+                                // The successful rear check owns the reveal until its checkmark
+                                // finishes. The watcher must not expose the guest mid-animation.
+                                if (!sheetUp || android.os.SystemClock.uptimeMillis() >= unlockingUntil) {
+                                    unveil("the phone is unlocked")
+                                }
+                            }
                             else if (rearLit(rearDisplay()) != true || panelGuarded) coverShown = false
                             else if (!coverShown && !sheetUp && !dozing) { coverShown = openLockCover() }
                         }
@@ -5348,17 +5596,26 @@ class RearUserService : IRearService.Stub {
     }
 
     /** Whether the back is locked now (BackLock). Any thread; one binder call. */
-    private fun backLocked(): Boolean {
-        if (lockDemo() != null) return true
-        val phone = phoneLocked()
-        return synchronized(lockGuard) { rearLock.locked(lockKind, phone) }
+    // The user can set a device credential while this long-lived service still
+    // remembers NONE. Do not expose a guest while waiting for the async type read.
+    private fun requiresBackUnlock(phone: Boolean): Boolean {
+        val cached = lockKind
+        val kind = if (phone && cached == BackLock.Kind.NONE) {
+            val secure = runCatching {
+                context?.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure
+            }.getOrNull()
+            cached.takeIf { secure == false }
+        } else cached
+        return synchronized(lockGuard) { rearLock.locked(kind, phone) }
     }
+
+    private fun backLocked(): Boolean = lockDemo() != null || requiresBackUnlock(phoneLocked())
 
     /** [backLocked], said in the log with why: for a sheet opening, not for every look. */
     private fun backLockedSaid(): Boolean {
         val demo = lockDemo()
         val phone = phoneLocked()
-        val locked = demo != null || synchronized(lockGuard) { rearLock.locked(lockKind, phone) }
+        val locked = demo != null || requiresBackUnlock(phone)
         Log.i(TAG, "back lock: ${if (locked) "locked" else "open"} — phone ${if (phone) "locked" else "unlocked"}, " +
             "lock ${lockKind ?: "unread"}, given here ${synchronized(lockGuard) { rearLock.unlockedHere }}" + (demo?.let { ", demo $it" } ?: ""))
         return locked
@@ -5722,6 +5979,7 @@ class RearUserService : IRearService.Stub {
                                 IRearFaceCheck.CENTER -> faceHint = "Center your face"
                                 IRearFaceCheck.ALONE -> faceHint = "One face at a time"
                                 IRearFaceCheck.STILL -> faceHint = "Hold still"
+                                IRearFaceCheck.LIGHT -> faceHint = "Try brighter light"
                                 else -> return@synchronized
                             }
                             pushLock()
@@ -6737,6 +6995,8 @@ dumpsys power 2>/dev/null | sed -n '/^Wake Locks:/,/^${'$'}/p' | head -12
         private const val BAND_WATCH_MS = 30 * 60_000L
         /** How long Back gets to close the camera before its task is removed instead. */
         private const val BACK_SETTLE_MS = 900L
+        private const val CAMERA_PREVIEW_BACK_MS = 320L
+        private const val CAMERA_NATIVE_CLOSE_MS = 900L
         /** A camera launch not seen in front of the panel by then, with the panel in front, is over. */
         private const val CAMERA_UNSEEN_MS = 5_000L
         /** How long Resume gives the panel to step back before the guest goes through the front. */

@@ -1,6 +1,7 @@
 package com.newrearui.launcher;
 
 import android.os.Bundle;
+import android.graphics.Bitmap;
 import com.newrearui.launcher.IRearEvents;
 
 /** Runs inside Shizuku's shell-privileged process (uid 2000). */
@@ -192,4 +193,5 @@ interface IRearService {
     oneway void pokeVolume() = 44;
     // Prime the lock's first frame without sending the biometric template to the shell.
     oneway void setRearFaceEnabled(boolean enabled) = 45;
+    boolean openCameraWithHome(int displayId, in Bitmap home) = 46;
 }

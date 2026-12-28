@@ -8,7 +8,7 @@ import kotlin.math.abs
 internal enum class FaceHint(val prompt: String) {
     LOOK("Look at the camera"), CLOSER("Move a little closer"), CENTER("Center your face"),
     ALONE("One face at a time"), OPEN("Open your eyes"),
-    STILL("Hold still"), MISMATCH("Face not recognized"), TIMEOUT("Scan timed out"),
+    STILL("Hold still"), LIGHT("Try brighter light"), MISMATCH("Face not recognized"), TIMEOUT("Scan timed out"),
     UNAVAILABLE("Camera unavailable"), ERROR("Couldn’t check face"),
 }
 
@@ -28,6 +28,7 @@ internal class FaceChallenge(private val enrolled: FloatArray?) {
     private var box: Rect? = null
     private var misses = 0
     private var firstMissAt = 0L
+    private var rejectedSequences = 0
 
     fun reset() {
         anchor?.fill(0f)
@@ -96,7 +97,12 @@ internal class FaceChallenge(private val enrolled: FloatArray?) {
             liveSum += live
             if (live > 0.5f) liveVotes++
             if (samples < 3 || first == null) return hint(FaceHint.STILL)
-            if (liveVotes < 2 || liveSum / samples < 0.6f) return restart(FaceHint.STILL)
+            if (liveVotes < 2 || liveSum / samples < 0.6f) {
+                // Allow a second sequence while exposure settles. Repeated failed
+                // passive checks must reach the same retry limit as identity misses.
+                if (enrolled != null && ++rejectedSequences >= 2) return restart(FaceHint.MISMATCH)
+                return restart(FaceHint.LIGHT)
+            }
             complete(FloatArray(first.size) { first[it] + vector[it] }.normalized())
         } finally {
             vector.fill(0f)

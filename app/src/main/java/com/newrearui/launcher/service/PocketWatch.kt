@@ -130,6 +130,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
             sensors.registerListener(listener, s, SensorManager.SENSOR_DELAY_NORMAL)
             Log.i(TAG, "pocket mode: watching")
         } else {
+            watching = false
             sensors.unregisterListener(listener)
             Log.i(TAG, "pocket mode: not watching")
         }
@@ -137,6 +138,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
+            if (stopped || !watching || !switchOn || e.values.firstOrNull()?.isFinite() != true) return
             val covered = e.values[0] < e.sensor.maximumRange.coerceAtLeast(1f) * 0.5f
             act(mode.reading(covered, SystemClock.uptimeMillis()))
             sync()
@@ -195,7 +197,9 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
         if (worker.isShutdown) return
         runCatching {
             worker.execute {
+                if (stopped || !switchOn) return@execute
                 val guest = bridge.guestOnTop() == true
+                if (stopped || !switchOn) return@execute
                 if (bridge.pocketSleep()) {
                     guestAtSleep = guest
                     pocketSleeping = true
@@ -203,7 +207,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
                 } else {
                     pocketSleeping = false
                     Log.w(TAG, "pocket: the back could not be switched off — left as it is")
-                    handler.post { mode.refused(); sync() }
+                    handler.post { if (!stopped && switchOn) { mode.refused(); sync() } }
                 }
             }
         }
@@ -220,7 +224,7 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
         if (worker.isShutdown) return
         runCatching {
             worker.execute {
-                if (bridge.pocketSleep()) {
+                if (!stopped && switchOn && bridge.pocketSleep()) {
                     pocketSleeping = false
                     bridge.pocketEnd(light = false)
                 }
@@ -243,8 +247,9 @@ class PocketWatch(private val context: Context, private val bridge: ShizukuBridg
                     if (!pocketSleeping) return@execute
                     pocketSleeping = false
                     bridge.clearLocalPocketed()
-                    tellPanel(pocketed = false, restore = true, guest = guestAtSleep)
-                    bridge.pocketEnd(light = true)
+                    val restore = !stopped && switchOn
+                    tellPanel(pocketed = false, restore = restore, guest = guestAtSleep)
+                    bridge.pocketEnd(light = restore)
                 } finally {
                     if (wakeToken.get() == token && wakeLock.isHeld) {
                         runCatching { wakeLock.release() }

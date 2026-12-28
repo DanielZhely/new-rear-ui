@@ -80,6 +80,7 @@ object NotificationAlert {
 
         /** What is on the front already when the relay (re)connects has been seen. */
         fun seed(active: Collection<String>) {
+            keys.clear()
             for (k in active) see(k)
         }
     }

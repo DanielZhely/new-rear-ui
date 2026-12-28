@@ -49,6 +49,34 @@ class PhoneStepTrackerTest {
         assertEquals(210, steps())
     }
 
+    @Test fun `invalid raw counts cannot replace the last valid baseline`() {
+        val tracker = tracker()
+        tracker.recordSteps(100)
+        tracker.recordSteps(-1)
+        tracker.recordSteps(107)
+        assertEquals(7, steps())
+    }
+
+    @Test fun `backward time zone changes keep the current steps and the next delta`() {
+        val tracker = tracker()
+        tracker.recordSteps(100)
+        tracker.recordSteps(123)
+        day = "2026-12-20"
+        tracker.refreshDay()
+        tracker.recordSteps(125)
+        assertEquals(25, steps())
+    }
+
+    @Test fun `very large totals saturate rather than wrapping negative after a restart`() {
+        val tracker = tracker()
+        tracker.recordSteps(0)
+        tracker.recordSteps(Int.MAX_VALUE - 10)
+        boot++
+        tracker.recordSteps(15)
+        assertEquals(Int.MAX_VALUE, steps())
+        assertEquals(Int.MAX_VALUE, ConfigStore(context).load().fitnessStepBuckets[6])
+    }
+
     @Test fun `the first counter sample of a new day does not import yesterday's unsampled steps`() {
         val tracker = tracker()
         tracker.recordSteps(100)

@@ -33,6 +33,7 @@ class PhoneStepTracker(
     private val sensorManager = context.getSystemService(SensorManager::class.java)
     private val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
     private var registered = false
+    private var lastSensorNanos = -1L
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) ==
@@ -41,7 +42,11 @@ class PhoneStepTracker(
     fun start() {
         refreshDay()
         if (registered || stepSensor == null || !hasPermission()) return
-        registered = sensorManager?.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_NORMAL) == true
+        registered = try {
+            sensorManager?.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_NORMAL) == true
+        } catch (_: SecurityException) {
+            false // Permission changed while registering.
+        }
     }
 
     fun stop() {
@@ -54,13 +59,13 @@ class PhoneStepTracker(
         refreshDay()
         if (hasPermission()) {
             start()
-            sensorManager?.flush(this)
+            if (registered) runCatching { sensorManager?.flush(this) }
         } else {
             stop()
         }
     }
 
-    fun resetToday() {
+    @Synchronized fun resetToday() {
         val today = dayNow()
         prefs.edit()
             .putString(KEY_DAY, today)
@@ -71,7 +76,9 @@ class PhoneStepTracker(
         onStepsUpdated(0, zeros)
     }
 
-    fun refreshDay() {
+    // The polling worker also checks midnight. It must not clear buckets between
+    // recording a sensor sample and publishing its new total.
+    @Synchronized fun refreshDay() {
         val today = dayNow()
         val previous = prefs.getString(KEY_DAY, null)
         if (previous == today) return
@@ -91,12 +98,14 @@ class PhoneStepTracker(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_STEP_COUNTER) return
-        val value = event.values.firstOrNull()?.takeIf { it.isFinite() } ?: return
-        recordSteps(value.roundToInt().coerceAtLeast(0))
+        if (!registered || event.sensor.type != Sensor.TYPE_STEP_COUNTER || event.timestamp <= lastSensorNanos) return
+        val value = event.values.firstOrNull()?.takeIf { it.isFinite() && it >= 0f } ?: return
+        lastSensorNanos = event.timestamp
+        recordSteps(value.roundToInt())
     }
 
-    internal fun recordSteps(raw: Int) {
+    @Synchronized internal fun recordSteps(raw: Int) {
+        if (raw < 0) return
         val today = dayNow()
         val bootCount = runCatching(bootCountNow).getOrDefault(-1)
         val elapsed = elapsedNow()
@@ -122,10 +131,10 @@ class PhoneStepTracker(
         if (delta > 0) {
             val hour = hourNow().coerceIn(0, 23)
             val bucketIdx = (hour / 2).coerceIn(0, 11)
-            buckets[bucketIdx] = (buckets[bucketIdx] + delta).coerceAtLeast(0)
+            buckets[bucketIdx] = (buckets[bucketIdx].toLong() + delta).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
 
-        val totalToday = buckets.sum().coerceAtLeast(0)
+        val totalToday = buckets.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val bucketList = buckets.toList()
 
         val changed = delta > 0 || savedDay != today || lastRaw < 0

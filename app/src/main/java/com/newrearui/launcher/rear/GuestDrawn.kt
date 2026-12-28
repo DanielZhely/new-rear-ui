@@ -20,15 +20,19 @@ object GuestDrawn {
     private val displayTask = Regex("""mDisplayId=(\d+) taskId=(\d+)""")
     private val requested = Regex("""Requested w=(\d+) h=(\d+)""")
 
-    fun drawn(dump: String, task: Int, display: Int, width: Int, height: Int): Boolean {
+    fun drawn(dump: String, task: Int, display: Int, width: Int, height: Int, exactSize: Boolean = false): Boolean {
         val starts = windowStart.findAll(dump).map { it.range.first }.toList()
         return starts.indices.any { i ->
             val block = dump.substring(starts[i], if (i + 1 < starts.size) starts[i + 1] else dump.length)
             val dt = displayTask.find(block)?.groupValues ?: return@any false
             val wh = requested.find(block)?.groupValues ?: return@any false
+            val requestedWidth = wh[1].toInt()
+            val requestedHeight = wh[2].toInt()
+            val matchesSize = if (exactSize) requestedWidth == width && requestedHeight == height
+                else requestedWidth in 1..width && requestedHeight in 1..height
             dt[1].toInt() == display && dt[2].toInt() == task &&
                 block.contains("ty=BASE_APPLICATION ") &&
-                wh[1].toInt() in 1..width && wh[2].toInt() in 1..height &&
+                matchesSize &&
                 block.contains("mHasSurface=true") && block.contains("mDrawState=HAS_DRAWN")
         }
     }

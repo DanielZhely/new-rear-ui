@@ -897,7 +897,7 @@ class RearWidgetsRenderer(private val context: Context) {
         get() = notificationAlarm
 
     fun setExternalClockTimer(state: ExternalClockTimer) {
-        if (frontClockTimer.active && !frontClockTimer.ringing && !state.active) {
+        if (frontClockTimer.active && frontClockTimer.running && !frontClockTimer.ringing && !state.active) {
             val nowMono = SystemClock.elapsedRealtime()
             recentTimerEndWallMs = System.currentTimeMillis() + frontClockTimer.remainingMs(nowMono)
             recentTimerClearedAtMono = nowMono
@@ -946,7 +946,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val cur = resolvedTimer(SystemClock.elapsedRealtime())
         if (!cur.active) return
         val nowMono = SystemClock.elapsedRealtime()
-        if (!cur.ringing) {
+        if (cur.running && !cur.ringing) {
             recentTimerEndWallMs = System.currentTimeMillis() + cur.remainingMs(nowMono)
             recentTimerClearedAtMono = nowMono
             recentTimerPkg = cur.pkg
@@ -1323,7 +1323,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val trigger = cachedNextAlarmMs
         // Ignore AlarmManager.nextAlarmClock entries scheduled for a running (or just-cancelled) Timer.
         val activeTimer = resolvedTimer(nowMono)
-        val timerExpectedEndWall = if (activeTimer.active && !activeTimer.ringing) {
+        val timerExpectedEndWall = if (activeTimer.active && activeTimer.running && !activeTimer.ringing) {
             nowWallMs + activeTimer.remainingMs(nowMono)
         } else 0L
         val matchesRunningTimer = trigger > 0L && timerExpectedEndWall > 0L &&
@@ -1366,7 +1366,7 @@ class RearWidgetsRenderer(private val context: Context) {
         if (trigger <= nowWallMs || (trigger - nowWallMs) > maxLeadMs) return false
         val nowMono = SystemClock.elapsedRealtime()
         val activeTimer = resolvedTimer(nowMono)
-        val timerExpectedEndWall = if (activeTimer.active && !activeTimer.ringing) {
+        val timerExpectedEndWall = if (activeTimer.active && activeTimer.running && !activeTimer.ringing) {
             nowWallMs + activeTimer.remainingMs(nowMono)
         } else 0L
         val matchesRunningTimer = timerExpectedEndWall > 0L &&
@@ -2289,7 +2289,6 @@ class RearWidgetsRenderer(private val context: Context) {
         panelAspect: Float = 1f,
         allowExternalOverrides: Boolean = true,
         faceResolver: ((com.newrearui.launcher.data.PanelFont?) -> PanelType.Face?)? = null,
-        drawWeatherAccessory: ((Canvas, Float, Float, Boolean) -> Unit)? = null,
         recordTouchBounds: Boolean = true,
         preserveWeatherPillBounds: Boolean = false,
         drawGlassBackground: (Canvas, RectF, Float, Int, Boolean) -> Boolean,
@@ -2322,7 +2321,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val charge = chargingSnapshot(nowMs)
         val carouselMode = fullscreen && config.effectiveWidgets.fullscreenCarousel
         if (carouselMode) {
-            drawCarouselWidgets(canvas, config, charge, alarm, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, carouselFloat, screenCornerRadius, leftInset, topInset, bottomInset, faceResolver, drawWeatherAccessory, recordTouchBounds, drawGlassBackground)
+            drawCarouselWidgets(canvas, config, charge, alarm, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, carouselFloat, screenCornerRadius, leftInset, topInset, bottomInset, faceResolver, recordTouchBounds, drawGlassBackground)
             return
         }
 
@@ -2364,9 +2363,6 @@ class RearWidgetsRenderer(private val context: Context) {
         for (box in boxes) {
             val baseBox = baseBoxes.firstOrNull { it.id == box.id }
             drawSingleBox(canvas, box, baseBox, config, charge, timer, face, typeface, weather, pageAlpha, aodBlend, nowMs, fullscreen, fahrenheit, recordTouchBounds = recordTouchBounds, faceResolver = faceResolver, drawGlassBackground = drawGlassBackground)
-            if (fullscreen && box.id == WidgetId.WEATHER && allowExternalOverrides) {
-                drawWeatherAccessory?.invoke(canvas, 0f, pageAlpha, recordTouchBounds)
-            }
         }
     }
 
@@ -2388,7 +2384,6 @@ class RearWidgetsRenderer(private val context: Context) {
         topInset: Float,
         bottomInset: Float,
         faceResolver: ((com.newrearui.launcher.data.PanelFont?) -> PanelType.Face?)? = null,
-        drawWeatherAccessory: ((Canvas, Float, Float, Boolean) -> Unit)? = null,
         recordTouchBounds: Boolean = true,
         drawGlassBackground: (Canvas, RectF, Float, Int, Boolean) -> Boolean,
     ) {
@@ -2458,9 +2453,6 @@ class RearWidgetsRenderer(private val context: Context) {
                 }
                 val activeSlot = recordTouchBounds && abs(delta) < 0.25f
                 drawSingleBox(canvas, heroBox, baseHeroBox, config, charge, timer, face, typeface, weather, slotAlpha, aodBlend, nowMs, true, fahrenheit, recordTouchBounds = activeSlot, faceResolver = faceResolver, drawGlassBackground = drawGlassBackground)
-                if (idOrAlarm == WidgetId.WEATHER) {
-                    drawWeatherAccessory?.invoke(canvas, slideX, slotAlpha, activeSlot)
-                }
                 if (activeSlot && slideX != 0f && !weatherClockPillBounds.isEmpty) {
                     weatherClockPillBounds.offset(slideX, 0f)
                 }

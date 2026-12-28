@@ -63,4 +63,5 @@ interface IRearEvents {
     // shell opens it only once this has returned, the file written.
     void onFrontShot(in ParcelFileDescriptor file) = 16;
     oneway void onFaceCheck(IRearFaceCheck check, boolean start) = 22;
+    oneway void onPortalRotation(String pkg, int turns) = 23;
 }

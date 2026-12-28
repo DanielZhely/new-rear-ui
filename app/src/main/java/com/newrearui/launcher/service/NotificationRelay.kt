@@ -55,15 +55,13 @@ class NotificationRelay : NotificationListenerService() {
             )
             debugRegistered = true
         }
-        // Whatever left the front while the relay was not bound, the back finds out now.
-        sendActive()
-        // And whatever is on the front already has been seen: an alert-once update of it is
-        // not news, however long ago the relay last heard of it. See NotificationAlert.
-        runCatching { activeNotifications }.getOrNull()?.let { all ->
-            seen.seed(all.map { it.key })
-        }
-        syncExternalClockTimer()
-        syncExternalClockAlarm()
+        syncFromFront(seedSeen = true)
+        syncMedia()
+    }
+
+    private fun syncMedia() {
+        sendBroadcast(Intent(RearActivity.ACTION_MEDIA_COMMAND).setPackage(packageName)
+            .putExtra(RearActivity.EXTRA_MEDIA_COMMAND, RearActivity.MEDIA_SYNC))
     }
 
     @Volatile private var externalTimerSubKey: String? = null
@@ -108,10 +106,12 @@ class NotificationRelay : NotificationListenerService() {
         relayGeneration++
         RelayWatch.connected = false
         cleanupRelayState()
+        syncMedia()
     }
 
     override fun onDestroy() {
         relayDestroyed = true
+        RelayWatch.connected = false
         relayGeneration++
         cleanupRelayState()
         relayWorker.shutdownNow()
@@ -119,6 +119,7 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     private fun cleanupRelayState() {
+        MediaNoticeArt.clear()
         mainHandler.removeCallbacksAndMessages(null)
         if (matchingRegistered) runCatching { unregisterReceiver(matching) }
         matchingRegistered = false
@@ -126,11 +127,12 @@ class NotificationRelay : NotificationListenerService() {
         debugRegistered = false
         externalTimerSubKey = null
         externalTimerFrontKey = null
-        lastExternalTimer = com.newrearui.launcher.rear.ExternalClockTimer.INACTIVE
+        if (lastExternalTimer.active) publishExternalTimer(com.newrearui.launcher.rear.ExternalClockTimer.INACTIVE)
         externalAlarmSubKey = null
         externalAlarmFrontKey = null
-        lastExternalAlarm = com.newrearui.launcher.rear.ExternalClockAlarm.INACTIVE
-        leftAt.clear()
+        if (lastExternalAlarm.active) publishExternalAlarm(com.newrearui.launcher.rear.ExternalClockAlarm.INACTIVE)
+        pendingPosts.clear()
+        seen.seed(emptyList())
         synchronized(recentPosts) { recentPosts.clear() }
     }
 
@@ -161,9 +163,7 @@ class NotificationRelay : NotificationListenerService() {
                 return
             }
             if (intent.action == RearActivity.ACTION_NOTIFICATIONS_SYNC) {
-                syncExternalClockTimer()
-                syncExternalClockAlarm()
-                sendActive()
+                syncFromFront(seedSeen = false)
                 return
             }
             if (!ConfigStore(this@NotificationRelay).load().matchFrontNotifications) return
@@ -178,29 +178,43 @@ class NotificationRelay : NotificationListenerService() {
         }
     }
 
-    /**
-     * Dispatch a notification action PendingIntent by key and index (used for synced external
-     * Clock timer/alarm controls on the rear screen).
-     */
-    private fun press(key: String, index: Int) {
+    /** A companion front notification can supply a missing button only for the same clock app. */
+    private fun press(
+        pkg: String, key: String, action: ClockAction, preferred: Int, companionKey: String?,
+    ) {
+        val all = frontSnapshot() ?: return
+        fun find(target: String) = all.firstOrNull { it.packageName == pkg && it.key == target }
+        fun button(sbn: StatusBarNotification, index: Int): android.app.PendingIntent? {
+            val actions = sbn.notification.actions.orEmpty()
+            val selected = action.index(actions.map { it.title?.toString().orEmpty() }, index)
+            return actions.getOrNull(selected)?.actionIntent
+        }
+        val original = find(key) ?: return
+        val intent = button(original, preferred)
+            ?: companionKey?.let { find(it) }?.let { button(it, -1) } ?: return
         runCatching {
-            val sbn = activeNotifications?.firstOrNull { it.key == key } ?: run { Log.w(TAG, "action $index: its notification is gone"); return }
-            val acts = sbn.notification.actions?.toList().orEmpty()
-            val action = acts.getOrNull(index) ?: run { Log.w(TAG, "action $index of ${sbn.packageName}: it has no such button now (${acts.size})"); return }
-            val intent = action.actionIntent ?: run { Log.w(TAG, "action ${action.title}: nothing to send"); return }
-            Log.i(TAG, "action ${action.title} of ${sbn.packageName}")
-            if (android.os.Build.VERSION.SDK_INT >= 34) {
-                val options = android.app.ActivityOptions.makeBasic()
-                    .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                intent.send(this, 0, null, null, null, null, options.toBundle())
-            } else intent.send()
+            val options = android.app.ActivityOptions.makeBasic()
+                .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+            intent.send(this, 0, null, null, null, null, options.toBundle())
         }.onFailure { Log.w(TAG, "action failed: ${it.message}") }
     }
 
     /** What is on the front now, every key, so the back drops what has left. */
-    private fun sendActive() {
+    private fun frontSnapshot() = runCatching { activeNotifications?.toList() }.getOrNull()
+
+    // Use one coherent snapshot for cards, timers and alarms. An unavailable
+    // listener is different from the user actually clearing the shade.
+    private fun syncFromFront(seedSeen: Boolean) {
+        val all = frontSnapshot() ?: return
+        val keys = all.map { it.key }
+        if (seedSeen) {
+            seen.seed(keys)
+            MediaNoticeArt.clear()
+            all.sortedBy { it.postTime }.forEach(MediaNoticeArt::post)
+        }
+        syncExternalClockTimer(all)
+        syncExternalClockAlarm(all)
         if (!ConfigStore(this).load().matchFrontNotifications) return
-        val keys = runCatching { activeNotifications }.getOrNull()?.map { it.key } ?: return
         BackNotices.keep(this, keys.toSet())
         sendBroadcast(
             Intent(RearActivity.ACTION_NOTIFICATIONS_ACTIVE).setPackage(packageName)
@@ -210,6 +224,7 @@ class NotificationRelay : NotificationListenerService() {
 
     /** Gone from the front — swiped, tapped, cleared, withdrawn: gone from the back too. */
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        MediaNoticeArt.remove(sbn.key)
         if (sbn.key == externalTimerSubKey || sbn.key == externalTimerFrontKey) {
             if (sbn.key == externalTimerSubKey) externalTimerSubKey = null
             if (sbn.key == externalTimerFrontKey) externalTimerFrontKey = null
@@ -222,9 +237,10 @@ class NotificationRelay : NotificationListenerService() {
         }
         // Gone, so the same key posted again later is new again — whatever the switches say.
         seen.forget(sbn.key)
-        val gone = android.os.SystemClock.elapsedRealtime()
-        leftAt.entries.removeIf { gone - it.value > 30_000L }
-        leftAt[sbn.key] = gone
+        pendingPosts.remove(sbn.key)
+        synchronized(recentPosts) {
+            recentPosts.keys.removeAll { it.startsWith(sbn.key + '\u0000') }
+        }
         if (!ConfigStore(this).load().matchFrontNotifications) return
         BackNotices.removed(this, sbn.key)
         sendBroadcast(
@@ -234,6 +250,7 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        MediaNoticeArt.post(sbn)
         // FIRST, before anything can return: whether this key was posted before. The filters
         // below drop ongoing posts, and a player's first post after it pauses — the first one
         // not ongoing — must still be known as an update of something already seen.
@@ -298,7 +315,6 @@ class NotificationRelay : NotificationListenerService() {
         if (sbn.packageName in config.mutedNotificationPackages) return
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
-        val app = appLabel(sbn.packageName)
         if (title.isNullOrBlank() && text.isNullOrBlank()) return
 
         // The body only when it was asked for separately (and not per-app masked).
@@ -325,6 +341,7 @@ class NotificationRelay : NotificationListenerService() {
         // for all of them. The summary cannot be the headline — it arrives second and
         // would replace the message you actually want — but it is the right thing to put
         // UNDER one, because saying how much more there is is what it was written for.
+        val app = appLabel(sbn.packageName)
         val next = cascade(sbn)
 
         Log.i(TAG, "relaying from ${sbn.packageName}${if (next != null) " (+1 in group)" else ""}" +
@@ -349,12 +366,13 @@ class NotificationRelay : NotificationListenerService() {
         // notice by asking its display whether there is a screen to show it on, and that
         // answer does not change the instant the keyevent is sent. A fifth of a second is
         // below noticing and comfortably past the state settling.
-        val asked = android.os.SystemClock.elapsedRealtime()
+        val batch = pendingPosts.getOrPut(sbn.key) { PendingBatch() }
+        batch.count++
         val bridge = runCatching { Graph.of(this).bridge }.getOrNull()
         val gen = relayGeneration
         executeRelay {
             if (gen != relayGeneration || relayDestroyed) return@executeRelay
-            val woke = bridge?.wake("a notification") == true
+            val woke = runCatching { bridge?.wake("a notification") == true }.getOrDefault(false)
             mainHandler.post {
                 if (gen != relayGeneration || relayDestroyed) return@post
                 if (woke) {
@@ -362,16 +380,18 @@ class NotificationRelay : NotificationListenerService() {
                 }
                 mainHandler.postDelayed({
                     if (gen != relayGeneration || relayDestroyed) return@postDelayed
-                    val left = leftAt[sbn.key]
-                    if (left != null && left >= asked) return@postDelayed
-                    relay(app, sbn, title, body, next, config)
+                    if (pendingPosts[sbn.key] !== batch) return@postDelayed
+                    if (--batch.count == 0) pendingPosts.remove(sbn.key)
+                    relay(app, sbn, title, body, next, ConfigStore(this).load())
                 }, WAKE_SETTLE_MS)
             }
         }
     }
 
-    /** When each notification lately left the front (elapsedRealtime), by key: see the card's sending above. */
-    private val leftAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // Main-thread callbacks. A removal invalidates only the deliveries already queued.
+    // A repost in the very same millisecond belongs to a fresh batch.
+    private class PendingBatch(var count: Int = 0)
+    private val pendingPosts = mutableMapOf<String, PendingBatch>()
 
     private fun relay(
         app: String,
@@ -381,10 +401,16 @@ class NotificationRelay : NotificationListenerService() {
         next: Pair<String, String>?,
         config: com.newrearui.launcher.data.PanelConfig,
     ) {
-        val itemKey = "${sbn.key}\u0000${title.orEmpty()}\u0000${body.orEmpty()}"
+        if (sbn.packageName in config.mutedNotificationPackages) return
+        val showBody = com.newrearui.launcher.data.NoticePrivacy.allowsBody(config, sbn.packageName)
+        val visibleBody = if (showBody) body.orEmpty() else ""
+        // The key travels with history even when text is hidden later. Never duplicate
+        // the message in it. The Android notification prefix still handles dismissal.
+        val identity = java.util.UUID.nameUUIDFromBytes((title.orEmpty() + '\u0000' + visibleBody).toByteArray())
+        val itemKey = sbn.key + '\u0000' + identity
         BackNotices.posted(
             this,
-            com.newrearui.launcher.rear.NoticeShade.Item(itemKey, sbn.packageName, app, title.orEmpty(), body.orEmpty()),
+            com.newrearui.launcher.rear.NoticeShade.Item(itemKey, sbn.packageName, app, title.orEmpty(), visibleBody),
             // In always-on with its own notification icons, no banner over the back: the icon says it.
             quiet = BackNotices.panelAod && config.aodNoticesQuiet,
         )
@@ -399,12 +425,12 @@ class NotificationRelay : NotificationListenerService() {
                 // Distinct key per message content so 2+ notifications from the same app/chat stay separate.
                 .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, itemKey)
                 .putExtra(RearActivity.EXTRA_NOTIFICATION_TITLE, title.orEmpty())
-                .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, body.orEmpty())
+                .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, visibleBody)
                 .putExtra(RearActivity.EXTRA_NOTIFICATION_MORE_TITLE, next?.first.orEmpty())
                 .putExtra(
                     RearActivity.EXTRA_NOTIFICATION_MORE_TEXT,
                     // The second card's body obeys the same switch as the first's.
-                    if (com.newrearui.launcher.data.NoticePrivacy.allowsBody(config, sbn.packageName)) next?.second.orEmpty() else "",
+                    if (showBody) next?.second.orEmpty() else "",
                 ),
         )
     }
@@ -478,6 +504,13 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     private fun handleExternalTimerCommand(command: String, pkg: String, key: String, actionIndex: Int) {
+        val button = when (command) {
+            RearActivity.TIMER_CMD_PAUSE -> ClockAction.PAUSE
+            RearActivity.TIMER_CMD_RESUME -> ClockAction.RESUME
+            RearActivity.TIMER_CMD_CANCEL, RearActivity.TIMER_CMD_DISMISS -> ClockAction.END_TIMER
+            else -> return
+        }
+        if (key.isEmpty() || key != lastExternalTimer.key || pkg != lastExternalTimer.pkg) return
         val targetPkg = pkg.ifBlank { XIAOMI_CLOCK }
         if (targetPkg == XIAOMI_CLOCK) {
             val action = when (command) {
@@ -494,33 +527,14 @@ class NotificationRelay : NotificationListenerService() {
                 }.onFailure { Log.w(TAG, "external timer broadcast failed: ${it.message}") }
             }
         }
-        // Also dispatch the matching notification PendingIntent action cleanly (especially when dismissing a finished timer!).
-        val isStop = command == RearActivity.TIMER_CMD_CANCEL || command == RearActivity.TIMER_CMD_DISMISS
-        val frontKey = externalTimerFrontKey
-        if (key.isNotEmpty() && actionIndex >= 0 && (targetPkg != XIAOMI_CLOCK || key == frontKey || isStop)) {
-            press(key, actionIndex)
-        } else if (isStop && !frontKey.isNullOrEmpty()) {
-            val all = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
-            val frontSbn = all.firstOrNull { it.key == frontKey }
-            val acts = frontSbn?.notification?.actions?.toList().orEmpty()
-            val stopIdx = acts.indexOfFirst { a ->
-                val t = a.title?.toString().orEmpty()
-                t.contains("dismiss", true) || t.contains("stop", true) || t.contains("cancel", true) || t.contains("delete", true)
-            }
-            if (stopIdx >= 0) press(frontKey, stopIdx)
+        val isStop = button == ClockAction.END_TIMER
+        if (targetPkg != XIAOMI_CLOCK || key == externalTimerFrontKey || isStop) {
+            press(targetPkg, key, button, actionIndex, externalTimerFrontKey.takeIf { key == externalTimerSubKey })
         }
-        if (isStop) {
-            mainHandler.postDelayed({ syncExternalClockTimer() }, 350L)
-        }
+        // The panel has optimistically updated the timer. Correct it even if the
+        // live notification changed buttons or the clock declined the action.
+        mainHandler.postDelayed({ syncExternalClockTimer() }, 350L)
     }
-
-    private fun isSnoozeLabel(label: String): Boolean =
-        label.contains("snooze", true) || label.contains("repeat", true) || label.contains("later", true)
-
-    private fun isDismissLabel(label: String): Boolean =
-        label.contains("dismiss", true) || label.contains("stop", true) ||
-            label.contains("turn off", true) || label.contains("off", true) ||
-            label.contains("close", true) || label.contains("cancel", true)
 
     private fun handleExternalAlarmCommand(
         command: String,
@@ -530,6 +544,14 @@ class NotificationRelay : NotificationListenerService() {
         key: String,
         actionIndex: Int,
     ) {
+        val button = when (command) {
+            RearActivity.ALARM_CMD_SNOOZE -> ClockAction.SNOOZE
+            RearActivity.ALARM_CMD_DISMISS, RearActivity.ALARM_CMD_CANCEL -> ClockAction.DISMISS_ALARM
+            else -> return
+        }
+        if (key.isNotEmpty() && (key != lastExternalAlarm.key || pkg != lastExternalAlarm.pkg ||
+                alarmId != lastExternalAlarm.alarmId)
+        ) return
         val targetPkg = pkg.ifBlank { XIAOMI_CLOCK }
         if (targetPkg == XIAOMI_CLOCK) {
             val action = when (command) {
@@ -550,40 +572,13 @@ class NotificationRelay : NotificationListenerService() {
                 }.onFailure { Log.w(TAG, "external alarm broadcast failed: ${it.message}") }
             }
         }
-        val all = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
-        var dispatched = false
         if (key.isNotEmpty()) {
-            if (actionIndex >= 0) {
-                press(key, actionIndex)
-                dispatched = true
-            } else {
-                val subActs = all.firstOrNull { it.key == key }?.notification?.actions?.toList().orEmpty()
-                val idx = subActs.indexOfFirst { a ->
-                    val t = a.title?.toString().orEmpty()
-                    if (command == RearActivity.ALARM_CMD_SNOOZE) isSnoozeLabel(t) else isDismissLabel(t)
-                }
-                if (idx >= 0) {
-                    press(key, idx)
-                    dispatched = true
-                }
-            }
-        }
-        val frontKey = externalAlarmFrontKey
-        if (!frontKey.isNullOrEmpty() && (frontKey != key || !dispatched)) {
-            val frontActs = all.firstOrNull { it.key == frontKey }?.notification?.actions?.toList().orEmpty()
-            val idx = frontActs.indexOfFirst { a ->
-                val t = a.title?.toString().orEmpty()
-                if (command == RearActivity.ALARM_CMD_SNOOZE) isSnoozeLabel(t) else isDismissLabel(t)
-            }
-            if (idx >= 0) {
-                press(frontKey, idx)
-            }
+            press(targetPkg, key, button, actionIndex, externalAlarmFrontKey.takeIf { key == externalAlarmSubKey })
         }
         mainHandler.postDelayed({ syncExternalClockAlarm() }, 350L)
     }
 
-    private fun syncExternalClockAlarm() {
-        val all = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+    private fun syncExternalClockAlarm(all: List<StatusBarNotification> = frontSnapshot().orEmpty()) {
         val sub = all.firstOrNull { parseSubScreenAlarm(it) != null }
         val front = all.firstOrNull { parseFrontClockAlarm(it) != null }
         externalAlarmSubKey = sub?.key
@@ -622,8 +617,8 @@ class NotificationRelay : NotificationListenerService() {
         val rawParam = n.extras.getString("miui.rear.param") ?: return null
         val title = n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
         val acts = n.actions?.toList().orEmpty().map { it.title?.toString().orEmpty() }
-        val snoozeIdx = acts.indexOfFirst { isSnoozeLabel(it) }
-        val dismissIdx = acts.indexOfFirst { isDismissLabel(it) }
+        val snoozeIdx = acts.indexOfFirst { ClockAction.SNOOZE.matches(it) }
+        val dismissIdx = acts.indexOfFirst { ClockAction.DISMISS_ALARM.matches(it) }
         return com.newrearui.launcher.rear.ExternalClockAlarm.fromRearParamJson(
             jsonStr = rawParam,
             pkg = sbn.packageName,
@@ -647,8 +642,8 @@ class NotificationRelay : NotificationListenerService() {
         val text = (focus?.optString("content").orEmpty().ifBlank { null }
             ?: extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()).orEmpty()
         val acts = n.actions?.toList().orEmpty().map { it.title?.toString().orEmpty() }
-        val hasSnooze = acts.any { isSnoozeLabel(it) }
-        val hasDismiss = acts.any { isDismissLabel(it) }
+        val hasSnooze = acts.any { ClockAction.SNOOZE.matches(it) }
+        val hasDismiss = acts.any { ClockAction.DISMISS_ALARM.matches(it) }
         val mentionsTimer = title.contains("timer", true) || text.contains("timer", true) ||
             title.contains("time's up", true) || focusBusiness.equals("timer", true)
         if (mentionsTimer && !hasSnooze) return null
@@ -661,8 +656,8 @@ class NotificationRelay : NotificationListenerService() {
             ((isAlarmChannel || title.contains("alarm", true)) && hasDismiss && !mentionsTimer)
         if (!isAlarmNotif) return null
 
-        val snoozeIdx = acts.indexOfFirst { isSnoozeLabel(it) }
-        val dismissIdx = acts.indexOfFirst { isDismissLabel(it) }
+        val snoozeIdx = acts.indexOfFirst { ClockAction.SNOOZE.matches(it) }
+        val dismissIdx = acts.indexOfFirst { ClockAction.DISMISS_ALARM.matches(it) }
         val ringing = (n.category == android.app.Notification.CATEGORY_ALARM || hasSnooze) && !hasUpcomingWord
         val nowWall = System.currentTimeMillis()
         val triggerMs = n.`when`.takeIf { it > nowWall + 5_000L }
@@ -737,8 +732,7 @@ class NotificationRelay : NotificationListenerService() {
         )
     }
 
-    private fun syncExternalClockTimer() {
-        val all = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
+    private fun syncExternalClockTimer(all: List<StatusBarNotification> = frontSnapshot().orEmpty()) {
         val sub = all.firstOrNull { parseSubScreenTimer(it) != null }
         val front = all.firstOrNull { parseFrontClockTimer(it, null) != null }
         externalTimerSubKey = sub?.key
@@ -777,12 +771,8 @@ class NotificationRelay : NotificationListenerService() {
         val rawParam = n.extras.getString("miui.rear.param") ?: return null
         val title = n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
         val acts = n.actions?.toList().orEmpty().map { it.title?.toString().orEmpty() }
-        val toggleIdx = acts.indexOfFirst { t ->
-            t.contains("pause", true) || t.contains("resume", true) || t.contains("continue", true) || t.contains("start", true)
-        }
-        val stopIdx = acts.indexOfFirst { t ->
-            t.contains("cancel", true) || t.contains("dismiss", true) || t.contains("stop", true) || t.contains("delete", true)
-        }
+        val toggleIdx = acts.indexOfFirst { ClockAction.PAUSE.matches(it) || ClockAction.RESUME.matches(it) }
+        val stopIdx = acts.indexOfFirst(ClockAction.END_TIMER::matches)
         return com.newrearui.launcher.rear.ExternalClockTimer.fromRearParamJson(
             jsonStr = rawParam,
             pkg = sbn.packageName,
@@ -792,7 +782,7 @@ class NotificationRelay : NotificationListenerService() {
             fallbackTitle = title.ifBlank { "Timer" },
             toggleActionIndex = toggleIdx,
             stopActionIndex = stopIdx,
-            previousTotalMs = if (lastExternalTimer.active) lastExternalTimer.totalMs else 0L,
+            previousTotalMs = lastExternalTimer.takeIf { it.active && !it.ringing && it.key == sbn.key }?.totalMs ?: 0L,
         )
     }
 
@@ -821,18 +811,20 @@ class NotificationRelay : NotificationListenerService() {
         val focusWhen = focusTimer?.optLong("timerWhen", 0L) ?: 0L
         val isFocusTimer = focusBusiness.equals("timer", ignoreCase = true) || focusWhen > 0L
         val mentionsTimer = title.contains("timer", true) || text.contains("timer", true) || title.contains("time's up", true)
+        // A stopwatch also offers Pause/Resume, but its chronometer counts up.
+        // Treat an explicit countdown as stronger evidence than a channel name.
+        val stopwatch = n.channelId?.contains("stopwatch", true) == true ||
+            focusBusiness.equals("stopwatch", true) || title.contains("stopwatch", true) ||
+            (!mentionsTimer && extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER, false))
+        if (!isCountdownChrono && !isFocusTimer && stopwatch) return null
         val looksLikeTimerByActs = acts.any {
             it.contains("pause", true) || it.contains("resume", true) || it.contains("add 1", true) ||
                 (mentionsTimer && (it.contains("dismiss", true) || it.contains("stop", true)))
         }
         if (!isCountdownChrono && !isFocusTimer && !looksLikeTimerByActs && !(mentionsTimer && acts.isNotEmpty())) return null
 
-        val toggleIdx = acts.indexOfFirst { t ->
-            t.contains("pause", true) || t.contains("resume", true) || t.contains("continue", true)
-        }
-        val stopIdx = acts.indexOfFirst { t ->
-            t.contains("cancel", true) || t.contains("dismiss", true) || t.contains("stop", true) || t.contains("delete", true)
-        }
+        val toggleIdx = acts.indexOfFirst { ClockAction.PAUSE.matches(it) || ClockAction.RESUME.matches(it) }
+        val stopIdx = acts.indexOfFirst(ClockAction.END_TIMER::matches)
         val ringing = !isCountdownChrono && focusWhen <= 0L && (
             title.contains("time's up", true) || text.contains("time's up", true) ||
                 title.contains("stopped", true) || text.contains("stopped", true) ||
@@ -842,7 +834,9 @@ class NotificationRelay : NotificationListenerService() {
             isCountdownChrono || (focusTimer?.optInt("timerType", 0) ?: 0) < 0 ||
                 acts.any { it.contains("pause", true) }
             )
-        val parsedDigitsMs = parseMmSsMillis(title) ?: parseMmSsMillis(text) ?: 0L
+        val titleTime = parseMmSsMillis(title)
+        val parsedDigitsMs = titleTime ?: parseMmSsMillis(text)
+        val previous = prev?.takeIf { it.active && !it.ringing && it.key == sbn.key }
         val nowWall = System.currentTimeMillis()
         val nowElapsed = SystemClock.elapsedRealtime()
         val whenTarget = if (isCountdownChrono && n.`when` > 0L) n.`when` else focusWhen
@@ -852,24 +846,23 @@ class NotificationRelay : NotificationListenerService() {
             ringing = ringing,
             nowWallMs = nowWall,
             nowElapsedMs = nowElapsed,
-            label = if (parseMmSsMillis(title) != null) text.ifBlank { "Timer" } else title.ifBlank { "Timer" },
+            label = if (titleTime != null) text.ifBlank { "Timer" } else title.ifBlank { "Timer" },
             alertTitle = if (title.contains("stopped", true) || title.isBlank()) "Time's up" else title,
             pkg = sbn.packageName,
             key = sbn.key,
-            pausedRemainingFallbackMs = parsedDigitsMs.takeIf { it > 0L }
-                ?: prev?.takeIf { it.active }?.remainingMs(nowElapsed)
-                ?: 0L,
-            previousTotalMs = prev?.takeIf { it.active }?.totalMs ?: 0L,
+            pausedRemainingFallbackMs = parsedDigitsMs ?: previous?.remainingMs(nowElapsed) ?: 0L,
+            previousTotalMs = previous?.totalMs ?: 0L,
             toggleActionIndex = toggleIdx,
             stopActionIndex = stopIdx,
         )
     }
 
     private fun parseMmSsMillis(raw: String): Long? {
-        val m = Regex("""(\d{1,2}):(\d{2})(?::(\d{2}))?""").find(raw) ?: return null
+        val m = TIMER_DIGITS.find(raw) ?: return null
         val p1 = m.groupValues[1].toLongOrNull() ?: return null
         val p2 = m.groupValues[2].toLongOrNull() ?: return null
         val p3 = m.groupValues.getOrNull(3)?.takeIf { it.isNotEmpty() }?.toLongOrNull()
+        if (p2 >= 60L || (p3 != null && p3 >= 60L)) return null
         val secs = if (p3 != null) p1 * 3600L + p2 * 60L + p3 else p1 * 60L + p2
         return secs * 1000L
     }
@@ -895,6 +888,7 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     private companion object {
+        private val TIMER_DIGITS = Regex("""(?<![\d:])(\d{1,6}):(\d{2})(?::(\d{2}))?(?![\d:])""")
         private const val XIAOMI_CLOCK = "com.android.deskclock"
         private val CLOCK_PACKAGES = setOf(
             "com.android.deskclock",

@@ -118,12 +118,13 @@ TergoUI automatically detects your device model (via system properties, model co
 ### 2. Main Screens & Hold-to-Switch
 - **3 Built-In Main Screens:**
   - **Clock:** Your customized clock face, wallpaper, shaders, weather effects, and Glass/Material/HyperOS styling.
-  - **Mi Fitness (Step Counter):** Live clock, day/date, hardware `TYPE_STEP_COUNTER` daily steps, 12×4 dot-matrix hourly activity chart (`00:00–24:00`), 4 official color themes (`Amber`, `Green`, `Purple`, `Blue`), independent font, configurable daily step goal (`2,000–20,000`), and optional between-cameras camera button.
-  - **Weather:** Dynamic time-of-day HyperOS sky (sun glow, moving clouds, night stars, rain, snow, thunder) with 4-hour forecast, tap-to-refresh clock pill, °C/°F toggle, auto-location, and optional between-cameras camera button.
+  - **Mi Fitness (Step Counter):** Live clock, day/date, hardware `TYPE_STEP_COUNTER` daily steps, 12×4 dot-matrix hourly activity chart (`00:00–24:00`), 4 official color themes (`Amber`, `Green`, `Purple`, `Blue`), independent font, configurable daily step goal (`2,000–20,000`).
+  - **Weather:** Dynamic time-of-day HyperOS sky (sun glow, moving clouds, night stars, rain, snow, thunder) with 4-hour forecast, tap-to-refresh clock pill, °C/°F toggle, auto-location.
 - **Hold-to-Switch Carousel:** Long-press (~0.4 s) anywhere on the main screen to zoom into a smooth 120fps HyperOS card switcher and pick between Clock, Mi Fitness, and Weather directly on the back.
 - **Smart Deduplication:** Setting Weather or Mi Fitness as your main screen automatically hides its duplicate card in the Widgets drawer without losing your saved widget settings.
 
 ### 3. Clock Faces & Per-Element Transforms
+- **Clock profiles** — At the top of **Clock**, create a named copy of your current layout and add an optional description. Each profile saves its own time style, format, date, battery, camera shortcut, colors and positions. Tap another profile to switch. **Edit profile** lets you rename or delete it.
 - **9 HyperOS-Inspired Clock Styles** (3×3 selector with universal smooth morphing across faces):
   - `Digital` (Horizontal or Vertical stacked with Left–Center–Right alignment), `Magazine`, `Minimal Dial` (analog), `Bold Stack`, `Condensed`, `Eastern`, `Split`, `Corner`, and `Dual` (modular overlapping digits with see-through hours and configurable `5–100%` Liquid Glass minutes opaqueness).
 - **Time Formatting:** Show/hide clock, custom time color, `12-hour` / `24-hour` toggle, and animated `Seconds` toggle.
@@ -132,13 +133,12 @@ TergoUI automatically detects your device model (via system properties, model co
   2. Battery icon (plus drained glass dark-blur fill)
   3. Battery percentage (inside battery or outside with independent placement)
   4. Date
-  5. Camera shortcut button
 
 ### 4. Rear Widgets, Timers & Alarms
 - **Pull-Up Fullscreen Widgets Page:** Smooth tactile 1:1 finger-tracked pull-up with live Gaussian-blurred darkened backdrop and foreground recede; supports **Swipe pages** (carousel) or **All together** (grid) layouts, custom **Widget order**, per-widget font & `75–135%` scale, and per-widget **Keep visible in AOD**.
 - **7 Configurable Widgets:**
   1. **Mi Fitness:** Step count, dot-matrix chart, 4 color themes, live clock, date, and axis toggles + custom text colors.
-  2. **Weather Card:** 4 layouts (`Forecast`, `Standard`, `Compact`, `Large °`), color vector or monochrome icons, Open-Meteo geocoding & forecast, °C/°F, decimals, `km/h`/`mph`/`m/s` wind, humidity, feels like, high/low, air pressure (hPa), between-cameras camera button, and per-metric toggles & colors.
+  2. **Weather Card:** 4 layouts (`Forecast`, `Standard`, `Compact`, `Large °`), color vector or monochrome icons, Open-Meteo geocoding & forecast, °C/°F, decimals, `km/h`/`mph`/`m/s` wind, humidity, feels like, high/low, air pressure (hPa), and per-metric toggles & colors.
   3. **Charging Data:** Live wattage (W), current (`mA`/`A`), voltage (`V`/`mV`), temperature (`°C`/`°F`), charging speed tier (HyperCharge/Fast PD/Standard), remaining capacity (mAh), ETA to full, battery cycles & health, progress bar, 3 layouts (`Grid`, `Stack`, `Compact`), and `Only show while charging`.
   4. **Rear Clock Timer:** Start/pause/cancel timers directly from the rear screen (`-`/`+`/Start + `1m`/`5m`/`10m` presets), syncs with front Xiaomi/Android Clock timers, featuring a depleting liquid backdrop and sliding digits.
   5. **System Monitor:** Live RAM (% or GB), internal storage, progress bars, uptime, battery health, free RAM, CPU cores & clock speed, display refresh rate (Hz), and Android version.
@@ -147,7 +147,9 @@ TergoUI automatically detects your device model (via system properties, model co
 - **Upcoming & Ringing Alarms:** Automatically surfaces a Xiaomi-style alarm screen with working **Snooze** and **Stop** controls for ringing or upcoming alarms within a configurable lead time (`5m` to `2h`).
 
 ### 5. Media Player, Vinyl & Synced Lyrics
-- **2 Cover Styles:** Crisp `Square` artwork or a rotating `Vinyl` record disc (spins during playback, pauses cleanly, and animates track changes into/out of the camera rings).
+- **Square artwork** offers the stock icon or soft corners with an adjustable radius. Either shape can fade at all four corners, with a separate strength slider.
+- **Vinyl** spins during playback, pauses cleanly, and animates track changes into and out of the camera rings.
+- **Artwork color background** on the media page uses the strongest color in the playing cover for a soft glow along the bottom of the display. Switch it off in Media to keep your usual backdrop.
 - **Camera-Ring Gauges:** Top lens ring tracks playback progress with curved time labels; bottom lens ring displays volume level with a dynamic speaker/mute glyph.
 - **Touch Controls:** Right-edge vertical drag for volume, horizontal scrub bar, transport buttons (Previous / Play-Pause / Next), and `Auto-switch on playback`.
 - **Synced Lyrics (Optional Opt-In):** Fetches timestamped lyrics via `lrclib.net` (cached locally; cleared if disabled) and displays them curved around the vinyl or above square artwork.
@@ -172,7 +174,7 @@ TergoUI automatically detects your device model (via system properties, model co
 - **App Filtering & Pinning:** Show **All apps** (pinned first) or **Selected only**, with search and pin ordering.
 - **Full Guest App Control:**
   - Pull up over any running rear app for **Panel / Resume**, **Front** (send to front screen), and **Close**.
-  - Pull further up for live **Per-App Rear DPI (`72–600 dpi`)**, **Keep right of cameras** (confined mode beside the camera island with live adaptive **Camera Strip** color matching), and **Width right of cameras** slider.
+  - Pull further up for **Per-App Rear DPI (`72–600 dpi`)**, **Keep right of cameras**, the width slider, and **App rotation**. Select **0°, 90°, 180° or 270°** clockwise, then close the drawer to apply it. Each app remembers its own angle. The drawer and gestures stay upright.
   - **Local Rear Keyboard:** Opens the soft keyboard directly on the rear display for full-width guest apps.
   - **“Send to back” Quick Settings Tile:** One tap from the front screen's Android Quick Settings moves your current app straight to the rear screen.
 
@@ -195,12 +197,14 @@ TergoUI automatically detects your device model (via system properties, model co
 
 | Gesture on Rear Screen | Action |
 | :--- | :--- |
-| **Swipe up from bottom edge** | Open Rear App Drawer (pull further up over an app for DPI / Width / Confine controls) |
+| **Swipe up from bottom edge** | Open Rear App Drawer (pull further up over an app for DPI, width, camera clearance and rotation) |
 | **Swipe down from top-right** | Open Quick Settings / Control Center *(swappable with Notifications)* |
 | **Swipe down from top-left** | Open Notification Shade *(swipe horizontally to switch between QS & Notifications)* |
 | **Swipe up on main screen** | Pull up fullscreen Rear Widgets page |
 | **Swipe down on main screen** | Switch to Media Player page *(when media is active)* |
 | **Long-press main screen (0.4 s)** | Open Hold-to-Switch chooser (`Clock`, `Mi Fitness`, `Weather`) |
+| **Swipe right from between the cameras** | Pull in the black camera preview on rear home. Drag past halfway or flick right to launch Camera. A short pull cancels. |
+| **Swipe left from the right edge in Camera** | Drag Camera back over the blurred launcher. Release a short pull to stay in Camera, or pull past halfway or flick left to close it. |
 | **Swipe left from right edge** | System Back (in apps) or Rear Moments (on launcher) |
 | **Double-tap main screen** | Sleep rear display (or reveal AOD wake slider when in AOD) |
 | **Three-finger swipe up (front screen)** | Crop & send a Rear Moment straight to the back display |

@@ -5,7 +5,9 @@ import android.graphics.fonts.FontStyle
 import android.graphics.fonts.SystemFonts
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.newrearui.launcher.data.PanelConfig
 import com.newrearui.launcher.data.PanelFont
+import com.newrearui.launcher.data.WidgetFrame
 import com.newrearui.launcher.data.PanelFontFile
 import com.newrearui.launcher.rear.FontFileInfo
 import com.newrearui.launcher.rear.PanelType
@@ -60,9 +62,14 @@ object PanelFonts {
     /** The folder imported fonts are copied into, read by both processes. */
     private fun dir(context: Context) = File(context.filesDir, "fonts").apply { mkdirs() }
 
+    // The staging file may already be a valid face before it is accepted or published.
+    private fun published(context: Context) = dir(context).listFiles().orEmpty()
+        .filter { it.isFile && it.extension.lowercase() in setOf("otf", "ttf", "ttc") }
+        .sortedBy { it.name }
+
     fun imported(context: Context): List<PanelFont> {
         val groups = LinkedHashMap<String, MutableList<PanelFontFile>>()
-        for (file in dir(context).listFiles().orEmpty().sortedBy { it.name }) {
+        for (file in published(context)) {
             val info = FontFileInfo.read(file) ?: continue
             groups.getOrPut(info.family) { mutableListOf() } +=
                 PanelFontFile(file.path, 0, info.weight, info.variable, revision = file.lastModified())
@@ -92,7 +99,17 @@ object PanelFonts {
             val clean = shown.orEmpty().replace(Regex("[^A-Za-z0-9._ -]"), "_").take(80).trim()
             val staged = File.createTempFile(".import-", ".font", dir(context)).also { pending = it }
             context.contentResolver.openInputStream(uri)?.use { input ->
-                staged.outputStream().use { input.copyTo(it) }
+                staged.outputStream().use { out ->
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > 64 * 1024 * 1024) return null
+                        out.write(buffer, 0, n)
+                    }
+                }
             } ?: return null
             val info = FontFileInfo.read(staged) ?: return null
             if (info.italic || !info.hasClockGlyphs || bundled.any { it.name.equals(info.family, ignoreCase = true) }) return null
@@ -101,8 +118,20 @@ object PanelFonts {
             val familySlug = info.family.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48).trim('_')
                 .ifEmpty { "font" }
             val weightTag = if (info.variable) "var" else "${info.weight}"
-            val name = "$familySlug-$weightTag.$ext"
-            val target = File(dir(context), name)
+            // A slug can be shared by unrelated families. Keep reimports at the
+            // existing path even if a provider has changed the display extension.
+            val target = published(context).firstOrNull { file ->
+                val old = FontFileInfo.read(file)
+                old?.family == info.family && info.variable == old.variable &&
+                    (info.variable || info.weight == old.weight)
+            } ?: run {
+                var candidate = File(dir(context), "$familySlug-$weightTag.$ext")
+                var suffix = 1
+                while (candidate.exists()) {
+                    candidate = File(dir(context), "$familySlug-${suffix++}-$weightTag.$ext")
+                }
+                candidate
+            }
             val revision = maxOf(System.currentTimeMillis(), target.lastModified() + 1L)
             if (!staged.setLastModified(revision)) return null
             java.nio.file.Files.move(staged.toPath(), target.toPath(),
@@ -123,8 +152,33 @@ object PanelFonts {
         return withoutRevision(a) == withoutRevision(b)
     }
 
-    fun remove(font: PanelFont) {
-        font.files.forEach { File(it.path).delete() }
+    @Synchronized
+    fun remove(context: Context, font: PanelFont): Boolean {
+        if (!isImported(context, font)) return false
+        // The picker collapses duplicates and static weights hidden by a variable face.
+        val files = published(context).filter { FontFileInfo.read(it)?.family == font.name }
+        return files.isNotEmpty() && files.all { it.delete() }
+    }
+
+    /** A saved family may predate another weight or a variable font import. */
+    internal fun withoutImported(context: Context, config: PanelConfig, removed: PanelFont): PanelConfig {
+        fun keep(font: PanelFont?) = font?.takeUnless { it.name == removed.name && isImported(context, it) }
+        fun WidgetFrame.cleared() = copy(font = keep(font))
+        val w = config.widgets
+        return config.copy(
+            font = keep(config.font),
+            fitnessMainScreenFont = keep(config.fitnessMainScreenFont),
+            widgets = w.copy(
+                font = keep(w.font),
+                charging = w.charging.copy(frame = w.charging.frame.cleared()),
+                weather = w.weather.copy(frame = w.weather.frame.cleared()),
+                clockTimer = w.clockTimer.copy(frame = w.clockTimer.frame.cleared()),
+                system = w.system.copy(frame = w.system.frame.cleared()),
+                timer = w.timer.copy(frame = w.timer.frame.cleared()),
+                note = w.note.copy(frame = w.note.frame.cleared()),
+                fitness = w.fitness.copy(frame = w.fitness.frame.cleared()),
+            ),
+        )
     }
 
     /** One file with a weight axis stands for the family; otherwise one file per weight. */

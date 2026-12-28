@@ -64,7 +64,7 @@ class RearActivity : Activity() {
         const val EXTRA_PORTAL_COVERED = "covered"
 
         /**
-         * The panel's camera button was pressed.
+         * The panel's camera swipe was committed.
          *
          * Sent from `:rear` to the main process, which is where the Shizuku binding
          * lives — this process has none of its own and should not grow one. An ordinary
@@ -72,6 +72,7 @@ class RearActivity : Activity() {
          * privileged part happens on the other side.
          */
         const val ACTION_OPEN_CAMERA = "com.newrearui.launcher.OPEN_CAMERA"
+        const val EXTRA_CAMERA_HOME = "camera_home"
         const val ACTION_REFRESH_WEATHER = "com.newrearui.launcher.REFRESH_WEATHER"
         const val ACTION_MAIN_SCREEN_SELECTED = "com.newrearui.launcher.MAIN_SCREEN_SELECTED"
         const val EXTRA_MAIN_SCREEN = "main_screen"
@@ -485,6 +486,7 @@ class RearActivity : Activity() {
     }
 
     private lateinit var dial: RearDialView
+    private var cameraSwipe: CameraSwipe? = null
 
     /** Between onStart and onStop — stopped behind a guest, the sleep timer stands down. */
     private var started = false
@@ -726,13 +728,6 @@ class RearActivity : Activity() {
             announceGuard(m.aod || m.locked || m.controlCenter, m.controlCenter, m.aod)
         }
 
-        // Fire-and-forget across the process boundary. This process cannot open the
-        // camera itself — the Shizuku binding is in the main one — and it deliberately
-        // learns nothing about whether the launch worked: there is no screen here to
-        // report a failure on, and the camera either appears or it does not.
-        dial.onCameraTap = {
-            sendBroadcast(Intent(ACTION_OPEN_CAMERA).setPackage(packageName))
-        }
         dial.onWeatherRefreshTap = {
             sendBroadcast(Intent(ACTION_REFRESH_WEATHER).setPackage(packageName))
         }
@@ -912,14 +907,22 @@ class RearActivity : Activity() {
             armSleep()
         }
         setContentView(dial)
-        // See MEDIA_SYNC: this process may have been created long after the media
-        // session was, and there is no other way for it to find out.
-        sendBroadcast(
-            Intent(ACTION_MEDIA_COMMAND)
-                .setPackage(packageName)
-                .putExtra(EXTRA_MEDIA_COMMAND, MEDIA_SYNC),
+        cameraSwipe = CameraSwipe(
+            home = dial,
+            host = window.decorView,
+            allowed = {
+                panelResumed && !covered && !calibrating && !inAod && !pocketed &&
+                    !aodSleepRequested && !sleepStage.dimming && dial.canSwipeToCamera()
+            },
+            launch = {
+                cameraSwipe?.withBackground { frame ->
+                    if (panelResumed && !covered && !inAod && !dial.isLocked) {
+                        sendBroadcast(Intent(ACTION_OPEN_CAMERA).setPackage(packageName)
+                            .putExtra(EXTRA_CAMERA_HOME, frame))
+                    }
+                }
+            },
         )
-
 
         // No-op until we are actually on the rear panel — see hideBars().
         hideBars()
@@ -988,9 +991,17 @@ class RearActivity : Activity() {
             val decoded = StatePayload.decode(payload)
             val timeoutChanged = dial.config.rearTimeoutSeconds != decoded.config.rearTimeoutSeconds ||
                 dial.config.lowBatteryAodCutoff != decoded.config.lowBatteryAodCutoff
+            val mediaEnabled = decoded.config.showMedia &&
+                (!dial.config.showMedia || (dial.config.demoMode && !decoded.config.demoMode))
             dial.config = decoded.config
             dial.state = decoded.state
             dial.weather = decoded.weather
+            // A paused player may never send another update. Ask after the receiver
+            // is registered and the first payload enabling media has been applied.
+            if (mediaEnabled) {
+                sendBroadcast(Intent(ACTION_MEDIA_COMMAND).setPackage(packageName)
+                    .putExtra(EXTRA_MEDIA_COMMAND, MEDIA_SYNC))
+            }
             if (decoded.config.skipWakeSlider && (dial.isLocked || guardedAfterWake || dial.wakeBlackout)) {
                 guardedAfterWake = false
                 sleptDark = false
@@ -1362,7 +1373,8 @@ class RearActivity : Activity() {
             }
             if (!sliderTouch) return true
         }
-        return super.dispatchTouchEvent(ev)
+        if (cameraSwipe?.touch(ev) == true) return true
+        return super.dispatchTouchEvent(ev) || cameraSwipe?.pending == true
     }
 
     private fun returnToIdleAod() {
@@ -1556,6 +1568,7 @@ class RearActivity : Activity() {
 
     private fun setCovered(on: Boolean) {
         if (covered == on) return
+        if (on) cameraSwipe?.clear()
         covered = on
         Log.i(TAG, if (on) "portal: covered by a private display's guest — standing down" else "portal: uncovered")
         if (on) {
@@ -1596,7 +1609,9 @@ class RearActivity : Activity() {
         if (v.parent == null) addContentView(v, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         // Faded in, as the backlight's ramp used to fade the old dim; put up at once it
         // read as a cut. From wherever it is, should a called-off dim still be fading out.
-        animateDimVeil(v, DoubleTapSleep.VEIL_ALPHA, 0f, 1f, DoubleTapSleep.VEIL_IN_MS)
+        // The player darkens its backdrop in the scene. Its artwork and controls stay lit.
+        val foregroundVeil = if (dial.isShowingMediaPage()) 0f else DoubleTapSleep.VEIL_ALPHA
+        animateDimVeil(v, foregroundVeil, 0f, 1f, DoubleTapSleep.VEIL_IN_MS)
         Log.i(TAG, "double tap: dimmed and let go — HyperOS powers the display down on its rear timeout")
     }
 
@@ -1871,6 +1886,7 @@ class RearActivity : Activity() {
 
     private fun enterAod(forceReassert: Boolean = false, instantStatic: Boolean = false) {
         if (!aodActiveOrPeek || pocketed) return
+        cameraSwipe?.clear()
         faceUnlock.cancel()
         if (inAod) {
             if (forceReassert) {
@@ -2592,6 +2608,7 @@ class RearActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        cameraSwipe?.clear()
         panelResumed = true
         // The decor may not have its display during onCreate. Apply the refresh vote
         // after attachment too, including a fresh install/restart with no AOD transition.
@@ -2630,6 +2647,7 @@ class RearActivity : Activity() {
     }
 
     override fun onPause() {
+        cameraSwipe?.pause()
         super.onPause()
         panelResumed = false
         window.decorView.removeCallbacks(evictIfStranded)
@@ -2647,6 +2665,7 @@ class RearActivity : Activity() {
     }
 
     override fun onStop() {
+        cameraSwipe?.clear()
         super.onStop()
         faceUnlock.cancel()
         started = false
@@ -2655,6 +2674,7 @@ class RearActivity : Activity() {
     }
 
     override fun onDestroy() {
+        cameraSwipe?.clear()
         faceUnlock.cancel()
         stopLocalTimerRing()
         if (inAod) announceGuard(false, false, false)

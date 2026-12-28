@@ -378,6 +378,15 @@ class LiquidToggle(context: Context) : View(context), Checkable, com.newrearui.l
     var onCheckedChange: ((Boolean) -> Unit)? = null
     private var checked = false
     private val density = context.resources.displayMetrics.density
+    private val thumbShadow = BlurMaskFilter(4 * density, BlurMaskFilter.Blur.NORMAL)
+    private val innerShadows = arrayOfNulls<BlurMaskFilter>(33)
+
+    private fun innerShadow(press: Float): BlurMaskFilter {
+        val step = (press * 32f + 0.5f).toInt().coerceIn(1, innerShadows.lastIndex)
+        return innerShadows[step] ?: BlurMaskFilter(step * density / 8f, BlurMaskFilter.Blur.NORMAL)
+            .also { innerShadows[step] = it }
+    }
+
     private val drag = DampedDrag(this, initial = 0f, pressedScale = 1.5f)
     private val page = if (Build.VERSION.SDK_INT >= 33) PageNode(this) else null
     private val rim = Highlighter(context)
@@ -488,7 +497,7 @@ class LiquidToggle(context: Context) : View(context), Checkable, com.newrearui.l
 
         // Shadow: 4 dp, offset a sixth of that down, black at 0.05.
         paint.color = 0x0D000000
-        paint.maskFilter = BlurMaskFilter(4 * density, BlurMaskFilter.Blur.NORMAL)
+        paint.maskFilter = thumbShadow
         canvas.drawRoundRect(thumb.left, thumb.top + 4 * density / 6f, thumb.right, thumb.bottom + 4 * density / 6f, r, r, paint)
         paint.maskFilter = null
 
@@ -508,7 +517,7 @@ class LiquidToggle(context: Context) : View(context), Checkable, com.newrearui.l
             inner.addRect(thumb.left - th, thumb.top - th, thumb.right + th, thumb.bottom + th, Path.Direction.CW)
             inner.addRoundRect(thumb.left, thumb.top + radius, thumb.right, thumb.bottom + radius, r, r, Path.Direction.CW)
             paint.color = ((0.15f * p * 255).toInt().coerceIn(0, 255) shl 24)
-            if (radius > 0.5f) paint.maskFilter = BlurMaskFilter(radius, BlurMaskFilter.Blur.NORMAL)
+            if (radius > 0.5f) paint.maskFilter = innerShadow(p)
             canvas.drawPath(inner, paint)
             paint.maskFilter = null
             canvas.restore()

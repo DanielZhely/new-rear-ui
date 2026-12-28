@@ -4,7 +4,6 @@ import android.content.Context
 import com.newrearui.launcher.data.PanelRepository
 import com.newrearui.launcher.data.WeatherApi
 import com.newrearui.launcher.data.ConfigStore
-import com.newrearui.launcher.data.StatePayload
 import com.newrearui.launcher.rear.DpiEdits
 import com.newrearui.launcher.rear.ShizukuBridge
 import com.newrearui.launcher.ui.PortalGuide
@@ -31,7 +30,7 @@ class Graph private constructor(context: Context) {
             val next = ConfigStore(appContext).update { config ->
                 config.copy(portalDpi = DpiEdits.applied(config.portalDpi, pkg, dpi))
             }
-            if (!b.calibrating) b.update(StatePayload.encode(repository.state.value, next, WeatherPoll.latest))
+            if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
         }
         // "Keep right of the cameras" switched on the back, for the guest whichever way it got
         // there.
@@ -39,14 +38,20 @@ class Graph private constructor(context: Context) {
             val next = ConfigStore(appContext).update { config ->
                 config.copy(portalConfined = if (on) config.portalConfined + pkg else config.portalConfined - pkg)
             }
-            if (!b.calibrating) b.update(StatePayload.encode(repository.state.value, next, WeatherPoll.latest))
+            if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
         }
         // An app's width set on the back: saved as its DPI is, pinned or not.
         b.onPortalWidth = { pkg, width ->
             val next = ConfigStore(appContext).update { config ->
                 config.copy(portalWidth = if (width <= 0) config.portalWidth - pkg else config.portalWidth + (pkg to width))
             }
-            if (!b.calibrating) b.update(StatePayload.encode(repository.state.value, next, WeatherPoll.latest))
+            if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
+        }
+        b.onPortalRotation = { pkg, turns ->
+            val next = ConfigStore(appContext).update { config ->
+                config.copy(portalRotation = if (turns == 0) config.portalRotation - pkg else config.portalRotation + (pkg to turns))
+            }
+            if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
         }
         // The sheet opened on the back: the Portal tab's last step ticks. The front's alone —
         // nothing on the back reads it, so no payload goes.

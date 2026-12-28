@@ -239,7 +239,7 @@ class PortalSheetTest {
         // On the screen: the row's content y less the scroll.
         fun y(b: PortalSheet.Box) = b.centerY - STRIP
         assertEquals(Hit.Slider, PortalSheet.hit(l, s.track.centerX, y(s.track), STRIP, 0))
-        assertEquals(Hit.Slider, PortalSheet.hit(l, s.track.left - PortalSheet.THUMB / 2 + 1f, FULL - 4f - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP, 0))
+        assertEquals(Hit.Slider, PortalSheet.hit(l, s.track.left - PortalSheet.THUMB / 2 + 1f, FULL - 4f - PortalSheet.ROTATION_ROW - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP, 0))
         assertEquals(Hit.SliderValue, PortalSheet.hit(l, s.value.centerX, y(s.value), STRIP, 0))
         assertEquals(Hit.Blank, PortalSheet.hit(l, s.icon.centerX, y(s.icon), STRIP, 0))
         // The grid moved up with it: a cell is hit where it now stands.
@@ -298,14 +298,14 @@ class PortalSheetTest {
 
     @Test fun `a sideways drag on the slider's row moves the slider, anywhere above it turns the pages`() {
         val l = layout(30, guest = true)
-        assertEquals(Swipe.SLIDER, PortalSheet.swipe(l, FULL - 20f - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP))
+        assertEquals(Swipe.SLIDER, PortalSheet.swipe(l, FULL - 20f - PortalSheet.ROTATION_ROW - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP))
         assertEquals(Swipe.NONE, PortalSheet.swipe(l, FULL - 20f, STRIP))
         assertEquals(Swipe.PAGES, PortalSheet.swipe(l, FULL - 20f, 0f))
         assertEquals(Swipe.PAGES, PortalSheet.swipe(l, 200f, STRIP))
         assertEquals(Swipe.NONE, PortalSheet.swipe(layout(12), 200f, 0f))
-        assertEquals(Swipe.SLIDER, PortalSheet.swipe(layout(12, guest = false), FULL - 20f - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP))
+        assertEquals(Swipe.SLIDER, PortalSheet.swipe(layout(12, guest = false), FULL - 20f - PortalSheet.ROTATION_ROW - PortalSheet.TOGGLE_ROW - PortalSheet.WIDTH_ROW, STRIP))
         // The width's row, under the slider's: its own drag; the switch's under it, none.
-        assertEquals(Swipe.WIDTH, PortalSheet.swipe(l, FULL - 20f - PortalSheet.TOGGLE_ROW, STRIP))
+        assertEquals(Swipe.WIDTH, PortalSheet.swipe(l, FULL - 20f - PortalSheet.ROTATION_ROW - PortalSheet.TOGGLE_ROW, STRIP))
         assertEquals(Swipe.NONE, PortalSheet.swipe(l, FULL - 20f, STRIP))
     }
 
@@ -442,5 +442,22 @@ class PortalSheetTest {
         assertTrue(PortalSheet.isLockCloseHit(k, c.centerX, c.centerY))
         assertTrue(PortalSheet.isLockCloseHit(k, c.centerX + 20f, c.centerY - 20f))
         assertFalse(PortalSheet.isLockCloseHit(k, k.keys[3].centerX, k.keys[3].centerY))
+    }
+
+    @Test fun fourRotationsAreIndependentOfTheToggleAndTheSliders() {
+        for (lens in listOf(pro, proMax)) {
+            assertTrue(layout(12, null, lensRight = lens).rotations.isEmpty())
+            for (guest in listOf(true, false)) {
+                val l = layout(12, guest, lensRight = lens)
+                assertEquals(4, l.rotations.size)
+                l.rotations.forEachIndexed { index, box ->
+                    assertTrue(box.left >= l.left && box.right <= Panel.WIDTH)
+                    assertTrue(box.top > l.toggle!!.row.bottom && box.bottom - STRIP < Panel.HEIGHT)
+                    assertEquals(Hit.Rotation(index), PortalSheet.hit(l, box.centerX, box.centerY - STRIP, STRIP, 0))
+                    assertEquals(Swipe.NONE, PortalSheet.swipe(l, box.centerY - STRIP, STRIP))
+                    assertEquals(Hit.Blank, PortalSheet.hit(l, box.left - 1f, box.centerY - STRIP, STRIP, 0))
+                }
+            }
+        }
     }
 }

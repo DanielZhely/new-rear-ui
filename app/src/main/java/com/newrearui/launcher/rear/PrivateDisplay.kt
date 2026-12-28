@@ -68,7 +68,7 @@ internal class PrivateDisplay private constructor(
      * [area], under a cutout as tall, and its layer stands this much above the rear's top edge.
      * See [open], HIDDEN TOP. Display rows are rear rows plus this.
      */
-    val hidden: Int,
+    val rotation: PortalRotation,
     private var dpi: Int,
     private val wakeIt: () -> Unit,
 ) {
@@ -124,15 +124,10 @@ internal class PrivateDisplay private constructor(
 
     private fun applyDepthTransform(p: Float) {
         val scale = 1f - 0.06f * p
-        val cx = area.left + area.width * 0.5f
-        val cy = area.top + area.height * 0.5f
-        val tx = cx - (area.width * scale) * 0.5f
-        val ty = cy - (area.height * scale) * 0.5f - hidden * scale
         val corner = 28f * p
         runCatching {
             SurfaceControl.Transaction().use { t ->
-                setMatrixMethod?.invoke(t, layer, scale, 0f, 0f, scale)
-                t.setPosition(layer, tx, ty)
+                position(t, layer, area, rotation, scale)
                 ShellOverlay.roundCorners(t, layer, corner)
                 t.apply()
             }
@@ -143,7 +138,7 @@ internal class PrivateDisplay private constructor(
     @Synchronized
     fun density(wanted: Int): Boolean {
         if (released || wanted == dpi) return false
-        return runCatching { vd.resize(area.width, area.height + hidden, wanted) }
+        return runCatching { vd.resize(rotation.logicalWidth, rotation.logicalHeight, wanted) }
             .onSuccess { dpi = wanted; Log.i(TAG, "private display $displayId: at $wanted dpi") }
             .onFailure { Log.w(TAG, "private display $displayId: resize refused: ${it.message}") }
             .isSuccess
@@ -182,8 +177,8 @@ internal class PrivateDisplay private constructor(
         val n = o.ids.size
         for (i in 0 until n) {
             props[i].id = o.ids[i]
-            coords[i].x = o.xs[i]
-            coords[i].y = o.ys[i] + hidden
+            coords[i].x = rotation.inputX(o.xs[i], o.ys[i])
+            coords[i].y = rotation.inputY(o.xs[i], o.ys[i])
         }
         val e = MotionEvent.obtain(o.downMs, o.atMs, o.action, n, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
         try {
@@ -273,6 +268,22 @@ internal class PrivateDisplay private constructor(
         }
 
         /** The injection calls, looked up once; null (logged) where they are missing: no touch, the rest goes on. */
+        /** The drawer's depth animation scales about the same physical centre at every angle. */
+        internal fun position(
+            tx: SurfaceControl.Transaction, layer: SurfaceControl,
+            area: GuestShape.Bounds, r: PortalRotation, scale: Float,
+        ) {
+            val x = area.left + area.width * (1f - scale) / 2f + r.originX * scale
+            val y = area.top + area.height * (1f - scale) / 2f + r.originY * scale
+            if (r.turns == 0) {
+                tx.setScale(layer, scale, scale)
+            } else {
+                val matrix = checkNotNull(setMatrixMethod) { "Guest rotation unavailable" }
+                matrix.invoke(tx, layer, r.cos * scale, r.sin * scale, -r.sin * scale, r.cos * scale)
+            }
+            tx.setPosition(layer, x, y)
+        }
+
         private val api: Api? by lazy {
             runCatching {
                 val setId = MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
@@ -370,14 +381,23 @@ internal class PrivateDisplay private constructor(
          * The cutout a display [w] by [h] gets: its top [hidden] rows (HIDDEN TOP), and on a [wide]
          * one the rear's own lens column ([rearCutout]) moved down by as much. Null with neither.
          */
-        private fun cutoutFor(wide: Boolean, rearCutout: android.view.DisplayCutout?, w: Int, hidden: Int): android.view.DisplayCutout? {
-            val lens = rearCutout?.takeIf { wide }
-            if (lens == null && hidden <= 0) return null
-            val left = lens?.boundingRectLeft?.let { android.graphics.Rect(it).apply { offset(0, hidden) } } ?: android.graphics.Rect()
-            val top = if (hidden > 0) android.graphics.Rect(0, 0, w, hidden) else android.graphics.Rect()
+        private fun cutoutFor(lens: android.view.DisplayCutout?, r: PortalRotation): android.view.DisplayCutout? {
+            val inset = lens?.safeInsetLeft ?: 0
+            if (inset == 0 && r.hidden == 0) return null
+            val edges = Array(4) { android.graphics.Rect() }
+            val safe = IntArray(4)
+            safe[1] = r.hidden
+            edges[1].set(0, 0, r.logicalWidth, r.hidden)
+            if (lens != null && inset > 0) {
+                val side = (4 - r.turns) % 4
+                val b = lens.boundingRectLeft
+                val src = r.source(GuestShape.Bounds(b.left, b.top, b.right, b.bottom))
+                safe[side] += inset
+                edges[side].union(src.left, src.top, src.right, src.bottom)
+            }
             return android.view.DisplayCutout(
-                android.graphics.Insets.of(lens?.safeInsetLeft ?: 0, hidden, 0, 0),
-                left, top, android.graphics.Rect(), android.graphics.Rect(),
+                android.graphics.Insets.of(safe[0], safe[1], safe[2], safe[3]),
+                edges[0], edges[1], edges[2], edges[3],
             )
         }
 
@@ -385,33 +405,38 @@ internal class PrivateDisplay private constructor(
         @android.annotation.SuppressLint("WrongConstant")
         fun open(
             context: Context, layerStack: Int, rear: RearGeometry, dpi: Int, wide: Boolean,
-            width: Int? = null, fill: Boolean = true, hidden: Int = 0, wake: (Int) -> Unit,
+            width: Int? = null, fill: Boolean = true, hidden: Int = 0, turns: Int = 0, wake: (Int) -> Unit,
         ): PrivateDisplay? {
             // Right of the lenses as wide as the app is to be (GuestWidth), centred; or the whole rear.
             val area = if (wide) GuestShape.full(rear) else GuestWidth.area(rear, width)
+            val r = PortalRotation(area.width, area.height, hidden, turns.takeIf { it in 0..3 && setMatrixMethod != null } ?: 0)
             var layer: SurfaceControl? = null
             var surface: Surface? = null
             return try {
                 val made = ShellLayer.create(
-                    "portal-app", layerStack, ShellLayer.Z_APP, area.width, area.height + hidden,
+                    "portal-app", layerStack, ShellLayer.Z_APP, r.logicalWidth, r.logicalHeight,
                     trusted = false, visible = false, format = PixelFormat.RGBA_8888, opaque = true,
                 )
                 layer = made
-                SurfaceControl.Transaction().use { it.setPosition(made, area.left.toFloat(), (area.top - hidden).toFloat()).apply() }
+                SurfaceControl.Transaction().use { tx ->
+                    position(tx, made, area, r, 1f)
+                    tx.setCrop(made, android.graphics.Rect(0, hidden, r.logicalWidth, r.logicalHeight))
+                    tx.apply()
+                }
                 val s = Surface(made)
                 surface = s
                 val dm = displays(context)
                 val rearCutout = if (wide) dm.getDisplay(com.newrearui.launcher.Panel.DISPLAY_ID)?.cutout else null
-                val cutout = cutoutFor(wide, rearCutout, area.width, hidden)
-                val tall = area.height + hidden
-                val vd = (configured(dm, area.width, tall, dpi, s, cutout, fill)
-                    ?: dm.createVirtualDisplay("new-rear-ui-portal", area.width, tall, dpi, s, FLAGS))
+                val cutout = cutoutFor(rearCutout, r)
+                val tall = r.logicalHeight
+                val vd = (configured(dm, r.logicalWidth, tall, dpi, s, cutout, fill)
+                    ?: dm.createVirtualDisplay("new-rear-ui-portal", r.logicalWidth, tall, dpi, s, FLAGS))
                     ?: throw IllegalStateException("createVirtualDisplay gave nothing")
                 val id = vd.display.displayId
                 // Before any guest is started on it: a keyboard asked for there stays there.
                 RearKeyboard.showOn(id)
-                Log.i(TAG, "private display $id: ${area.width}x$tall at $dpi dpi, the top $hidden hidden, layer at x ${area.left}${if (wide) " (the whole rear)" else ""}, flags 0x${FLAGS.toString(16)}")
-                PrivateDisplay(id, vd, made, s, area, wide, hidden, dpi) { wake(id) }
+                Log.i(TAG, "private display $id: ${r.logicalWidth}x$tall at $dpi dpi, ${r.turns * 90}°, the top $hidden hidden, layer at x ${area.left}${if (wide) " (the whole rear)" else ""}, flags 0x${FLAGS.toString(16)}")
+                PrivateDisplay(id, vd, made, s, area, wide, r, dpi) { wake(id) }
             } catch (e: Throwable) {
                 Log.w(TAG, "private display: none (${e.javaClass.simpleName}: ${e.message})")
                 ShellLayer.remove(layer)

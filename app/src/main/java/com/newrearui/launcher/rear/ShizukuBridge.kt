@@ -475,10 +475,12 @@ class ShizukuBridge(private val context: Context) {
      * nobody is looking at a screen for — there is nowhere to show an error, and the
      * camera not appearing IS the message.
      */
-    fun openCamera() {
+    fun openCamera(home: android.graphics.Bitmap? = null) {
         val display = rearDisplayId()
         if (display < 0) return
-        runCatching { service?.openCamera(display) }
+        runCatching {
+            if (home == null) service?.openCamera(display) else service?.openCameraWithHome(display, home)
+        }
             .onFailure { Log.w(TAG, "camera launch failed: ${it.message}"); handleRemoteFailure(it) }
     }
 
@@ -767,6 +769,7 @@ class ShizukuBridge(private val context: Context) {
 
     /** An app's width set on the back, 0 for the whole. Set by Graph, as [onPortalDpi]. */
     var onPortalWidth: (pkg: String, width: Int) -> Unit = { _, _ -> }
+    var onPortalRotation: (pkg: String, turns: Int) -> Unit = { _, _ -> }
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -806,6 +809,11 @@ class ShizukuBridge(private val context: Context) {
         override fun onPortalDpi(pkg: String?, dpi: Int) {
             if (pkg.isNullOrEmpty() || pkg.length > 255) return
             mainHandler.post { this@ShizukuBridge.onPortalDpi(pkg, dpi) }
+        }
+
+        override fun onPortalRotation(pkg: String?, turns: Int) {
+            if (pkg.isNullOrBlank() || turns !in 0..3) return
+            mainHandler.post { this@ShizukuBridge.onPortalRotation(pkg, turns) }
         }
 
         override fun onPortalWidth(pkg: String?, width: Int) {

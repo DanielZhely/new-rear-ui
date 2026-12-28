@@ -85,6 +85,29 @@ class ShareFlyView(context: Context) : View(context) {
     private val onScreen = IntArray(2)
     private var wave: RuntimeShader? = null
     private var waveFailed = false
+    private var waveContent: Bitmap? = null
+    private val rimLight = SweepGradient(0f, 0f, intArrayOf(ACCENT, ROSE, ACCENT_PALE, VIOLET, ACCENT), null)
+    private val beamLight = SweepGradient(0f, 0f, BEAM, BEAM_AT)
+    private val flashLight = RadialGradient(
+        0f, 0f, 1f,
+        intArrayOf(WHITE, ACCENT_PALE and 0x00FFFFFF or (0x99 shl 24), 0x00C26BFF),
+        floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP,
+    )
+
+    private fun setWaveContent(shader: RuntimeShader, bitmap: Bitmap) {
+        if (waveContent === bitmap) return
+        shader.setInputShader("content", BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+        waveContent = bitmap
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w == oldw) return
+        // The compiled card dimensions follow the front window width.
+        face = null
+        faceBare = null
+        waveContent = null
+    }
 
     /** The sparks: each its way out, its speed, its size, how long it lasts and which colour, made once. */
     private val sparks = FloatArray(SPARKS * 5).also { a ->
@@ -303,7 +326,7 @@ class ShareFlyView(context: Context) : View(context) {
             if (lit > 0.01f) {
                 paint.style = Paint.Style.STROKE
                 paint.maskFilter = glow
-                paint.shader = SweepGradient(0f, 0f, intArrayOf(ACCENT, ROSE, ACCENT_PALE, VIOLET, ACCENT), null).also {
+                paint.shader = rimLight.also {
                     matrix.setRotate((t * 520f) % 360f); it.setLocalMatrix(matrix)
                 }
                 paint.strokeWidth = ch * (0.09f + 0.02f * sin(t * 40f))
@@ -341,7 +364,7 @@ class ShareFlyView(context: Context) : View(context) {
             val shader = waveOf()
             paint.style = Paint.Style.FILL
             if (shader != null) {
-                shader.setInputShader("content", BitmapShader(f, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+                setWaveContent(shader, f)
                 shader.setFloatUniform("size", cw, ch)
                 shader.setFloatUniform("center", tx + cw / 2f, ty + ch / 2f)
                 shader.setFloatUniform("front", if (wsec <= 0f) -1e5f else wsec / WAVE_S * cw * 1.25f)
@@ -419,7 +442,10 @@ class ShareFlyView(context: Context) : View(context) {
                 val on = (wsec / 0.12f).coerceAtMost(1f) * alpha
                 val from = Math.toDegrees(Math.atan2(ty.toDouble(), tx.toDouble())).toFloat()
                 fun beam(cx: Float, cy: Float, turnBy: Float, wide: Float, draw: () -> Unit) {
-                    paint.shader = SweepGradient(cx, cy, BEAM, BEAM_AT).also { matrix.setRotate(turnBy, cx, cy); it.setLocalMatrix(matrix) }
+                    matrix.setRotate(turnBy)
+                    matrix.postTranslate(cx, cy)
+                    beamLight.setLocalMatrix(matrix)
+                    paint.shader = beamLight
                     paint.style = Paint.Style.STROKE
                     paint.strokeCap = Paint.Cap.BUTT
                     paint.maskFilter = glow
@@ -449,7 +475,10 @@ class ShareFlyView(context: Context) : View(context) {
                 val u = wsec / FLASH_S
                 val fr = ch * (0.2f + 1.1f * u)
                 paint.style = Paint.Style.FILL
-                paint.shader = RadialGradient(tx, ty, fr, intArrayOf(WHITE, ACCENT_PALE and 0x00FFFFFF or (0x99 shl 24), 0x00C26BFF), floatArrayOf(0f, 0.35f, 1f), Shader.TileMode.CLAMP)
+                matrix.setScale(fr, fr)
+                matrix.postTranslate(tx, ty)
+                flashLight.setLocalMatrix(matrix)
+                paint.shader = flashLight
                 paint.alpha = (255 * (1f - u) * (1f - u)).toInt()
                 canvas.drawCircle(tx, ty, fr, paint)
                 paint.shader = null
@@ -934,6 +963,9 @@ class ShareFlyView(context: Context) : View(context) {
     }
 
     fun release() {
+        armed = false
+        waveContent = null
+        wave = null
         picture = null
         face?.takeIf { !it.isRecycled }?.recycle()
         face = null

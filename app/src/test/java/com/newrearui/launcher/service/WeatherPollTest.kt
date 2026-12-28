@@ -27,8 +27,8 @@ class WeatherPollTest {
     )
     private val reading = WeatherReading(14f, 61, true, "Bucharest, Romania", 1L)
 
-    @Before fun awake() { PanelAwake.setDozing(false); WeatherPoll.latest = null }
-    @After fun restore() { PanelAwake.setDozing(false); WeatherPoll.latest = null }
+    @Before fun awake() { PanelAwake.setDozing(false); WeatherPoll.remember(typed, null) }
+    @After fun restore() { PanelAwake.setDozing(false); WeatherPoll.remember(typed, null) }
 
     @Test fun `the typed place is the target when the phone is not asked`() {
         val t = WeatherPoll.target(typed, fix = null)!!
@@ -53,14 +53,30 @@ class WeatherPollTest {
         var told: WeatherReading? = null
         val poll = WeatherPoll(fetch = { reading }, fix = { null }, configNow = { typed }, onReading = { told = it })
         poll.tick()
-        assertEquals(reading, WeatherPoll.latest); assertEquals(reading, told)
+        assertEquals(reading, WeatherPoll.readingFor(typed)); assertEquals(reading, told)
     }
 
     @Test fun `a failed fetch keeps the last reading and says nothing`() = runBlocking {
-        WeatherPoll.latest = reading
+        WeatherPoll.remember(typed, reading)
         var told = 0
         WeatherPoll(fetch = { null }, fix = { null }, configNow = { typed }, onReading = { told++ }).tick()
-        assertEquals(reading, WeatherPoll.latest); assertEquals(0, told)
+        assertEquals(reading, WeatherPoll.readingFor(typed)); assertEquals(0, told)
+    }
+
+    @Test fun `cached weather never crosses cities or location modes in a rear payload`() {
+        WeatherPoll.remember(typed, reading)
+        fun sentToRear(config: PanelConfig) = com.newrearui.launcher.data.StatePayload.decode(
+            WeatherPoll.payload(com.newrearui.launcher.data.PanelState.EMPTY, config),
+        ).weather
+        assertNull(sentToRear(typed.copy(weatherPlace = "Sofia")))
+        assertNull(sentToRear(typed.copy(weatherUseDevice = true)))
+        assertNull(sentToRear(typed.copy(weatherLat = 43.0)))
+        assertEquals(reading, sentToRear(typed.copy(showDate = !typed.showDate)))
+    }
+
+    @Test fun `clearing an unresolved query allows the local fallback again`() {
+        val empty = PanelConfig.DEFAULT.copy(showWeatherLine = true)
+        org.junit.Assert.assertTrue(WeatherPoll.needsRefresh(empty.copy(weatherPlace = "bad query"), empty))
     }
 
     @Test fun `no target is no fetch`() = runBlocking {
@@ -87,7 +103,7 @@ class WeatherPollTest {
         // test's own timeout rather than the real Cadence.WEATHER_MS.
         WeatherPoll.nudge()
         withTimeoutOrNull(300) { poll.run() }
-        assertEquals(reading, WeatherPoll.latest)
+        assertEquals(reading, WeatherPoll.readingFor(typed))
     }
 
     @Test fun `a nudge buffered while dark does not also fire the moment the panel wakes`() = runBlocking {
@@ -108,7 +124,7 @@ class WeatherPollTest {
         }, fix = { null }, configNow = { config }, onReading = { told++ })
         poll.tick()
         assertEquals(0, told)
-        assertNull(WeatherPoll.latest)
+        assertNull(WeatherPoll.readingFor(typed))
     }
 
     @Test fun `changing place while waiting for device location does not fetch the old target`() = runBlocking {
@@ -153,7 +169,7 @@ class WeatherPollTest {
         worker = launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { poll.tick() }
         worker.start(); worker.join()
         assertEquals(0, told)
-        assertNull(WeatherPoll.latest)
+        assertNull(WeatherPoll.readingFor(typed))
     }
 
     @Test fun `a place selected during IP lookup bypasses the stale fallback fetch`() = runBlocking {

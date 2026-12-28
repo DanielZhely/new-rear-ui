@@ -12,6 +12,7 @@ oneway interface IRearFaceCheck {
     const int FAILED = 8;
     const int MATCHED = 9;
     const int UNAVAILABLE = 10;
+    const int LIGHT = 11;
 
     void report(int status);
 }

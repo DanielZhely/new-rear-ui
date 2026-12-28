@@ -6,7 +6,6 @@ import android.content.Intent
 import android.util.Log
 import com.newrearui.launcher.data.ConfigStore
 import com.newrearui.launcher.data.PanelConfig
-import com.newrearui.launcher.data.StatePayload
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -31,7 +30,7 @@ class DemoConfigReceiver : BroadcastReceiver() {
         val next = PanelConfig.decode(merge(base, Json.parseToJsonElement(patch).jsonObject).toString())
         store.save(next)
         val graph = Graph.of(context)
-        graph.bridge.update(StatePayload.encode(graph.repository.state.value, next, WeatherPoll.latest))
+        graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, next))
         Log.i("NewRearUiDemo", "config patched: $patch")
     }
 

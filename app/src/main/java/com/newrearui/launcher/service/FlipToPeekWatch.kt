@@ -43,6 +43,26 @@ class FlipToPeekWatch(
             .apply { setReferenceCounted(false) }
     }
     private val wakeToken = AtomicInteger(0)
+    private var peekStarted = false
+
+    private fun current(token: Int) = wakeToken.get() == token && enabled && !stopped
+
+    @Synchronized private fun signalPeek(token: Int, start: Boolean): Boolean {
+        if (!current(token) || (!start && !peekStarted)) return false
+        peekStarted = start
+        val action = if (start) RearActivity.ACTION_FLIP_PEEK_START else RearActivity.ACTION_FLIP_PEEK_END
+        context.sendBroadcast(Intent(action).setPackage(context.packageName))
+        return true
+    }
+
+    @Synchronized private fun invalidatePeek(end: Boolean) {
+        wakeToken.incrementAndGet()
+        if (peekStarted && end) {
+            context.sendBroadcast(Intent(RearActivity.ACTION_FLIP_PEEK_END).setPackage(context.packageName))
+        }
+        peekStarted = false
+        if (wakeLock.isHeld) runCatching { wakeLock.release() }
+    }
 
     /**
      * Prefer Xiaomi's hardware `xiaomi.sensor.nonui` wake-up sensor (which HyperOS SystemUI
@@ -89,16 +109,16 @@ class FlipToPeekWatch(
         if (stopped) return
         val nextEnabled = !config.alwaysOn && config.flipToPeek
         durationMs = PanelConfig.normalizeFlipToPeekSeconds(config.flipToPeekSeconds) * 1_000L
-        if (nextEnabled == enabled) return
-        val wasActive = mode.active
+        if (nextEnabled == enabled) {
+            if (enabled && !watching) watch(true)
+            return
+        }
         enabled = nextEnabled
         if (!nextEnabled) {
             handler.removeCallbacks(due)
             mode.reset()
             watch(false)
-            if (wasActive) {
-                context.sendBroadcast(Intent(RearActivity.ACTION_FLIP_PEEK_END).setPackage(context.packageName))
-            }
+            invalidatePeek(end = true)
         } else {
             mode.reset()
             watch(true)
@@ -107,11 +127,10 @@ class FlipToPeekWatch(
 
     /** Called when the user explicitly unlocks out of Flip-to-peek AOD into the interactive panel. */
     fun onUserUnlocked() {
-        handler.post {
-            if (stopped) return@post
-            mode.onUserUnlocked()
-            schedule()
-        }
+        if (stopped || !enabled) return
+        invalidatePeek(end = false)
+        mode.onUserUnlocked()
+        schedule()
     }
 
     fun stop() {
@@ -121,6 +140,7 @@ class FlipToPeekWatch(
         handler.removeCallbacks(due)
         mode.reset()
         watch(false)
+        invalidatePeek(end = true)
         worker.shutdownNow()
     }
 
@@ -140,6 +160,7 @@ class FlipToPeekWatch(
             sensors.registerListener(rearListener, r, SensorManager.SENSOR_DELAY_FASTEST)
             Log.i(TAG, "flip-to-peek: watching dual sensors (${durationMs / 1000}s, nonUi=$frontUsesNonUi)")
         } else {
+            watching = false
             sensors.unregisterListener(frontListener)
             sensors.unregisterListener(rearListener)
             Log.i(TAG, "flip-to-peek: stopped watching")
@@ -148,7 +169,7 @@ class FlipToPeekWatch(
 
     private val frontListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
-            if (stopped || !enabled) return
+            if (stopped || !enabled || !watching || e.values.firstOrNull()?.isFinite() != true) return
             // NonUi reports >0 (1.0/2.0) when front is covered/face-down and 0.0 when uncovered;
             // normalize to proximity distance (0f = covered, 5f = open) for FlipToPeekMode.
             val proxValue = if (frontUsesNonUi) {
@@ -165,7 +186,7 @@ class FlipToPeekWatch(
 
     private val rearListener = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
-            if (stopped || !enabled) return
+            if (stopped || !enabled || !watching || e.values.firstOrNull()?.isFinite() != true) return
             act(mode.readingRear(e.values[0], SystemClock.uptimeMillis(), durationMs))
             schedule()
         }
@@ -201,35 +222,30 @@ class FlipToPeekWatch(
         if (worker.isShutdown) return
         val secs = durationMs / 1000L
         Log.i(TAG, "flip-to-peek: face-down (front=0, rear>0) — waking rear in static AOD mode for ${secs}s")
-        // Dispatch immediately on main thread so RearActivity snaps to static AOD in parallel
-        // with the shell wake IPC (no artificial sleep delay).
-        context.sendBroadcast(
-            Intent(RearActivity.ACTION_FLIP_PEEK_START).setPackage(context.packageName),
-        )
         val token = wakeToken.incrementAndGet()
         wakeLock.acquire(WAKE_HOLD_MS)
         runCatching {
             worker.execute {
                 try {
-                    if (stopped || !enabled || !mode.active) return@execute
+                    if (!current(token)) return@execute
                     if (bridge.guestOnTop() == true || bridge.isPocketed()) {
                         Log.i(TAG, "flip-to-peek: skipped (guestOnTop or pocketed)")
+                        signalPeek(token, start = false)
                         handler.post {
-                            if (!stopped) {
+                            if (current(token)) {
                                 mode.onUserUnlocked()
                                 schedule()
                             }
                         }
                         return@execute
                     }
+                    // Enter static AOD just before waking, only after both guards pass.
+                    if (!signalPeek(token, start = true)) return@execute
                     bridge.setDozing(false)
+                    if (!current(token)) return@execute
                     bridge.wake("flip-to-peek")
                     // Re-confirm in case :rear resumed right after the wake.
-                    if (!stopped && enabled && mode.active) {
-                        context.sendBroadcast(
-                            Intent(RearActivity.ACTION_FLIP_PEEK_START).setPackage(context.packageName),
-                        )
-                    }
+                    signalPeek(token, start = true)
                 } finally {
                     if (wakeToken.get() == token && wakeLock.isHeld) {
                         runCatching { wakeLock.release() }
@@ -251,11 +267,10 @@ class FlipToPeekWatch(
         runCatching {
             worker.execute {
                 try {
-                    context.sendBroadcast(
-                        Intent(RearActivity.ACTION_FLIP_PEEK_END).setPackage(context.packageName),
-                    )
+                    if (!signalPeek(token, start = false)) return@execute
+                    if (bridge.guestOnTop() == true || bridge.isPocketed() || !current(token)) return@execute
                     bridge.setDozing(true)
-                    bridge.sleepDisplay()
+                    if (current(token)) bridge.sleepDisplay()
                 } finally {
                     if (wakeToken.get() == token && wakeLock.isHeld) {
                         runCatching { wakeLock.release() }

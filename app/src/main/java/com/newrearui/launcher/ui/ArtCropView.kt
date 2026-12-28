@@ -156,7 +156,8 @@ class ArtCropView @JvmOverloads constructor(
         framePath.reset()
         framePath.addRoundRect(box, r, r, android.graphics.Path.Direction.CW)
         // Outside the picture's reach: dark. The margin parallax moves into: half as dark.
-        val band = RectF(box).apply { inset(-width() * margin, -height() * margin) }
+        band.set(box)
+        band.inset(-box.width() * margin, -box.height() * margin)
         canvas.save()
         if (margin > 0f) {
             canvas.clipOutRect(band)
@@ -190,6 +191,7 @@ class ArtCropView @JvmOverloads constructor(
 
     private val groundPaint = Paint()
     private val marginShade = Paint().apply { color = 0x58000000 }
+    private val band = RectF()
     private val framePath = android.graphics.Path()
 
     companion object {

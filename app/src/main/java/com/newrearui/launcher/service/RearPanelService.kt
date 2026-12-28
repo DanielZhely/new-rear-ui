@@ -236,25 +236,28 @@ class RearPanelService : Service() {
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
         val app = Graph.of(this)
-        // The pinned apps' icons and names go to the shell: now, and on every config write.
+        // Step samples and slider edits also write config. Neither should enumerate installed apps.
         val loader = PortalAppsLoader(this) { app.bridge.setPortalApps(it) }.also { portalApps = it }
+        var observed = config()
         stopConfigWatch = ConfigStore(this).listen {
-            loader.refresh()
-            pocket?.setSwitch(true)
+            val before = observed
             val cfg = config()
+            observed = cfg
+            if (before.portalApps != cfg.portalApps || before.portalOnlySelected != cfg.portalOnlySelected) {
+                loader.refresh()
+            }
+            if (WeatherPoll.needsRefresh(before, cfg)) WeatherPoll.nudge()
             flipPeek?.syncConfig(cfg)
-            if (cfg.alwaysOn && cfg.aodFlexMode) {
-                aodUnlockSleepJob?.cancel()
-                aodUnlockSleepJob = null
-                if (isAodAllowedNow(cfg) && !panelOn() && !app.bridge.isPocketed()) {
-                    scope.launch(Dispatchers.IO) {
-                        if (app.bridge.guestOnTop() != true && !app.bridge.isPocketed()) {
-                            app.bridge.setDozing(false)
-                            app.bridge.wake("Flex Mode (AON) enabled")
-                            sendBroadcast(Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName))
-                        }
-                    }
-                }
+            val flexChanged = before.alwaysOn != cfg.alwaysOn || before.aodFlexMode != cfg.aodFlexMode
+            val scheduleChanged = before.aodScheduleEnabled != cfg.aodScheduleEnabled ||
+                before.aodScheduleStartMin != cfg.aodScheduleStartMin ||
+                before.aodScheduleEndMin != cfg.aodScheduleEndMin ||
+                before.aodPauseOnDnd != cfg.aodPauseOnDnd ||
+                before.lowBatteryAodCutoff != cfg.lowBatteryAodCutoff
+            if (cfg.alwaysOn && cfg.aodFlexMode && (flexChanged || scheduleChanged)) {
+                wakeFlexIfAllowed("Flex Mode (AON) enabled")
+            } else if (flexChanged && before.aodFlexMode && !cfg.aodFlexMode && !screenOffOrLocked()) {
+                scheduleAodSleepAfterUnlock("Flex Mode disabled")
             }
         }
         ContextCompat.registerReceiver(this, portalAppsReceiver, IntentFilter().apply {
@@ -385,7 +388,7 @@ class RearPanelService : Service() {
 
         stepTracker = PhoneStepTracker(this) { _, _ ->
             if (!app.bridge.calibrating) {
-                app.bridge.update(StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest))
+                app.bridge.update(WeatherPoll.payload(app.repository.state.value, config()))
             }
         }.also { it.start() }
 
@@ -396,7 +399,7 @@ class RearPanelService : Service() {
             onReading = {
                 // Push at once so the line lands within a second of the fetch rather than
                 // waiting for the watchdog tick, and persist so restarts don't restore an old city.
-                val encoded = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+                val encoded = WeatherPoll.payload(app.repository.state.value, config())
                 recordFetch(encoded)
                 if (!app.bridge.calibrating) {
                     app.bridge.update(encoded)
@@ -427,15 +430,15 @@ class RearPanelService : Service() {
             cachedState()?.let { cached ->
                 val restored = StatePayload.decode(cached)
                 app.repository.restore(restored.state)
-                WeatherPoll.latest = restored.weather
-                val payload = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+                WeatherPoll.remember(restored.config, restored.weather)
+                val payload = WeatherPoll.payload(app.repository.state.value, config())
                 if (!app.bridge.calibrating) app.bridge.update(payload)
             }
             // Restore the cache before the first live weather request can complete.
             scope.launch(Dispatchers.IO) { weather.run() }
             app.repository.onFetchCompleted = {
                 recordFetch(
-                    StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest),
+                    WeatherPoll.payload(app.repository.state.value, config()),
                 )
             }
             delay(initialDelayMs())
@@ -469,6 +472,21 @@ class RearPanelService : Service() {
         val power = getSystemService(PowerManager::class.java)
         if (power != null && !power.isInteractive) return true
         return getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    }
+
+    private fun wakeFlexIfAllowed(reason: String) {
+        aodUnlockSleepJob?.cancel()
+        aodUnlockSleepJob = null
+        if (panelOn()) return
+        scope.launch(Dispatchers.IO) {
+            val bridge = Graph.of(this@RearPanelService).bridge
+            if (bridge.isPocketed() || bridge.guestOnTop() == true) return@launch
+            val latest = config()
+            if (!latest.aodFlexMode || !isAodAllowedNow(latest) || panelOn() || bridge.isPocketed()) return@launch
+            bridge.setDozing(false)
+            bridge.wake(reason)
+            sendBroadcast(Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName))
+        }
     }
 
     private fun scheduleAodSleepAfterUnlock(source: String) {
@@ -591,18 +609,7 @@ class RearPanelService : Service() {
                     lockRelightJob = null
                     val cfg = config()
                     if (cfg.alwaysOn && cfg.aodFlexMode) {
-                        aodUnlockSleepJob?.cancel()
-                        aodUnlockSleepJob = null
-                        if (isAodAllowedNow(cfg) && !panelOn()) {
-                            scope.launch(Dispatchers.IO) {
-                                val bridge = Graph.of(this@RearPanelService).bridge
-                                if (!bridge.isPocketed() && bridge.guestOnTop() != true) {
-                                    bridge.setDozing(false)
-                                    bridge.wake("Flex Mode (AON) on unlock")
-                                    sendBroadcast(Intent(RearActivity.ACTION_ENTER_AOD).setPackage(packageName))
-                                }
-                            }
-                        }
+                        wakeFlexIfAllowed("Flex Mode (AON) on unlock")
                     } else {
                         scheduleAodSleepAfterUnlock("USER_PRESENT")
                     }
@@ -694,7 +701,8 @@ class RearPanelService : Service() {
             // running it here would have a camera tap second-guessing the panel's
             // position at the exact moment something else is about to cover it.
             if (intent?.action == RearActivity.ACTION_OPEN_CAMERA) {
-                scope.launch(Dispatchers.IO) { Graph.of(this@RearPanelService).bridge.openCamera() }
+                val home = intent.getParcelableExtra(RearActivity.EXTRA_CAMERA_HOME, android.graphics.Bitmap::class.java)
+                scope.launch(Dispatchers.IO) { Graph.of(this@RearPanelService).bridge.openCamera(home) }
                 return
             }
             if (intent?.action == RearActivity.ACTION_REFRESH_WEATHER) {
@@ -706,10 +714,7 @@ class RearPanelService : Service() {
                 scope.launch(Dispatchers.IO) {
                     val updated = ConfigStore(this@RearPanelService).update { it.copy(activeMainScreen = screenId) }
                     val graph = Graph.of(this@RearPanelService)
-                    graph.bridge.update(StatePayload.encode(graph.repository.state.value, updated, WeatherPoll.latest))
-                    if (screenId == PanelConfig.MAIN_SCREEN_WEATHER && WeatherPoll.latest == null) {
-                        WeatherPoll.nudge()
-                    }
+                    graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, updated))
                 }
                 return
             }
@@ -910,7 +915,7 @@ class RearPanelService : Service() {
             if (app.bridge.ensureOnRear()) Log.w(TAG, "panel was on the main display — moved back")
             ensurePlaced(
                 app,
-                StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest),
+                WeatherPoll.payload(app.repository.state.value, config()),
             )
         } catch (e: Exception) {
             Log.e(TAG, "supervise failed", e)
@@ -1030,7 +1035,7 @@ class RearPanelService : Service() {
     private suspend fun tick() {
         val app = Graph.of(this)
         app.repository.refresh()
-        val payload = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+        val payload = WeatherPoll.payload(app.repository.state.value, config())
         val decision = ensurePlaced(app, payload)
         // A fresh respawn already delivered `payload` via the launch intent extra
         // (RearUserService.show()'s `am start --es state ...`), and calibrate mode
@@ -1223,7 +1228,7 @@ class RearPanelService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_SHOW_PANEL) {
             val app = Graph.of(this)
-            val payload = StatePayload.encode(app.repository.state.value, config(), WeatherPoll.latest)
+            val payload = WeatherPoll.payload(app.repository.state.value, config())
             // Asked for by a tap, so lit (light defaults to true): unlike the watchdog's.
             scope.launch(Dispatchers.IO) { app.bridge.show(payload) }
         }

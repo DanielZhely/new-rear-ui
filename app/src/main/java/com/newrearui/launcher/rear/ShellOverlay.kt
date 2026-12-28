@@ -93,17 +93,13 @@ class ShellOverlay(
 
 ) {
     /** Captured rear display as a RenderNode in panel units, for backed glass panes. */
-    @Volatile var backdropNode: RenderNode? = null
-        private set
+    val backdropNode: RenderNode? get() = run?.backdrop?.sharp
     /** Blurred + dimmed copy of [backdropNode] for glass panes sitting on a blurred sheet. */
-    @Volatile var blurredBackdropNode: RenderNode? = null
-        private set
+    val blurredBackdropNode: RenderNode? get() = run?.backdrop?.blurred
     /** 16x16 Rec.709 luminance grid sampled from the captured backdrop, for dynamic glass tinting. */
-    @Volatile var backdropLuminance: FloatArray? = null
-        private set
+    val backdropLuminance: FloatArray? get() = run?.backdrop?.luminance
     /** Mean luminance of [backdropLuminance] (0..1), or 0.5 when unavailable. */
-    @Volatile var backdropMeanLuminance: Float = 0.5f
-        private set
+    val backdropMeanLuminance: Float get() = run?.backdrop?.meanLuminance ?: 0.5f
 
     /** What one sheet draws. Its methods run on the render thread, under [DRAW]. */
     interface Content {
@@ -146,6 +142,9 @@ class ShellOverlay(
     ) {
         /** Between a successful [begin] and [end], and not after the render loop died. */
         @Volatile var live = true
+        // A slow teardown of the last opening must never clear a newer sheet's frame.
+        @Volatile var backdrop: CapturedBackdrop? = null
+        @Volatile var moving = false
     }
 
     private val version = AtomicInteger()
@@ -166,8 +165,6 @@ class ShellOverlay(
     /** Bumped by every begin() and end(); a render thread of another generation stops. */
     @Volatile private var gen = 0
     @Volatile private var failedAt = 0L
-    /** Last uptime any animation or caller change occurred, to pause backdrop readbacks mid-scroll. */
-    @Volatile private var lastActiveAt = android.os.SystemClock.uptimeMillis()
     /** Once per process: the firmware gives no way to make the sheet a trusted overlay. */
     @Volatile private var untrustedLogged = false
 
@@ -181,7 +178,6 @@ class ShellOverlay(
 
     /** Something to draw changed: the next frame draws it. Any thread. */
     fun changed() {
-        lastActiveAt = android.os.SystemClock.uptimeMillis()
         version.incrementAndGet()
         synchronized(wake) { wake.notifyAll() }
     }
@@ -232,6 +228,7 @@ class ShellOverlay(
             failedAt = System.nanoTime()
             run = null
             thread = null
+            unregisterActiveLayers(blocker, sheet)
             hide(blocker, sheet)
             runCatching { surface?.release() }
             runCatching { blockerSurface?.release() }
@@ -316,7 +313,6 @@ class ShellOverlay(
         var frames = 0
         var slow = 0
         var worst = 0L
-        var backdropBusy = false
         val feed = if (captureBackdrop) {
             var frameIdx = 0
             var cachedLum: FloatArray? = null
@@ -326,7 +322,7 @@ class ShellOverlay(
                     captureRearBackdrop(r, refreshLum, cachedLum)?.also { cachedLum = it.luminance }
                 },
                 wake = { wakeForBackdrop() },
-                isBusy = { backdropBusy },
+                isBusy = { r.moving },
             )
         } else null
         try {
@@ -334,13 +330,7 @@ class ShellOverlay(
             val began = System.nanoTime()
             val v = version.get()
             val refreshed = feed?.advance() == true
-            if (refreshed) {
-                val cap = feed?.current
-                backdropNode = cap?.sharp
-                blurredBackdropNode = cap?.blurred
-                backdropLuminance = cap?.luminance
-                backdropMeanLuminance = cap?.meanLuminance ?: 0.5f
-            }
+            if (refreshed) r.backdrop = feed?.current
             val drawing = refreshed || v != drawn || moving
             if (drawing) {
                 val canvas = if (hardware) {
@@ -372,8 +362,7 @@ class ShellOverlay(
                 synchronized(progressLock) { if (gen == r.gen) onProgress?.invoke(p) }
             }
             val took = (System.nanoTime() - began) / 1_000_000
-            backdropBusy = moving
-            if (moving) lastActiveAt = android.os.SystemClock.uptimeMillis()
+            r.moving = moving
             if (drawing) {
                 frames++
                 if (took > SLOW_MS) slow++
@@ -385,18 +374,18 @@ class ShellOverlay(
             if (!moving || !hardware) {
                 val waitMs = if (moving) maxOf(FRAME_MS - took, 1L) else 0L
                 synchronized(wake) {
-                    if (version.get() == drawn && !Thread.currentThread().isInterrupted && gen == r.gen) {
+                    // A capture can finish after advance() and notify before we get here.
+                    // The producer waits for us to consume it before publishing another.
+                    if (version.get() == drawn && feed?.hasPendingFrame != true &&
+                        !Thread.currentThread().isInterrupted && gen == r.gen
+                    ) {
                         if (waitMs > 0L) wake.wait(waitMs) else wake.wait()
                     }
                 }
             }
         }
         } finally {
-            backdropBusy = false
-            backdropNode = null
-            blurredBackdropNode = null
-            backdropLuminance = null
-            backdropMeanLuminance = 0.5f
+            r.backdrop = null
             feed?.close()
             val ms = (System.nanoTime() - opened) / 1_000_000
             if (frames > 0) Log.i(TAG, "$what: $frames frames in $ms ms, $slow over ${SLOW_MS} ms, the slowest $worst ms")
@@ -463,7 +452,8 @@ class ShellOverlay(
         private val guard = Any()
         @Volatile private var closed = false
         @Volatile private var ready = false
-        @Volatile private var hasCaptured = false
+        internal val hasPendingFrame: Boolean get() = ready
+        private var hasCaptured = false
         private var next: CapturedBackdrop? = null
         var current: CapturedBackdrop? = null
             private set
@@ -474,14 +464,18 @@ class ShellOverlay(
                     val start = (System.nanoTime() / 1_000_000L)
                     if (!ready && !(hasCaptured && isBusy())) {
                         val frame = runCatching { capture() }.getOrNull()
-                        if (frame != null) hasCaptured = true
-                        synchronized(guard) {
-                            if (closed) { frame?.dispose(); return@Thread }
-                            next = frame
-                            ready = true
+                        if (frame == null) {
+                            // A transient miss must not remove glass that already has a source.
+                            Thread.sleep(100)
+                        } else {
+                            hasCaptured = true
+                            synchronized(guard) {
+                                if (closed) { frame.dispose(); return@Thread }
+                                next = frame
+                                ready = true
+                            }
+                            wake()
                         }
-                        wake()
-                        if (frame == null) Thread.sleep(100)
                     }
                     // Capture at 60 Hz continuously so animated shaders/videos under glass stay smooth.
                     val interval = if (hasCaptured) BACKDROP_FRAME_MS else 100L
@@ -505,6 +499,7 @@ class ShellOverlay(
         fun close() {
             synchronized(guard) {
                 closed = true
+                ready = false
                 next?.dispose()
                 next = null
             }

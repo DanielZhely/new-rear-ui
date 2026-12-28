@@ -205,7 +205,6 @@ internal class MainScreensRenderer {
         topInset: Float = 0f,
         bottomInset: Float = 0f,
         fitnessCfg: com.newrearui.launcher.data.FitnessWidgetConfig? = null,
-        betweenCamerasBox: PortalSheet.Box? = null,
         drawBackground: Boolean = true,
         contentAlpha: Float = 1f,
     ) {
@@ -404,24 +403,6 @@ internal class MainScreensRenderer {
         }
 
         canvas.restoreToCount(scaledLayer)
-        if (fitnessCfg == null && config.fitnessMainShowCamera && betweenCamerasBox != null) {
-            val btnVis = alpha * (1f - fadeToBlack.coerceIn(0f, 1f)).coerceIn(0f, 1f)
-            if (btnVis > 0.004f) {
-                drawBetweenCamerasShortcut(
-                    canvas = canvas,
-                    box = betweenCamerasBox,
-                    theme = config.theme,
-                    fillColor = Color.argb((255f * btnVis).toInt().coerceIn(0, 255), 0, 0, 0),
-                    strokeColor = Color.argb((122f * btnVis).toInt().coerceIn(0, 255), 255, 255, 255),
-                    strokeWidth = 2.2f,
-                    iconColor = Color.argb((245f * btnVis).toInt().coerceIn(0, 255), 255, 255, 255),
-                    fillPaint = bgPaint,
-                    strokePaint = borderPaint,
-                    iconPaint = textPaint,
-                    ovalRect = rect,
-                )
-            }
-        }
         if (contentLayer >= 0) canvas.restoreToCount(contentLayer)
         canvas.restoreToCount(layer)
     }
@@ -568,49 +549,4 @@ internal class MainScreensRenderer {
             canvas.drawRoundRect(rect, 3.5f, 3.5f, bgPaint)
         }
     }
-}
-
-/**
- * Draws the between-cameras camera shortcut button using the exact oval [box] mirrored from
- * [PortalSheet.lockCloseButton], keeping the camera glyph square and centered inside.
- */
-internal fun drawBetweenCamerasShortcut(
-    canvas: Canvas,
-    box: PortalSheet.Box,
-    theme: com.newrearui.launcher.data.PanelTheme,
-    fillColor: Int,
-    strokeColor: Int,
-    strokeWidth: Float,
-    iconColor: Int,
-    fillPaint: Paint,
-    strokePaint: Paint? = null,
-    iconPaint: Paint,
-    ovalRect: RectF,
-    iconH: Float = 34f,
-) {
-    ovalRect.set(box.left, box.top, box.right, box.bottom)
-    if (Color.alpha(fillColor) > 0) {
-        fillPaint.style = Paint.Style.FILL
-        fillPaint.shader = null
-        fillPaint.color = fillColor
-        canvas.drawOval(ovalRect, fillPaint)
-    }
-    if (strokeWidth > 0f && Color.alpha(strokeColor) > 0 && strokePaint != null) {
-        val inset = strokeWidth * 0.5f
-        ovalRect.inset(inset, inset)
-        strokePaint.style = Paint.Style.STROKE
-        strokePaint.shader = null
-        strokePaint.strokeWidth = strokeWidth
-        strokePaint.color = strokeColor
-        canvas.drawOval(ovalRect, strokePaint)
-    }
-    val aspect = (box.width / box.height).coerceAtLeast(0.5f)
-    val cx = box.centerX
-    val cy = box.centerY
-    canvas.save()
-    if (abs(aspect - 1f) > 0.002f) {
-        canvas.scale(aspect, 1f, cx, cy)
-    }
-    Glyphs.draw(canvas, PanelIcons.CAMERA, theme, cx - iconH * 0.5f, cy - iconH * 0.5f, iconH, iconColor, iconPaint, smooth = true)
-    canvas.restore()
 }

@@ -21,6 +21,15 @@ class PortalAppsSnapshotTest {
         assertEquals(listOf("Alpha", "b"), s.labels)
     }
 
+    @Test fun duplicateAndBlankPinsDoNotPromoteUnpinnedAppsOrShiftLabels() {
+        val s = PortalAppsSnapshot.of(
+            listOf("a", "a", "", "b", "c"), listOf("A", "other", "", "B", " "), emptyMap(), 3,
+        )
+        assertEquals(listOf("a", "b", "c"), s.packages)
+        assertEquals(listOf("A", "B", "c"), s.labels)
+        assertEquals(1, s.pinnedCount)
+    }
+
     @Test fun iconsPastTheBudgetGoWithoutAndTheRestKeepTheirPlaces() {
         val icons = listOf(ByteArray(40), null, ByteArray(50), ByteArray(20), ByteArray(5))
         val kept = PortalAppsSnapshot.withinBudget(icons, 100)

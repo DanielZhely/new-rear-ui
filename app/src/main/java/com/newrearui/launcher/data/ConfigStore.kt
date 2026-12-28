@@ -33,7 +33,9 @@ class ConfigStore(private val context: Context) {
         val current = load()
         val next = transform(current).sanitized()
         if (next != current) {
-            prefs.edit().putString(KEY, PanelConfig.encode(next)).commit()
+            // All writers share LOCK and readers see apply() immediately. The rear gets
+            // the new state over the bridge, so a sensor event needn't fsync on the UI thread.
+            prefs.edit().putString(KEY, PanelConfig.encode(next)).apply()
         }
         next
     }

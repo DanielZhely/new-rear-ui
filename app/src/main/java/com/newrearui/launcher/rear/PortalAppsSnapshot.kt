@@ -76,12 +76,18 @@ class PortalAppsSnapshot(
             pngs: Map<String, ByteArray>,
             pinnedCount: Int = 0,
         ): PortalAppsSnapshot {
-            val pkgs = packages.distinct().take(PortalSheet.MAX_APPS)
+            val first = LinkedHashMap<String, Int>()
+            for ((i, pkg) in packages.withIndex()) {
+                if (pkg.isBlank()) continue
+                first.putIfAbsent(pkg, i)
+                if (first.size == PortalSheet.MAX_APPS) break
+            }
+            val pkgs = first.keys.toList()
             return PortalAppsSnapshot(
                 pkgs,
-                pkgs.map { p -> labels.getOrNull(packages.indexOf(p)) ?: p },
+                first.map { (pkg, i) -> labels.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }?.take(100) ?: pkg },
                 pkgs.map { pngs[it] },
-                pinnedCount.coerceIn(0, pkgs.size),
+                first.values.count { it < pinnedCount },
             )
         }
 

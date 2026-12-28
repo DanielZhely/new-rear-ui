@@ -7,6 +7,8 @@ import android.location.LocationManager
 import android.os.CancellationSignal
 import android.util.Log
 import com.newrearui.launcher.data.PanelConfig
+import com.newrearui.launcher.data.PanelState
+import com.newrearui.launcher.data.StatePayload
 import com.newrearui.launcher.data.WeatherReading
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -89,16 +91,28 @@ class WeatherPoll(
         val reading = fetch(resolved) ?: return
         currentCoroutineContext().ensureActive()
         if (!sameLocation(config, configNow())) return
-        Log.i(TAG, "weather updated: place='${reading.place}' temp=${reading.temperatureC}C (deviceFix=${devicePos != null})")
-        latest = reading
+        Log.i(TAG, "Weather updated (deviceFix=${devicePos != null})")
+        remember(config, reading)
         onReading(reading)
     }
 
     companion object {
         private const val TAG = "NewRearUiWeather"
 
-        /** The last reading, for every payload the process encodes. Null until the first lands. */
-        @Volatile var latest: WeatherReading? = null
+        // Publish the source and reading together. UI edits, a service restart and a slow
+        // network response can all race with the next payload being sent to the rear.
+        private data class Cached(val source: PanelConfig, val reading: WeatherReading)
+        @Volatile private var cached: Cached? = null
+
+        internal fun remember(source: PanelConfig, reading: WeatherReading?) {
+            cached = reading?.let { Cached(source, it) }
+        }
+
+        internal fun readingFor(config: PanelConfig): WeatherReading? =
+            cached?.takeIf { sameLocation(it.source, config) }?.reading
+
+        internal fun payload(state: PanelState, config: PanelConfig): String =
+            StatePayload.encode(state, config, readingFor(config))
 
         private val nudges = Channel<Unit>(Channel.CONFLATED)
 
@@ -107,6 +121,7 @@ class WeatherPoll(
         /** Resolved location changes and newly visible weather should bypass the five-minute wait. */
         internal fun needsRefresh(before: PanelConfig, after: PanelConfig): Boolean =
             before.weatherUseDevice != after.weatherUseDevice ||
+                (before.weatherPlace.isNotBlank() && after.weatherPlace.isBlank()) ||
                 before.weatherLat != after.weatherLat || before.weatherLon != after.weatherLon ||
                 before.weatherPlaceLabel != after.weatherPlaceLabel ||
                 (!before.showWeatherLine && after.showWeatherLine) ||

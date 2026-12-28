@@ -81,7 +81,7 @@ class ShellNotices(
     @Volatile private var overlay: ShellOverlay? = null
     private val making = Any()
     @Volatile private var face: PanelType.Face? = null
-    @Volatile private var look = NoticeCard.Look(PanelTheme.GLASS, 0xFFFFFFFF.toInt(), 0xFF1D1F21.toInt(), SheetTint.of(true, null))
+    @Volatile private var looks = Looks(NoticeCard.Look(PanelTheme.GLASS, 0xFFFFFFFF.toInt(), 0xFF1D1F21.toInt(), SheetTint.of(true, null)))
     private var shutCheck: ScheduledFuture<*>? = null
     @Volatile private var icons: Map<String, Bitmap> = emptyMap()
     private val iconCache = HashMap<String, Bitmap>()
@@ -108,10 +108,27 @@ class ShellNotices(
     }
 
     /** The notifications' look as it is: for a button drawn as theirs elsewhere (ShotPolaroid's bin). */
-    fun lookNow(): NoticeCard.Look = look
+    fun lookNow(): NoticeCard.Look = looks.base
 
-    @Volatile private var seeThrough = false
-    @Volatile private var elementOverrides: Map<String, GlassElementOverride> = emptyMap()
+    /** One immutable snapshot per theme update. The renderer uses identity to skip unchanged layers. */
+    internal class Looks(
+        val base: NoticeCard.Look,
+        elements: Map<String, GlassElementOverride> = emptyMap(),
+        val seeThrough: Boolean = false,
+    ) {
+        private fun resolve(ov: GlassElementOverride?): NoticeCard.Look {
+            if (ov == null || (!ov.custom && (ov.enabled || !base.glassEnabled))) return base
+            val enabled = base.glassEnabled && ov.enabled
+            val style = if (ov.custom) ov.style else base.style
+            return NoticeCard.Look(base.theme, base.text, base.ground, SheetTint.of(base.theme.isGlass && enabled, style),
+                base.palette, style, enabled, bodyColor = base.bodyColor)
+        }
+
+        val banner = resolve(elements[GlassElementKey.NOTIF_BANNER])
+        val clear = resolve(elements[GlassElementKey.NOTIF_CLEAR])
+        private val rows = Array(4) { resolve(elements[GlassElementKey.notifSlot(it)]) }
+        fun row(index: Int): NoticeCard.Look = rows.getOrNull(index) ?: base
+    }
 
     /** The panel's theme, Glass settings' style, Material You palette, and notification colours. */
     fun theme(
@@ -125,26 +142,16 @@ class ShellNotices(
         elements: Map<String, GlassElementOverride> = emptyMap(),
         bodyText: Int? = null,
     ) {
-        this.seeThrough = seeThrough
-        this.elementOverrides = elements
-        look = NoticeCard.Look(theme, text, ground, SheetTint.of(theme.isGlass && glassEnabled, style), palette, style, glassEnabled, bodyColor = bodyText)
+        val base = NoticeCard.Look(theme, text, ground, SheetTint.of(theme.isGlass && glassEnabled, style), palette, style, glassEnabled, bodyColor = bodyText)
+        looks = Looks(base, elements, seeThrough)
         overlay?.changed()
     }
-
-    private fun lookFor(key: String?): NoticeCard.Look {
-        val base = look
-        if (key == null) return base
-        val ov = elementOverrides[key] ?: return base
-        val enabled = base.glassEnabled && ov.enabled
-        val style = if (ov.custom) ov.style else base.style
-        return NoticeCard.Look(base.theme, base.text, base.ground, SheetTint.of(base.theme.isGlass && enabled, style), base.palette, style, enabled, bodyColor = base.bodyColor)
-    }
-
 
     /** The whole list, newest first, as [encode] wrote it. Any thread. */
     fun items(bundle: Bundle?): List<NoticeShade.Item> {
         val list = decode(bundle)
         synchronized(iconCache) {
+            iconCache.keys.retainAll(list.mapTo(HashSet()) { it.pkg })
             for (item in list) if (item.pkg !in iconCache) {
                 bundle?.getByteArray(ICON + item.pkg)?.let { bytes ->
                     runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()?.let { iconCache[item.pkg] = it }
@@ -153,6 +160,7 @@ class ShellNotices(
             icons = HashMap(iconCache)
         }
         synchronized(lock) { model.items(list) }
+        banner.retainActive(list)
         overlay?.changed()
         return list
     }
@@ -403,23 +411,30 @@ class ShellNotices(
             val clearCard = newCard()
             val emptyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
             var emptyFace: PanelType.Face? = null
+            var backdropAt = 0L
             val rect = RectF()
             return ShellOverlay.Painter { canvas, progress ->
                 val f = face ?: return@Painter false
                 val rear = geometry()
                 val o = overlay
-                val l = look
-                val bgNode = if (seeThrough) {
+                val frameLooks = looks
+                val bgNode = if (frameLooks.seeThrough) {
                     o?.backdropNode ?: o?.blurredBackdropNode
                 } else {
                     o?.blurredBackdropNode ?: o?.backdropNode
                 }
+                val now = SystemClock.uptimeMillis()
+                if (bgNode != null && backdropAt == 0L) backdropAt = now
+                val backdropBlend = if (backdropAt == 0L) 1f
+                    else Tween.easeInOut(((now - backdropAt) / 120f).coerceIn(0f, 1f))
                 val bgLum = o?.backdropLuminance
                 val bgMean = o?.backdropMeanLuminance ?: 0.5f
                 for ((i, card) in cards.withIndex()) {
-                    card.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, lookFor(GlassElementKey.notifSlot(i)).style)
+                    card.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, frameLooks.row(i).style,
+                        backdropBlend = backdropBlend)
                 }
-                clearCard.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, l.style)
+                clearCard.beginFrame(bgNode, bgLum, bgMean, rear.fitX, rear.fitY, frameLooks.clear.style,
+                    backdropBlend = backdropBlend)
                 // Interactive 1:1 under the finger, velocity-driven spring with subtle elastic breath on release.
                 val motionP = if (sideSliding) 1f else frameMotion
                 val arriveAlpha = if (sideSliding) 1f else Tween.easeInOut(Arrival.of(motionP))
@@ -435,6 +450,7 @@ class ShellNotices(
                 if (empty) {
                     if (f !== emptyFace) { f.set(emptyPaint, PanelType.BODY); emptyFace = f }
                     emptyPaint.textSize = 30f * f.scale
+                    val look = frameLooks.base
                     emptyPaint.color = RearThemeLook.noticeText(look.theme, look.palette, look.text)
                     emptyPaint.alpha = (180 * arriveAlpha).toInt()
                     val cx = (geometry().cutoutUnits + com.newrearui.launcher.Panel.WIDTH) / 2f
@@ -470,15 +486,15 @@ class ShellNotices(
                     val s = if (cardMotion <= 1f) 0.88f + 0.12f * cardMotion else 1f + (cardMotion - 1f) * 0.24f
                     canvas.scale(s, s, (left + right) / 2f, NoticeShade.ROW_H / 2f)
                     rect.set(left, 0f, right, NoticeShade.ROW_H)
-                    val rowLook = lookFor(GlassElementKey.notifSlot(idx))
+                    val rowLook = frameLooks.row(idx)
                     card.draw(canvas, rect, shown(r.item), alpha, square = false, screenTop = drawTop, look = rowLook)
                     canvas.restore()
                 }
                 clear?.let { c ->
-                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arriveAlpha), lookFor(GlassElementKey.NOTIF_CLEAR))
+                    clearCard.drawClear(canvas, NoticeShade.Clear(c.cx, c.cy, c.size, c.alpha * arriveAlpha), frameLooks.clear)
                 }
                 canvas.restoreToCount(alphaLayer)
-                moving || sideSliding
+                moving || sideSliding || backdropBlend < .999f
             }
         }
     }
@@ -506,6 +522,7 @@ class ShellNotices(
         private var item: NoticeShade.Item? = null
         private var shownAt = 0L
         private var thread: Thread? = null
+        private var revision = 0L
         /** How long this one is held: the setting as it came up, so a change mid-banner cannot jump it. */
         private var holdMs = BannerTime.DEFAULT_HOLD_MS
         /** Up but not yet seen: its clock starts at its first frame on a lit rear ([run]). */
@@ -532,10 +549,10 @@ class ShellNotices(
         val isTouchActive: Boolean get() = touch.isActive
 
         fun touch(event: RearTouches.Event): Boolean {
-            val result = touch.feed(event, touchBounds)
             var dismissKey: String? = null
-            if (event is RearTouches.Down) {
-                synchronized(state) {
+            val consumed = synchronized(state) {
+                val result = touch.feed(event, touchBounds)
+                if (event is RearTouches.Down) {
                     touchKey = if (result.consumed) item?.key else null
                     if (touchKey != null) {
                         dragging = true
@@ -545,9 +562,7 @@ class ShellNotices(
                         settling = false
                     }
                     state.notifyAll()
-                }
-            } else if (result.consumed) {
-                synchronized(state) {
+                } else if (result.consumed) {
                     if (touchKey != null && item?.key == touchKey) {
                         dragX = result.offsetX
                         dragY = result.offsetY
@@ -569,15 +584,16 @@ class ShellNotices(
                     }
                     if (event is RearTouches.Up) touchKey = null
                     state.notifyAll()
+                } else if (event is RearTouches.Up) {
+                    touchKey = null
                 }
-            } else if (event is RearTouches.Up) {
-                synchronized(state) { touchKey = null }
+                result.consumed
             }
             dismissKey?.let { key ->
                 runCatching { onDismissed(key) }
                     .onFailure { Log.w(TAG, "notices: banner dismiss: ${it.message}") }
             }
-            return result.consumed
+            return consumed
         }
 
         private fun beginSettle(exit: Boolean, toX: Float, toY: Float) {
@@ -615,9 +631,9 @@ class ShellNotices(
 
         fun show(next: NoticeShade.Item) {
             if (face == null) return
-            touchBounds = null
-            touch.reset()
             synchronized(state) {
+                revision++
+                resetTouchLocked()
                 val wasExiting = exiting
                 dragging = false
                 touchStartedAt = 0L
@@ -639,14 +655,33 @@ class ShellNotices(
                         // One already turning in is what leaves: a third in a burst starts from it.
                         before = item
                         turnedAt = now
-                        state.notifyAll()
                     }
                     else -> { holdMs = bannerHoldMs; shownAt = now; fresh = true; before = null }
                 }
                 item = next
-                if (thread?.isAlive != true) {
-                    thread = Thread({ run() }, "notice-banner").apply { isDaemon = true; start() }
-                }
+                if (thread == null) startLocked() else state.notifyAll()
+            }
+        }
+
+        private fun startLocked() {
+            val requested = revision
+            val renderer = Thread({ run(requested) }, "notice-banner").apply { isDaemon = true }
+            thread = renderer
+            renderer.start()
+        }
+
+        private fun resetTouchLocked() {
+            touchBounds = null
+            touchKey = null
+            touch.reset()
+        }
+
+        fun retainActive(active: List<NoticeShade.Item>) {
+            synchronized(state) {
+                val current = item ?: return
+                // A swipe on the rear already owns its exit animation.
+                if (!exiting && active.none { it.key == current.key }) gone()
+                if (before != null && active.none { it.key == before?.key }) before = null
             }
         }
 
@@ -654,15 +689,15 @@ class ShellNotices(
         fun gone() {
             synchronized(state) {
                 item = null
+                before = null
                 dragging = false
                 settling = false
                 settleExit = false
                 exiting = false
                 thread?.interrupt()
                 thread = null
+                resetTouchLocked()
             }
-            touchBounds = null
-            touch.reset()
         }
 
         /** Out now, as it goes by itself, from wherever it is: the list pulled over it, the back locking. */
@@ -676,14 +711,15 @@ class ShellNotices(
                 if (item == null) return
                 if (fresh && unseenStays) return
                 // Never seen: nothing to take away in front of anybody.
-                if (fresh) { item = null; thread?.interrupt(); thread = null; return }
+                if (fresh) { gone(); return }
                 val now = SystemClock.uptimeMillis()
                 shownAt = BannerTime.leavingAt(now, now - shownAt, holdMs)
                 state.notifyAll()
             }
         }
 
-        private fun run() {
+        private fun run(requested: Long) {
+            var handled = requested
             var sc: SurfaceControl? = null
             var surface: Surface? = null
             var blocker: SurfaceControl? = null
@@ -713,12 +749,14 @@ class ShellNotices(
                 var usingCapture = false
                 while (!Thread.currentThread().isInterrupted) {
                     val (it, was, turn) = synchronized(state) {
+                        if (thread !== Thread.currentThread()) return
+                        handled = revision
                         val t = BannerTime.turn(SystemClock.uptimeMillis() - turnedAt)
                         if (t >= 1f) before = null
                         Triple(item, before, t)
                     }
                     if (it == null) break
-                    val l = lookFor(GlassElementKey.NOTIF_BANNER)
+                    val l = looks.banner
                     val glass = l.surfaceTheme.isGlass
                     if (glass && feed == null) {
                         feed = ShellOverlay.LiveBackdrop(
@@ -799,7 +837,9 @@ class ShellNotices(
                     // anything: it was simply there, or half way in (the owner, 2026-11-23). Not
                     // waited for past [LIT_WAIT_MS]: a rear that stays dark has nobody to wait for.
                     val waiting = synchronized(state) {
-                        if (!fresh) false
+                        if (thread !== Thread.currentThread()) return
+                        if (revision != handled) true
+                        else if (!fresh) false
                         else if (!lit() && SystemClock.uptimeMillis() - madeAt < LIT_WAIT_MS) true
                         else { shownAt = SystemClock.uptimeMillis(); fresh = false; false }
                     }
@@ -819,10 +859,14 @@ class ShellNotices(
                     val visibleBottom = minOf(BANNER_H, rect.bottom + y)
                     val visibleLeft = maxOf(0f, rect.left + x)
                     val visibleRight = minOf(com.newrearui.launcher.Panel.WIDTH.toFloat(), rect.right + x)
-                    val isExiting = synchronized(state) { exiting }
-                    touchBounds = if (!isExiting && shown > 0f && visibleBottom > visibleTop && visibleRight > visibleLeft) {
-                        NoticeBannerTouch.Bounds(visibleLeft, visibleTop, visibleRight, visibleBottom)
-                    } else null
+                    synchronized(state) {
+                        if (thread !== Thread.currentThread()) return
+                        if (revision == handled) {
+                            touchBounds = if (!exiting && shown > 0f && visibleBottom > visibleTop && visibleRight > visibleLeft) {
+                                NoticeBannerTouch.Bounds(visibleLeft, visibleTop, visibleRight, visibleBottom)
+                            } else null
+                        }
+                    }
                     if (x != placedX || y != placedY) {
                         SurfaceControl.Transaction().use { tx ->
                             tx.setPosition(sc, x * rear.fitX, y * rear.fitY)
@@ -844,21 +888,37 @@ class ShellNotices(
                     }
                     // Held, it wakes for the frame it starts to leave on: asleep through that by up to
                     // IDLE_MS, it left with a jump.
-                    val nap = if (before != null || shown < 1f || turning || drag.settling) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
-                    synchronized(state) { state.wait(if (dragging) FRAME_MS else if (feed != null) minOf(nap, 16L) else nap) }
+                    val nap = if (was != null || shown < 1f || turning || drag.settling) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
+                    synchronized(state) {
+                        if (thread === Thread.currentThread() && revision == handled) {
+                            state.wait(if (dragging) FRAME_MS else if (feed != null) minOf(nap, 16L) else nap)
+                        }
+                    }
                 }
             } catch (_: InterruptedException) {
             } catch (e: Throwable) {
                 Log.w(TAG, "notice banner stopped: ${e.message}")
             } finally {
                 feed?.close()
-                touchBounds = null
-                touch.reset()
                 runCatching { surface?.release() }
                 runCatching { blockerSurface?.release() }
                 ShellLayer.remove(sc)
                 ShellLayer.remove(blocker)
-                synchronized(state) { if (thread === Thread.currentThread()) { thread = null; item = null; exiting = false; settleExit = false } }
+                synchronized(state) {
+                    if (thread === Thread.currentThread()) {
+                        thread = null
+                        resetTouchLocked()
+                        // A replacement may arrive after the last frame, while the old layers close.
+                        if (item != null && revision != handled) {
+                            startLocked()
+                        } else {
+                            item = null
+                            before = null
+                            exiting = false
+                            settleExit = false
+                        }
+                    }
+                }
             }
         }
     }

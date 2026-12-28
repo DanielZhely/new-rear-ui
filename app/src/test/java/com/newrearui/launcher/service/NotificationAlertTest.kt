@@ -81,7 +81,9 @@ class NotificationAlertTest {
 
     @Test fun `seeding marks what is already on the front as seen`() {
         val seen = NotificationAlert.SeenKeys(max = 8)
+        seen.see("removed while disconnected")
         seen.seed(listOf("x", "y"))
+        assertFalse(seen.see("removed while disconnected"))
         assertTrue(seen.see("x"))
         assertTrue(seen.see("y"))
         assertFalse(seen.see("z"))

@@ -163,6 +163,7 @@ class CropView(context: Context, private val shot: Bitmap) : View(context) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL) }
     /** Where the screenshot comes to rest, and where it is now on its way there. */
+    private val backdropRect = RectF()
     private val rest = RectF()
     private val now = RectF()
     private val frame = RectF()
@@ -248,16 +249,17 @@ class CropView(context: Context, private val shot: Bitmap) : View(context) {
         // (the owner, 2026-11-19: not dimmed to black) — the screenshot again, full size, out of focus.
         val soft = come * (1f - blurGone)
         if (leaveAt == 0L || blurGone < 1f) {
+            backdropRect.set(0f, 0f, w, h)
             paint.alpha = (255 * (1f - blurGone)).toInt()
             if (canvas.isHardwareAccelerated) {
                 behind.setPosition(0, 0, width, height)
                 val rc = behind.beginRecording(width, height)
-                rc.drawBitmap(shot, null, RectF(0f, 0f, w, h), paint)
+                rc.drawBitmap(shot, null, backdropRect, paint)
                 behind.endRecording()
                 val radius = 22f * dp * soft
                 behind.setRenderEffect(if (radius > 0.5f) android.graphics.RenderEffect.createBlurEffect(radius, radius, android.graphics.Shader.TileMode.CLAMP) else null)
                 canvas.drawRenderNode(behind)
-            } else canvas.drawBitmap(shot, null, RectF(0f, 0f, w, h), paint)
+            } else canvas.drawBitmap(shot, null, backdropRect, paint)
             // Only enough shade for the screenshot to stand off it.
             paint.color = 0xFF000000.toInt()
             paint.alpha = (46 * soft).toInt()

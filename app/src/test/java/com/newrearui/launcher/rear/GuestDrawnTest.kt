@@ -77,4 +77,11 @@ class GuestDrawnTest {
         assertFalse(drawn(window(w = 0, h = 0)))
         assertFalse(drawn(window(w = 904, h = 0)))
     }
+
+    @Test fun `camera handoff waits for a full rear window even if the portrait preview has drawn`() {
+        fun cameraReady(dump: String) = GuestDrawn.drawn(dump, 75481, 1, 904, 572, exactSize = true)
+        assertFalse(cameraReady(window(w = 322, h = 572)))
+        assertFalse(cameraReady(window(state = "READY_TO_SHOW")))
+        assertTrue(cameraReady(window()))
+    }
 }

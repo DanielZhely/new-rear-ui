@@ -57,15 +57,25 @@ class FaceSetupActivity : ComponentActivity() {
     private var status by mutableStateOf("")
     private var saving by mutableStateOf(false)
     private var denied by mutableStateOf(false)
+    private var cameraAllowed by mutableStateOf(false)
     private var scan: FaceScan? = null
     private var prompt: CancellationSignal? = null
     private var authorizedUntil = 0L
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         denied = !granted
-        if (granted) confirm(remove = false)
-        else status = "Allow camera access to set up face unlock."
+        cameraAllowed = granted
+        when {
+            !granted -> status = "Allow camera access to use face unlock."
+            enrolled -> {
+                status = ""
+                syncFace()
+            }
+            else -> confirm(remove = false)
+        }
     }
+
+    private fun syncFace() = com.newrearui.launcher.service.Graph.of(applicationContext).bridge.syncRearFace()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,10 +134,14 @@ class FaceSetupActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (denied && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            denied = false
+        val allowed = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (allowed != cameraAllowed) {
+            cameraAllowed = allowed
+            if (allowed) denied = false
             status = ""
+            syncFace()
         }
+        if (!saving) enrolled = store.enrolled()
         // Android dispatches ON_RESUME after onResume. A credential activity can return
         // its success before that event, so resume the pending setup on the next loop.
         window.decorView.post { startIfReady() }
@@ -146,7 +160,11 @@ class FaceSetupActivity : ComponentActivity() {
             stopScan()
             when (result) {
                 is FaceScan.Result.Captured -> save(result.vector)
-                is FaceScan.Result.Failure -> status = result.reason.prompt + ". Try again in good light."
+                is FaceScan.Result.Failure -> status = when (result.reason) {
+                    FaceHint.UNAVAILABLE -> "Camera unavailable. Check camera access and close other camera apps."
+                    FaceHint.TIMEOUT -> "Scan timed out. Try again in good light."
+                    else -> result.reason.prompt + ". Please try again."
+                }
                 else -> status = "Please try again."
             }
         })
@@ -166,14 +184,16 @@ class FaceSetupActivity : ComponentActivity() {
         status = if (vector == null) "Removing face…" else "Saving face…"
         lifecycleScope.launch {
             val ok = try {
-                withContext(Dispatchers.IO) {
-                    runCatching { if (vector == null) store.remove() else store.save(vector) }.isSuccess
+                withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                    // A Back gesture can destroy this activity during the file write.
+                    // Publish the resulting enrollment even if there is no UI to update.
+                    runCatching { if (vector == null) store.remove() else store.save(vector) }
+                        .also { syncFace() }.isSuccess
                 }
             } finally {
                 vector?.fill(0f)
             }
             enrolled = store.enrolled()
-            com.newrearui.launcher.service.Graph.of(this@FaceSetupActivity).bridge.syncRearFace()
             saving = false
             status = when {
                 !ok -> "Couldn’t update your saved face. Try again."
@@ -228,12 +248,19 @@ class FaceSetupActivity : ComponentActivity() {
                 }
             }
             Spacer(Modifier.height(22.dp))
-            Text(status.ifBlank { if (enrolled) "Face unlock is on" else "Set up your face" },
+            Text(status.ifBlank {
+                when {
+                    !enrolled -> "Set up your face"
+                    !cameraAllowed -> "Face unlock is paused"
+                    else -> "Face unlock is on"
+                }
+            },
                 fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface, textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
             Text(
                 when {
                     camera != null -> "Keep your face inside the circle in good light. Look straight ahead and hold still."
+                    enrolled && !cameraAllowed -> "Allow camera access to use the face already saved on this phone."
                     enrolled -> "Look at the rear camera when the scanner appears. Tap the keypad icon to use your phone’s code at any time."
                     else -> "Set up with the front camera. The rear screen will scan your face automatically when it needs to unlock."
                 },
@@ -250,6 +277,7 @@ class FaceSetupActivity : ComponentActivity() {
                 MiuixButton(
                     text = when {
                         denied && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) -> "Open app permissions"
+                        enrolled && !cameraAllowed -> "Allow camera access"
                         enrolled -> "Replace saved face"
                         else -> "Set up face unlock"
                     },

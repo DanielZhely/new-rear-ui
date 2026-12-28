@@ -426,6 +426,7 @@ uniform shader sdfTex;
 
 uniform float2 size;
 uniform float2 sdfTexSize;
+uniform float rasterScale;
 uniform float refractionHeight;
 uniform float lightAngle;
 uniform float chromaticAberration;
@@ -453,7 +454,7 @@ half4 main(float2 coord) {
     float sd = float(v.r) * 2.0 - 1.0;
 
     // Smooth bilinear normal over the supersampled distance field (eliminates facet jitter).
-    float stepTex = max(1.0, sdfTexSize.x / max(size.x, 1.0) * 0.65);
+    float stepTex = max(1.0, sdfTexSize.x / max(size.x / rasterScale, 1.0) * 0.65);
     float2 n0 = float2(v.gb) * 2.0 - 1.0;
     float2 n1 = float2(sdfTex.eval(p + float2(stepTex, 0.0)).gb) * 2.0 - 1.0;
     float2 n2 = float2(sdfTex.eval(p - float2(stepTex, 0.0)).gb) * 2.0 - 1.0;

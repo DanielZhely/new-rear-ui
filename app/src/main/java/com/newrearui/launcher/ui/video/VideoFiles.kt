@@ -30,6 +30,13 @@ object VideoFiles {
         }
     }
 
+    fun release(context: Context, uri: String?) {
+        if (uri.isNullOrBlank()) return
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     fun canOpen(context: Context, uri: String?): Boolean = uri != null && runCatching {
         context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { true } ?: false
     }.getOrDefault(false)

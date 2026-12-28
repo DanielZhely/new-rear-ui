@@ -6,6 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsSearchTest {
+    @Test fun rotationAndMusicCoverOptionsAreDiscoverable() {
+        for ((words, id) in listOf("rotate app" to "portal_rotation", "soft corners" to "media_icon",
+            "music background" to "media_background")) {
+            assertEquals(words, id, SettingsSearch.search(words).first().entry.id)
+        }
+    }
+    @Test fun clockPresetsLeadToTheProfileSwitcher() {
+        assertEquals("clock_profiles", SettingsSearch.search("clock presets").first().entry.id)
+    }
 
     @Test fun `no step 0 toggle banner remains and primary toggles still surface on broad queries`() {
         assertTrue(SettingsSearch.ENTRIES.none { it.summary.contains("Step 0", ignoreCase = true) })

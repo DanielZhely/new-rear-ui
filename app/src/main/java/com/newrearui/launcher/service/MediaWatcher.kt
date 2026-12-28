@@ -7,6 +7,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.util.Log
+import androidx.core.graphics.drawable.toBitmap
 import com.newrearui.launcher.data.ConfigStore
 import com.newrearui.launcher.rear.RearActivity
 
@@ -33,13 +34,24 @@ class MediaWatcher(
     @Volatile private var stopped = false
     private var manager: MediaSessionManager? = null
     private var controller: MediaController? = null
+    // Slow lyric lookups should never hold up the next track's local cover.
+    private val lyricsIo = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val lyricsLock = Any()
     @Volatile private var lyricsGeneration = 0L
     @Volatile private var lyricsEnabled = false
     private var stopConfigWatch: (() -> Unit)? = null
 
     private val listener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
-        adopt(sessions?.firstOrNull())
+        adopt(preferred(sessions))
+    }
+
+    /** Preserve Android's priority among playing sessions and when everything is paused. */
+    private fun preferred(sessions: List<MediaController>?): MediaController? {
+        if (sessions.isNullOrEmpty()) return null
+        if (sessions.size == 1) return sessions.first()
+        return sessions.firstOrNull {
+            runCatching { it.playbackState?.state }.getOrNull() == PlaybackState.STATE_PLAYING
+        } ?: sessions.first()
     }
 
     /**
@@ -47,21 +59,48 @@ class MediaWatcher(
      * track advancing sends metadata, a pause sends state — so both push the same
      * update rather than each maintaining half of one.
      */
-    private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) = publish()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
-        override fun onSessionDestroyed() = adopt(null)
+    private var callback: MediaController.Callback? = null
+    private var mediaEnabled = false
+
+    private fun callbacksFor(session: MediaController) = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: android.media.MediaMetadata?) {
+            if (controller === session) publish()
+        }
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            if (controller === session) publish()
+        }
+        override fun onSessionDestroyed() {
+            if (stopped || controller !== session) return
+            val next = runCatching {
+                preferred(manager?.getActiveSessions(ComponentName(context, NotificationRelay::class.java))
+                    ?.filterNot { it.sessionToken == session.sessionToken })
+            }.getOrNull()
+            adopt(next)
+        }
+    }
+
+    private val refreshArt = Runnable { if (mediaEnabled) publish() }
+    private val onNoticeArt: () -> Unit = {
+        handler.removeCallbacks(refreshArt)
+        handler.post(refreshArt)
     }
 
     fun start() {
-        if (stopped) return
+        if (stopped || manager != null) return
+        MediaNoticeArt.changed = onNoticeArt
         val config = ConfigStore(context)
-        lyricsEnabled = config.load().showLyrics
+        val current = config.load()
+        lyricsEnabled = current.showLyrics
+        mediaEnabled = current.showMedia
         if (stopConfigWatch == null) stopConfigWatch = config.listen {
-            val enabled = config.load().showLyrics
-            if (enabled != lyricsEnabled) {
-                lyricsEnabled = enabled
-                if (enabled) handler.post { publish() } else disableLyrics()
+            val next = config.load()
+            val mediaChanged = next.showMedia != mediaEnabled
+            mediaEnabled = next.showMedia
+            if (next.showLyrics != lyricsEnabled) {
+                lyricsEnabled = next.showLyrics
+                if (lyricsEnabled) handler.post { publish() } else disableLyrics()
+            } else if (mediaChanged) {
+                handler.post { publish() }
             }
         }
         val mgr = context.getSystemService(MediaSessionManager::class.java) ?: return
@@ -78,14 +117,19 @@ class MediaWatcher(
             return
         }
         manager = mgr
-        adopt(sessions.firstOrNull())
+        adopt(preferred(sessions))
     }
 
     fun stop() {
         stopped = true
+        if (MediaNoticeArt.changed === onNoticeArt) MediaNoticeArt.changed = null
         lyricsEnabled = false
         synchronized(lyricsLock) { lyricsGeneration++ }
-        handler.removeCallbacksAndMessages(null)
+        // A posted encoder completion owns its newly created file. Let it run
+        // the stopped branch and delete the file, even after shutdown.
+        handler.removeCallbacks(refreshArt)
+        handler.removeCallbacks(resolve)
+        pendingArt = null
         lyricsPending = null
         pending = null
         artPath?.let { runCatching { java.io.File(it).delete() } }
@@ -94,12 +138,19 @@ class MediaWatcher(
         staleArtFiles.forEach { runCatching { it.delete() } }
         staleArtFiles.clear()
         io.shutdownNow()
+        lyricsIo.shutdownNow()
         stopConfigWatch?.invoke()
         stopConfigWatch = null
-        manager?.removeOnActiveSessionsChangedListener(listener)
-        controller?.unregisterCallback(callback)
-        controller = null
+        disconnect()
+        sendWithArt = null
+    }
+
+    private fun disconnect() {
+        runCatching { manager?.removeOnActiveSessionsChangedListener(listener) }
         manager = null
+        callback?.let { runCatching { controller?.unregisterCallback(it) } }
+        callback = null
+        controller = null
     }
 
     /** Send a transport command to whatever is playing, or answer a sync request. */
@@ -125,9 +176,8 @@ class MediaWatcher(
                 // no music on it, fixed by killing the app.
                 if (manager == null) start()
                 val mgr = manager ?: return@runCatching
-                adopt(mgr.getActiveSessions(
-                    ComponentName(context, NotificationRelay::class.java)).firstOrNull())
-            }
+                adopt(preferred(mgr.getActiveSessions(ComponentName(context, NotificationRelay::class.java))))
+            }.onFailure { if (it is SecurityException) disconnect() }
             publish()
             return
         }
@@ -158,31 +208,28 @@ class MediaWatcher(
         }
     }
 
-    /**
-     * The FIRST session, which the system orders by which is most recently active.
-     *
-     * Not a merge of all of them. Several apps can hold a session at once — a browser
-     * tab, a podcast paused an hour ago — and a row that showed whichever answered first
-     * would swap around under the user's hand. Whatever the system considers foremost is
-     * the one the buttons should drive.
-     */
+    /** One controller supplies both the displayed track and the transport buttons. */
     private fun adopt(next: MediaController?) {
-        if (next?.sessionToken == controller?.sessionToken) return
-        controller?.unregisterCallback(callback)
+        if (stopped || next?.sessionToken == controller?.sessionToken) return
+        callback?.let { runCatching { controller?.unregisterCallback(it) } }
         controller = next
-        next?.registerCallback(callback)
+        callback = next?.let { callbacksFor(it) }
+        callback?.let { cb -> runCatching { next?.registerCallback(cb) }.onFailure { disconnect() } }
         publish()
     }
 
     private fun publish() {
         if (stopped) return
         val config = ConfigStore(context).load()
-        val c = controller
-        val metadata = c?.metadata
-        val title = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)
-        val artist = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST)
+        val c = controller?.takeIf { config.showMedia }
+        val metadata = runCatching { c?.metadata }.getOrNull()
+        val title = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: metadata?.getString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+        val artist = metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: metadata?.getString(android.media.MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.takeIf { it.isNotBlank() }
             ?: metadata?.getString(android.media.MediaMetadata.METADATA_KEY_ALBUM)
-        val playback = c?.playbackState
+        val playback = runCatching { c?.playbackState }.getOrNull()
         val state = playback?.state
         val active = config.showMedia && c != null && !title.isNullOrBlank()
 
@@ -193,7 +240,7 @@ class MediaWatcher(
         // and re-encoding one is tens of milliseconds. Once per track that would not
         // matter to this service, which has no UI, except that MainActivity shares the
         // process and its panel preview is on this thread too.
-        val art = if (active) cover(metadata) else null
+        val art = if (active && metadata != null) cover(metadata, c, title.orEmpty()) else null
         // KEYED ON THE ARTWORK, not on the track.
         //
         // Keying on title and artist put the cover exactly one track behind, every time.
@@ -207,7 +254,8 @@ class MediaWatcher(
         //
         // Identifying the artwork itself has no such staging problem: a different picture
         // is a different key whenever it turns up.
-        val key = if (active) title + "\u0000" + artist + "\u0000" + (art?.id ?: "none")
+        val key = if (active) c?.sessionToken.hashCode().toString() + "\u0000" +
+            title + "\u0000" + artist + "\u0000" + (art?.id ?: "none")
             else null
 
         // The lyric sheet is identified by the RECORDING, never by the artwork — so it
@@ -257,7 +305,8 @@ class MediaWatcher(
             )
         }
 
-        selectedArtKey = key
+        if (pendingArt?.key != key) pendingArt = null
+        sendWithArt = if (art != null) send else null
         if (key == null || art == null) {
             send(null)
             return
@@ -268,36 +317,40 @@ class MediaWatcher(
             return
         }
         // Metadata and transport state arrive immediately, without a previous cover.
-        send(null)
-        if (pendingArtKey == key) return
-        pendingArtKey = key
+        val sameTrack = artKey?.substringBeforeLast('\u0000') == key.substringBeforeLast('\u0000')
+        send(cachedPath.takeIf { sameTrack })
+        if (pendingArt != null) return
+        val request = CoverRequest(key)
+        pendingArt = request
         io.execute {
+            if (stopped || pendingArt !== request) return@execute
             val path = runCatching {
-                val bmp = art.bitmap ?: art.uri?.let { u ->
-                    com.newrearui.launcher.data.ArtImport.decodeScaled(context, u, ART_PX * 2)
+                val local = art.uris.firstNotNullOfOrNull { u ->
+                    runCatching { com.newrearui.launcher.data.ArtImport.decodeScaled(context, u, ART_PX * 2) }.getOrNull()
                 }
+                val bmp = art.bitmap ?: local ?: art.notice?.icon?.loadDrawable(context)?.toBitmap(ART_PX, ART_PX)
                 if (bmp == null) null else try {
                     writeArt(bmp)
                 } finally {
-                    if (art.bitmap == null && !bmp.isRecycled) bmp.recycle()
+                    if (bmp === local && !bmp.isRecycled) bmp.recycle()
                 }
             }.onFailure { Log.w(TAG, "cover write failed: " + it) }.getOrNull()
             handler.post {
-                if (pendingArtKey == key) pendingArtKey = null
-                if (path == null) return@post
-                if (stopped || selectedArtKey != key) {
-                    java.io.File(path).delete()
+                if (stopped || pendingArt !== request) {
+                    if (path != null) java.io.File(path).delete()
                     return@post
                 }
+                pendingArt = null
+                if (path == null) return@post
                 val previous = artPath
                 artPath = path
                 artKey = key
                 staleArtFiles.forEach { if (it.path != path) it.delete() }
                 staleArtFiles.clear()
                 if (previous != null && previous != path) java.io.File(previous).delete()
-                // Re-read the current state instead of broadcasting the snapshot that
-                // happened to start this asynchronous write.
-                publish()
+                // Use the newest playback values for this cover. Fetching metadata again
+                // can return a fresh bitmap ID and start another encode of the same art.
+                sendWithArt?.invoke(path)
             }
         }
     }
@@ -306,7 +359,8 @@ class MediaWatcher(
     private class Cover(
         val bitmap: android.graphics.Bitmap?,
         val id: String,
-        val uri: android.net.Uri? = null,
+        val uris: List<android.net.Uri> = emptyList(),
+        val notice: MediaNoticeArt.Entry? = null,
     )
 
     /** A recording, as lyrics identify one: not a track, but a particular cut of it. */
@@ -350,6 +404,11 @@ class MediaWatcher(
             handler.removeCallbacks(resolve)
             return
         }
+        if (want.id != lyricsPending) {
+            handler.removeCallbacks(resolve)
+            pending = null
+            lyricsPending = null
+        }
         if (want.id != lyricsFor) {
             lyricsFor = null
             lyricsSheet = null
@@ -369,7 +428,7 @@ class MediaWatcher(
     private val resolve = Runnable {
         val t = pending ?: return@Runnable
         val generation = lyricsGeneration
-        io.execute {
+        lyricsIo.execute {
             val cached = synchronized(lyricsLock) {
                 if (generation != lyricsGeneration) null
                 else cache.get(t.title, t.artist, t.durationSec)
@@ -384,7 +443,7 @@ class MediaWatcher(
                 // NOT WHILE THE PANEL IS DARK.
                 PanelAwake.whenAwake {
                     handler.post {
-                        if (!stopped && lyricsPending == t.id) request(t)
+                        if (!stopped && generation == lyricsGeneration && lyricsPending == t.id) request(t)
                     }
                 }
             }
@@ -393,9 +452,11 @@ class MediaWatcher(
 
     /** The part that actually goes to the network. See the deferral in [resolve]. */
     private fun request(t: Track) {
-        if (!ConfigStore(context).load().showLyrics) return
+        val config = ConfigStore(context).load()
+        if (!config.showLyrics || !config.showMedia) return
         val generation = lyricsGeneration
-        io.execute {
+        lyricsIo.execute {
+            if (stopped || generation != lyricsGeneration || !lyricsEnabled) return@execute
             val result = api.lookup(t.title, t.artist, t.album, t.durationSec)
             if (result is com.newrearui.launcher.data.LyricsApi.Lookup.Answer) {
                 synchronized(lyricsLock) {
@@ -426,7 +487,7 @@ class MediaWatcher(
     private fun disableLyrics() {
         val clearedGen = synchronized(lyricsLock) { ++lyricsGeneration }
         runCatching {
-            io.execute {
+            lyricsIo.execute {
                 synchronized(lyricsLock) {
                     if (lyricsGeneration == clearedGen) cache.clear()
                 }
@@ -436,6 +497,8 @@ class MediaWatcher(
             lyricsPending = null
             lyricsFor = null
             lyricsSheet = null
+            lyricsRetryFor = null
+            lyricsRetryAt = 0L
             pending = null
             handler.removeCallbacks(resolve)
             publish()
@@ -482,20 +545,24 @@ class MediaWatcher(
      * make a request on its behalf, on a metadata callback, for a picture 140 pixels
      * wide — the blank label is the better answer.
      */
-    private fun cover(metadata: android.media.MediaMetadata?): Cover? {
-        val m = metadata ?: return null
-        val bitmap = m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_ART)
-            ?: m.getBitmap(android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        if (bitmap != null) return Cover(bitmap, "bmp:" + bitmap.generationId)
-
-        for (key in ART_URI_KEYS) {
-            val uri = m.getString(key)?.takeIf { it.isNotBlank() } ?: continue
-            val parsed = runCatching { android.net.Uri.parse(uri) }.getOrNull() ?: continue
-            if (parsed.scheme !in LOCAL_SCHEMES) continue
-            return Cover(null, "uri:" + uri, uri = parsed)
+    private fun cover(m: android.media.MediaMetadata, session: MediaController, title: String): Cover? {
+        for (field in BITMAP_KEYS) {
+            val bitmap = m.getBitmap(field) ?: continue
+            if (!bitmap.isRecycled && bitmap.width > 1 && bitmap.height > 1) {
+                return Cover(bitmap, "bmp:" + bitmap.generationId)
+            }
         }
-        return null
+        // Some players publish an inaccessible provider URI first, then readable
+        // art in another field or in the matching playback notification.
+        val uris = ART_URI_KEYS.mapNotNull { key ->
+            val raw = m.getString(key)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            android.net.Uri.parse(raw).takeIf { it.scheme in LOCAL_SCHEMES }
+        }.distinct()
+        val notice = session.packageName?.takeIf { it.isNotBlank() }?.let {
+            MediaNoticeArt.find(session.sessionToken, it, title)
+        }
+        if (uris.isEmpty() && notice == null) return null
+        return Cover(null, "local:$uris:${notice?.revision}", uris, notice)
     }
 
     /**
@@ -535,8 +602,9 @@ class MediaWatcher(
     }.toMutableList()
     private var artKey: String? = null
     private var artPath: String? = null
-    private var selectedArtKey: String? = null
-    private var pendingArtKey: String? = null
+    private class CoverRequest(val key: String)
+    private var sendWithArt: ((String?) -> Unit)? = null
+    @Volatile private var pendingArt: CoverRequest? = null
 
     private companion object {
         const val TAG = "NewRearUiMedia"
@@ -565,6 +633,11 @@ class MediaWatcher(
         const val ART_PX = 140
 
         /** Where a player may name its cover instead of handing one over. */
+        val BITMAP_KEYS = listOf(
+            android.media.MediaMetadata.METADATA_KEY_ALBUM_ART,
+            android.media.MediaMetadata.METADATA_KEY_ART,
+            android.media.MediaMetadata.METADATA_KEY_DISPLAY_ICON,
+        )
         val ART_URI_KEYS = listOf(
             android.media.MediaMetadata.METADATA_KEY_ALBUM_ART_URI,
             android.media.MediaMetadata.METADATA_KEY_ART_URI,

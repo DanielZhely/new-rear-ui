@@ -60,9 +60,13 @@ object AppPicker {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return pm.queryIntentActivities(intent, 0)
-            .map { App(it.activityInfo.packageName, it.activityInfo.applicationInfo.loadLabel(pm).toString()) }
-            .filter { it.pkg != context.packageName }
-            .distinctBy { it.pkg }
+            .mapNotNull { it.activityInfo?.applicationInfo }
+            .filter { it.packageName != context.packageName }
+            .distinctBy { it.packageName }
+            .map { info ->
+                // An uninstall while the picker opens can invalidate this one resource.
+                App(info.packageName, runCatching { info.loadLabel(pm).toString() }.getOrDefault(info.packageName))
+            }
             .sortedBy { it.label.lowercase() }
     }
 

@@ -1110,6 +1110,11 @@ data class PanelConfig(
     /** The lyrics round the record; null: the title's colour, which they had before. */
     val mediaLyricsColor: Int? = null,
     val mediaArt: MediaArt = MediaArt.SQUARE,
+    val mediaCoverRounded: Boolean = false,
+    val mediaCoverRadius: Float = 16f,
+    val mediaCoverFade: Boolean = false,
+    val mediaCoverFadePower: Float = 0.5f,
+    val mediaColorBackground: Boolean = true,
 
 
     /**
@@ -1339,6 +1344,7 @@ data class PanelConfig(
      * curated default, or the display default if it has none.
      */
     val portalDpi: Map<String, Int> = emptyMap(),
+    val portalRotation: Map<String, Int> = emptyMap(),
     /** App Portal: how many apps a page of the back's grid holds. See PortalGrid. */
     val portalGrid: PortalGrid = PortalGrid.R3C3,
     /** App Portal: the frame round a guest app on the back is disabled/removed cleanly. */
@@ -1389,6 +1395,7 @@ data class PanelConfig(
     val portalGuideDone: Boolean = false,
     /** Five configurable rear-screen widgets (charging, weather, system, timer, note). */
     val widgets: WidgetsConfig = WidgetsConfig(),
+    val clockProfiles: ClockProfiles = ClockProfiles.DEFAULT,
 ) {
     /** Always-on says a notification its own way (icons, the margins' glow, or both): the back is not woken for a banner. */
     /** Drawer contents after suppressing the widget represented by the selected main screen. */
@@ -1541,6 +1548,7 @@ data class PanelConfig(
                 (value == legacy || value == 0xFFB14CFF.toInt() || value == 0xFFC26BFF.toInt())) replacement else value
         return copy(
             title = UpgradeIdentity.title(title),
+            clockProfiles = clockProfiles.sanitized(),
             glassAccentVersion = if (theme.isGlass) maxOf(1, glassAccentVersion) else glassAccentVersion.coerceAtLeast(0),
             closeColor = upgradeGlassAccent(closeColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.ACTION) ?: closeColor,
             closeInfoColor = upgradeGlassAccent(closeInfoColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.INFO),
@@ -1549,6 +1557,9 @@ data class PanelConfig(
             lockSliderColor = upgradeGlassAccent(lockSliderColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.ACTION),
             portalFrameColor = upgradeGlassAccent(portalFrameColor, 0xFFB14CFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.WIDTH) ?: portalFrameColor,
             portalApps = portalApps.filter { it.isNotBlank() }.distinct().take(PortalApps.MAX),
+            mediaCoverRadius = mediaCoverRadius.coerceFiniteIn(0f, 50f, 16f),
+            mediaCoverFadePower = mediaCoverFadePower.coerceFiniteIn(0f, 1f, 0.5f),
+            portalRotation = portalRotation.filterKeys { it.isNotBlank() }.filterValues { it in 0..3 },
             portalDpi = portalDpi
                 .filterKeys { it.isNotBlank() }
                 .mapValues { (_, v) ->

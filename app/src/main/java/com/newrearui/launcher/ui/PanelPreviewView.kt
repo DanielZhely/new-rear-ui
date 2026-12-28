@@ -304,6 +304,7 @@ class PanelPreviewView @JvmOverloads constructor(
         private val textTween = com.newrearui.launcher.rear.ColorTween()
         private val groundTween = com.newrearui.launcher.rear.ColorTween()
         private var lastUnderDrawGen = -1L
+        private var lastLook: com.newrearui.launcher.rear.NoticeCard.Look? = null
         private var body = 1f
         private var bodyFrom = 1f
         private var bodyTo = 1f
@@ -349,16 +350,18 @@ class PanelPreviewView @JvmOverloads constructor(
             )
             val bannerStyle = c.glassStyleFor(com.newrearui.launcher.data.GlassElementKey.NOTIF_BANNER)
             val effectiveTheme = if (c.theme.isGlass && !bannerGlass) com.newrearui.launcher.data.PanelTheme.MIUIX else c.theme
-            val look = com.newrearui.launcher.rear.NoticeCard.Look(
-                effectiveTheme,
-                text,
-                ground,
+            val look = lastLook?.takeIf {
+                it.theme == effectiveTheme && it.text == text && it.ground == ground &&
+                    it.palette == c.materialYouColors && it.style == bannerStyle &&
+                    it.glassEnabled == bannerGlass && it.bodyColor == c.notificationBodyTint
+            } ?: com.newrearui.launcher.rear.NoticeCard.Look(
+                effectiveTheme, text, ground,
                 com.newrearui.launcher.rear.SheetTint.of(bannerGlass, bannerStyle),
                 c.materialYouColors,
                 style = bannerStyle,
                 glassEnabled = bannerGlass,
                 bodyColor = c.notificationBodyTint,
-            )
+            ).also { lastLook = it }
             val rounded = c.theme.isGlass || c.theme.isModernFlat
             val h = com.newrearui.launcher.rear.NoticeCard.HEIGHT
             val y = -(1f - shown) * h

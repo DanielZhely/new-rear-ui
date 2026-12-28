@@ -52,6 +52,7 @@ object PortalSheet {
         data object Width : Hit
         /** The width's value: a tap there is the whole width. */
         data object WidthValue : Hit
+        data class Rotation(val turns: Int) : Hit
         /** "Keep right of the cameras", its whole row: a tap switches it. */
         data object Toggle : Hit
         /**
@@ -80,7 +81,8 @@ object PortalSheet {
     const val SLIDER_ROW = 88f
     const val WIDTH_ROW = 72f
     const val TOGGLE_ROW = 72f
-    const val STRIP = SLIDER_ROW + WIDTH_ROW + TOGGLE_ROW
+    const val ROTATION_ROW = 80f
+    const val STRIP = SLIDER_ROW + WIDTH_ROW + TOGGLE_ROW + ROTATION_ROW
 
     /** Open and scrolled to the slider. */
     const val REVEALED = OPEN + STRIP
@@ -182,6 +184,15 @@ object PortalSheet {
         /** X coordinate of the vertical separator between pinned and unpinned columns on page 0. */
         val separatorX: Float? = null,
     ) {
+        /** Clockwise quarter turns, in the same order as the front app settings. */
+        val rotations: List<Box> = if (slider == null) emptyList() else {
+            val w = (RIGHT - left - 3 * GAP) / 4
+            val y = FULL + STRIP - ROTATION_ROW + (ROTATION_ROW - ROW_H) / 2
+            List(4) { i ->
+                val x = left + i * (w + GAP)
+                Box(x, y, x + w, y + ROW_H)
+            }
+        }
         val perPage: Int get() = slots.size
 
         /** Where pages fade out at the left: [EdgeFade.BAND] past the contents' start (see [PAGES_RIGHT]). */
@@ -351,6 +362,10 @@ object PortalSheet {
         val cy = y + scroll
         l.slider?.let { s ->
             if (cy >= FULL) return when {
+                cy >= FULL + STRIP - ROTATION_ROW -> {
+                    val i = l.rotations.indexOfFirst { it.contains(x, cy) }
+                    if (i >= 0) Hit.Rotation(i) else Hit.Blank
+                }
                 cy >= FULL + SLIDER_ROW + WIDTH_ROW -> if (x in (l.toggle?.row?.left ?: 0f)..(l.toggle?.row?.right ?: 0f)) Hit.Toggle else Hit.Blank
                 cy >= FULL + SLIDER_ROW -> l.width?.let { w ->
                     when {

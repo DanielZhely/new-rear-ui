@@ -69,6 +69,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     @Volatile private var dpiDefault: Int? = null
     /** Every app's width as it stands (GuestWidth), for the guest's width slider. */
     @Volatile private var widthValues: Map<String, Int> = emptyMap()
+    @Volatile private var rotationValues: Map<String, Int> = emptyMap()
     /** The width being dragged to: null while not dragged, else [Dragged.width] (null: the whole). */
     @Volatile private var widthDrag: Dragged? = null
     /** The portal frame's colour, for the width's preview. */
@@ -260,6 +261,11 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** Every app's width as it stands, for the guest's width slider. */
     fun widthValues(values: Map<String, Int>) {
         widthValues = values
+        overlay.changed()
+    }
+
+    fun rotationValues(values: Map<String, Int>) {
+        rotationValues = values
         overlay.changed()
     }
 
@@ -471,6 +477,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
                 canvas, p, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
                 guestOnTop = onTop ?: false, pressed = pressed,
                 guestIcon = guestIcon, slider = slider, names = names, width = width,
+                rotation = guestPkg?.let { rotationValues[it] } ?: 0,
                 keepRight = keepRight, keepRightHidden = keepRightHidden,
                 lock = currentLock?.let { l -> if (pressed >= PortalSheetPainter.PRESS_KEY) l.pressing(pressed - PortalSheetPainter.PRESS_KEY) else l },
                 keypad = keypad, grid = dots,

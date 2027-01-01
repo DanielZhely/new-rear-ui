@@ -49,6 +49,8 @@ class ShellNotices(
     private val lit: () -> Boolean = { true },
     /** Resolves a typeface lazily if the shade is pulled before the sheet initialized [face]. */
     private val onNeedFace: () -> PanelType.Face? = { null },
+    /** Tactile feedback for pull threshold, dismiss, clear-all, and shade actions. */
+    private val onHaptic: (HapticCue) -> Unit = {},
 ) {
 
     /** How long a banner stays, in and out apart (PanelConfig.noticeBannerSeconds). */
@@ -329,7 +331,10 @@ class ShellNotices(
                     }, NoticeShade.FLY_MS, TimeUnit.MILLISECONDS)
                 }
             }
-            is NoticeShade.Effect.Tapped -> if (redact()) runCatching { onLockedTap() }
+            is NoticeShade.Effect.Tapped -> {
+                onHaptic(HapticCue.CLICK)
+                if (redact()) runCatching { onLockedTap() }
+            }
             is NoticeShade.Effect.ClearedAll -> {
                 for (key in effect.keys) {
                     runCatching { onDismissed(key) }.onFailure { Log.w(TAG, "notices: dismiss: ${it.message}") }

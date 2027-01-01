@@ -5,6 +5,8 @@ import android.net.Uri
 import android.text.format.DateFormat
 import android.view.ViewGroup
 import android.widget.Toast
+import com.newrearui.launcher.rear.HapticCue
+import com.newrearui.launcher.rear.RearHaptics
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -557,6 +559,7 @@ private fun HyperOsCapsuleTabBar(
                         else MiuixTheme.colorScheme.onSurfaceVariantSummary
                         val pos = index - shiftSlots
                         val visibleFraction = (minOf(pos + 1f, visibleSlots.toFloat()) - maxOf(pos, 0f)).coerceIn(0f, 1f)
+                        val tabContext = androidx.compose.ui.platform.LocalContext.current
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -565,6 +568,7 @@ private fun HyperOsCapsuleTabBar(
                                 .clip(CircleShape)
                                 .clickable(enabled = visibleFraction > 0.15f) {
                                     manualShift = null
+                                    if (!selected) RearHaptics.play(tabContext, HapticCue.TICK)
                                     onSelect(index)
                                 },
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -4275,9 +4279,13 @@ internal fun MiuixSwitchRow(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     SuperSwitch(
         checked = checked,
-        onCheckedChange = onCheckedChange,
+        onCheckedChange = {
+            RearHaptics.play(context, HapticCue.CLICK)
+            onCheckedChange(it)
+        },
         title = title,
         summary = summary,
         enabled = enabled && LocalSettingsEnabled.current,
@@ -4294,6 +4302,7 @@ internal fun MiuixSwitchWithColorRow(
     onPickColor: () -> Unit,
 ) {
     val enabled = LocalSettingsEnabled.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     BasicComponent(
         title = title,
         summary = summary,
@@ -4307,11 +4316,19 @@ internal fun MiuixSwitchWithColorRow(
                 Switch(
                     checked = checked,
                     enabled = enabled,
-                    onCheckedChange = onCheckedChange,
+                    onCheckedChange = {
+                        RearHaptics.play(context, HapticCue.CLICK)
+                        onCheckedChange(it)
+                    },
                 )
             }
         },
-        onClick = { if (enabled) onCheckedChange(!checked) },
+        onClick = {
+            if (enabled) {
+                RearHaptics.play(context, HapticCue.CLICK)
+                onCheckedChange(!checked)
+            }
+        },
     )
 }
 
@@ -4321,11 +4338,15 @@ internal fun MiuixArrowRow(
     summary: String? = null,
     onClick: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     SuperArrow(
         title = title,
         summary = summary,
         enabled = LocalSettingsEnabled.current,
-        onClick = onClick,
+        onClick = {
+            RearHaptics.play(context, HapticCue.CLICK)
+            onClick()
+        },
     )
 }
 
@@ -4388,13 +4409,17 @@ internal fun MiuixColorDot(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Box(
         modifier = Modifier
             .size(26.dp)
             .clip(CircleShape)
             .background(Color(color).let { if (enabled) it else it.copy(alpha = it.alpha * 0.4f) })
             .border(1.dp, MiuixTheme.colorScheme.dividerLine, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(enabled = enabled) {
+                RearHaptics.play(context, HapticCue.CLICK)
+                onClick()
+            },
     )
 }
 
@@ -4462,6 +4487,7 @@ internal fun MiuixPillsRow(
                     .background(pillBg)
                     .border(1.dp, pillBorder, CircleShape),
             )
+            val pillContext = androidx.compose.ui.platform.LocalContext.current
             Row(modifier = Modifier.fillMaxSize()) {
                 options.forEachIndexed { i, title ->
                     val selected = i == safeIndex
@@ -4470,7 +4496,10 @@ internal fun MiuixPillsRow(
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(CircleShape)
-                            .clickable(enabled = enabled) { onSelect(i) },
+                            .clickable(enabled = enabled) {
+                                if (!selected) RearHaptics.play(pillContext, HapticCue.TICK)
+                                onSelect(i)
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -4564,6 +4593,7 @@ internal fun MiuixClockStyleRow(
                             animationSpec = tween(durationMillis = 180),
                             label = "clockFaceBorder_$faceId",
                         )
+                        val faceContext = androidx.compose.ui.platform.LocalContext.current
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -4571,7 +4601,10 @@ internal fun MiuixClockStyleRow(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(cellBg)
                                 .border(0.75.dp, cellBorder, RoundedCornerShape(12.dp))
-                                .clickable(enabled = enabled) { onSelectFace(faceId) },
+                                .clickable(enabled = enabled) {
+                                    if (!selected) RearHaptics.play(faceContext, HapticCue.TICK)
+                                    onSelectFace(faceId)
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -4608,12 +4641,14 @@ internal fun MiuixSliderRow(
     onPreviewChange: ((Float) -> Unit)? = null,
 ) {
     val enabled = LocalSettingsEnabled.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val clamped = value.coerceIn(range.start, range.endInclusive)
     var live by remember { mutableFloatStateOf(clamped) }
     var dragging by remember { mutableStateOf(false) }
     var resetting by remember { mutableStateOf(false) }
     var resetRunId by remember { mutableIntStateOf(0) }
     var resetStart by remember { mutableFloatStateOf(clamped) }
+    val stepTracker = remember { RearHaptics.StepTracker() }
     val latestClamped by rememberUpdatedState(clamped)
     LaunchedEffect(clamped, dragging, resetting) {
         if (!dragging && !resetting) live = clamped
@@ -4658,6 +4693,7 @@ internal fun MiuixSliderRow(
             ) {
                 Surface(
                     onClick = {
+                        RearHaptics.play(context, HapticCue.CLICK)
                         resetStart = live
                         resetting = true
                         onReset?.invoke()
@@ -4694,6 +4730,13 @@ internal fun MiuixSliderRow(
                     (range.start + ((next - range.start) / stepSize).roundToInt() * stepSize)
                         .coerceIn(range.start, range.endInclusive)
                 } else next
+                val tick = if (stepSize != null && stepSize > 0f) {
+                    stepTracker.crossedValue(snapped - range.start, stepSize)
+                } else {
+                    val span = (range.endInclusive - range.start).coerceAtLeast(1e-4f)
+                    stepTracker.crossedFraction((snapped - range.start) / span, steps = 12)
+                }
+                if (tick) RearHaptics.play(context, HapticCue.TICK)
                 resetting = false
                 dragging = true
                 live = snapped
@@ -4702,6 +4745,7 @@ internal fun MiuixSliderRow(
             valueRange = range,
             onValueChangeFinished = {
                 dragging = false
+                stepTracker.reset()
                 (onChangeFinished ?: onChange)?.invoke(live)
             },
             modifier = Modifier.fillMaxWidth(),

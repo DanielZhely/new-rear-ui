@@ -15,10 +15,12 @@ import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
 import com.newrearui.launcher.Panel
-import com.newrearui.launcher.data.PanelTheme
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -36,9 +38,9 @@ import kotlin.math.min
  *    in from the right with one column of large real installed app icons — pinned ones first, marked
  *    with a star. Tap an app to open it on the rear ([onLaunch]); hold an app to pin or unpin it
  *    ([onPin]); drag anywhere on the capsule to scroll, even straight from the opening finger; the
- *    floating grid button at the bottom opens the full app grid ([onAllApps]). It stays open until
- *    an app is chosen, the grid button is tapped, or an outside tap closes it; closing is the same
- *    morph played backwards, collapsing the capsule back into the bump at the opening height.
+ *    Send to front button at the bottom moves the current rear app to the front display ([onFront]).
+ *    It stays open until an app is chosen, Send to front is tapped, or an outside tap closes it;
+ *    closing springs smoothly back into the edge bump.
  *
  * Fed by the touch reader ([touch], [touchPill]), which never waits: it only writes volatiles and
  * wakes this one's thread, which draws. Its layer (trusted, so touch-transparent) is made at the
@@ -53,10 +55,10 @@ class BackChevron(
     private val onLaunch: (String) -> Unit = {},
     /** Pins or unpins [pkg] in the quick-app sidebar. Called off the drawing thread. */
     private val onPin: (String, Boolean) -> Unit = { _, _ -> },
-    /** Opens the full app grid (the sidebar's bottom grid button). Called off the drawing thread. */
-    private val onAllApps: () -> Unit = {},
-    /** Sends the guest on top to the front (the sidebar's Front button). Called off the drawing thread. */
+    /** Sends the guest on top to the front (the sidebar's bottom Send to front button). Called off the drawing thread. */
     private val onFront: () -> Unit = {},
+    /** Plays a tactile cue for sidebar and back-edge interactions. Called off hot render paths. */
+    private val onHaptic: (HapticCue) -> Unit = {},
 ) {
 
     private val lock = Object()
@@ -78,12 +80,21 @@ class BackChevron(
     @Volatile private var morphArmed = true
     /** When the sidebar began closing; 0 while it is open or opening. */
     @Volatile private var pillClosingAt = 0L
+    /** Whether the pill spring is currently driving toward open (true) or closed (false). Guarded by [lock]. */
+    @Volatile private var pillTargetOpen = false
+    /** Persistent 2nd-order spring for gentle, continuous open/close motion with mid-flight reversal. Guarded by [lock]. */
+    private val pillSpring = PhysicsSpring(
+        stiffness = PILL_OPEN_STIFFNESS,
+        dampingRatio = PILL_OPEN_DAMPING,
+        restEpsilon = PILL_SPRING_EPS,
+    )
     /** An outside tap that closed the sidebar: its moves and lift are swallowed too. */
     @Volatile private var pillDismissing = false
     @Volatile private var pendingLaunch: String? = null
     @Volatile private var pendingPin: Pair<String, Boolean>? = null
-    @Volatile private var pendingAllApps = false
     @Volatile private var pendingFront = false
+    private val backArmedLatch = RearHaptics.ThresholdLatch(1f, 0.78f)
+    private var pinThresholdHapticFired = false
     /** A finger on the sidebar is its own (kept out of the guest, [touchPill]). */
     @Volatile var ownsPill = false
         private set
@@ -141,7 +152,9 @@ class BackChevron(
                         false
                     } else {
                         fromX = e.x; fromY = e.y; atX = e.x; atY = e.y; liftedAt = 0L
-                        pillShownAt = 0L; pillClosingAt = 0L; pillDismissing = false; holdStartedAt = 0L
+                        pillShownAt = 0L; pillClosingAt = 0L; pillTargetOpen = false; pillSpring.snap(0f, now()); pillDismissing = false; holdStartedAt = 0L
+                        backArmedLatch.reset()
+                        pinThresholdHapticFired = false
                         scrollY = 0f
                         pinOverrides.clear()
                         lock.notifyAll()
@@ -151,10 +164,12 @@ class BackChevron(
                 if (started) wake()
             }
             is RearTouches.Move -> {
+                var backTick = false
                 synchronized(lock) {
                     if (!fromX.isNaN() && liftedAt == 0L) {
                         atX = e.x; atY = e.y
                         if (pillShownAt == 0L) {
+                            backTick = backArmedLatch.update(progress(fromX, fromY, atX, atY))
                             if (reachLocked() >= OPEN_TRAVEL) {
                                 if (holdStartedAt == 0L) holdStartedAt = now()
                             } else {
@@ -165,6 +180,7 @@ class BackChevron(
                         lock.notifyAll()
                     }
                 }
+                if (backTick) onHaptic(HapticCue.TICK)
                 wake()
             }
             is RearTouches.Up -> {
@@ -212,14 +228,17 @@ class BackChevron(
             val rect = cellHit
             pillRectOpen(rect)
             if (e.x < rect.left || e.x > rect.right || e.y < rect.top || e.y > rect.bottom) {
+                var dismissed = false
                 synchronized(lock) {
                     if (pillShownAt != 0L && pillClosingAt == 0L) {
-                        pillClosingAt = now()
+                        startPillCloseLocked(now())
                         pillDismissing = true
                         changeSeq++
                         lock.notifyAll()
+                        dismissed = true
                     }
                 }
+                if (dismissed) onHaptic(HapticCue.TICK)
                 wake()
                 return true
             }
@@ -229,6 +248,7 @@ class BackChevron(
                 pillDownAt = e.atMs
                 pillDownX = e.x; pillDownY = e.y
                 pillDownCell = cell
+                pinThresholdHapticFired = false
                 flingActive = false
                 flingVel = 0f
                 scrollY = scrollY.coerceIn(0f, maxScrollFor(apps().size))
@@ -283,12 +303,10 @@ class BackChevron(
                     val held = e.atMs - pillDownAt
                     var launch: String? = null
                     var pinChange: Pair<String, Boolean>? = null
-                    var allApps = false
                     var front = false
                     if (!pillDragging && moved <= PILL_SCROLL_SLOP &&
-                        (cell == GRID_CELL || cell == FRONT_CELL || cell >= 0)) {
+                        (cell == FRONT_CELL || cell >= 0)) {
                         when {
-                            cell == GRID_CELL -> allApps = true
                             cell == FRONT_CELL -> front = true
                             else -> {
                                 val snapshot = apps()
@@ -323,9 +341,8 @@ class BackChevron(
                         toastText = if (on) "Pinned" else "Unpinned"
                         toastAt = now()
                     }
-                    if (allApps) pendingAllApps = true
                     if (front) pendingFront = true
-                    if (launch != null || allApps || front) pillClosingAt = now()
+                    if (launch != null || front) startPillCloseLocked(now())
                     pillDownCell = -1
                     pillDragging = false
                     pillLastMoveAt = 0L
@@ -349,7 +366,7 @@ class BackChevron(
         val changed = synchronized(lock) {
             var any = false
             if (!fromX.isNaN() && liftedAt == 0L) { liftedAt = now(); holdStartedAt = 0L; any = true }
-            if (pillShownAt != 0L && pillClosingAt == 0L) { pillClosingAt = now(); any = true }
+            if (pillShownAt != 0L && pillClosingAt == 0L) { startPillCloseLocked(now()); any = true }
             if (pillDismissing) { pillDismissing = false; any = true }
             if (ownsPill) {
                 ownsPill = false; pillDownCell = -1; pillDragging = false; flingActive = false; flingVel = 0f; any = true
@@ -382,15 +399,24 @@ class BackChevron(
 
     private fun reachLocked(): Float = (fromX - atX) - abs(atY - fromY)
 
-    private fun maybeOpenOnHoldLocked(now: Long) {
-        if (fromX.isNaN() || liftedAt != 0L || pillShownAt != 0L || holdStartedAt == 0L) return
-        if (now - holdStartedAt < OPEN_HOLD_MS || reachLocked() < OPEN_TRAVEL) return
+    private fun maybeOpenOnHoldLocked(now: Long): Boolean {
+        if (fromX.isNaN() || liftedAt != 0L || pillShownAt != 0L || holdStartedAt == 0L) return false
+        if (now - holdStartedAt < OPEN_HOLD_MS || reachLocked() < OPEN_TRAVEL) return false
+        return openPillFromHoldLocked(now)
+    }
+
+    private fun openPillFromHoldLocked(now: Long): Boolean {
         pillShownAt = now
         morphY = atY
         val p = progress(fromX, fromY, atX, atY)
         morphGrow = easeOut(p.coerceIn(0f, 1f))
         morphArmed = p >= 1f
         pillClosingAt = 0L
+        pillTargetOpen = true
+        pillSpring.stiffness = PILL_OPEN_STIFFNESS
+        pillSpring.dampingRatio = PILL_OPEN_DAMPING
+        pillSpring.snap(0f, now)
+        pillSpring.retarget(1f, now, addVelocity = PILL_OPEN_INIT_VEL)
         pillDismissing = false
         holdStartedAt = 0L
         scrollY = 0f
@@ -412,6 +438,19 @@ class BackChevron(
         fromX = Float.NaN
         liftedAt = 0L
         changeSeq++
+        return true
+    }
+
+    private fun startPillCloseLocked(now: Long) {
+        if (pillShownAt == 0L) return
+        if (pillClosingAt == 0L) pillClosingAt = now
+        pillTargetOpen = false
+        pillSpring.step(now)
+        pillSpring.stiffness = PILL_CLOSE_STIFFNESS
+        pillSpring.dampingRatio = PILL_CLOSE_DAMPING
+        val cur = pillSpring.value.coerceIn(0.01f, 1f)
+        pillSpring.retarget(0f, now, addVelocity = -PILL_CLOSE_INIT_VEL * cur)
+        changeSeq++
     }
 
     private fun pillOpenEnough(): Boolean = pillShownAt != 0L && pillClosingAt == 0L
@@ -422,38 +461,25 @@ class BackChevron(
         out.set(left, PILL_TOP, left + PILL_W, PILL_TOP + PILL_H)
     }
 
-    /** The bottom grid button's rectangle, in panel units. */
-    private fun gridButtonRect(pill: RectF, out: RectF) {
-        val cx = pill.centerX()
-        val bottom = pill.bottom - PILL_BOTTOM_PAD
-        val top = bottom - PILL_GRID_BTN
-        out.set(cx - PILL_GRID_BTN * 0.5f, top, cx + PILL_GRID_BTN * 0.5f, bottom)
-    }
-
-    /** The square Front button above the grid button, in panel units, as big as the grid button. */
+    /** The bottom Send to front button's rectangle, in panel units. */
     private fun frontButtonRect(pill: RectF, out: RectF) {
         val cx = pill.centerX()
-        val gridBottom = pill.bottom - PILL_BOTTOM_PAD
-        val gridTop = gridBottom - PILL_GRID_BTN
-        val bottom = gridTop - PILL_CLUSTER_GAP
-        val top = bottom - PILL_FUNC_BTN
-        val half = PILL_FUNC_BTN * 0.5f
+        val bottom = pill.bottom - PILL_BOTTOM_PAD
+        val top = bottom - PILL_FRONT_BTN
+        val half = PILL_FRONT_BTN * 0.5f
         out.set(cx - half, top, cx + half, bottom)
     }
 
-    /** Which app cell of the open sidebar is at ([x], [y]) in panel units, -1 for none, [GRID_CELL]/[FRONT_CELL] for the buttons. */
+    /** Which app cell of the open sidebar is at ([x], [y]) in panel units, -1 for none, [FRONT_CELL] for Send to front. */
     private fun cellAt(x: Float, y: Float): Int {
         if (!pillOpenEnough()) return -1
         val rect = cellHit
         pillRectOpen(rect)
         if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return -1
         val btnCx = rect.centerX()
-        val gridBottom = rect.bottom - PILL_BOTTOM_PAD
-        val gridTop = gridBottom - PILL_GRID_BTN
-        if (abs(x - btnCx) <= PILL_GRID_BTN * 0.5f + 6f && y >= gridTop - 6f && y <= gridBottom + 6f) return GRID_CELL
-        val frontBottom = gridTop - PILL_CLUSTER_GAP
-        val frontTop = frontBottom - PILL_FUNC_BTN
-        if (abs(x - btnCx) <= PILL_FUNC_BTN * 0.5f + 6f && y >= frontTop - 6f && y <= frontBottom + 6f) return FRONT_CELL
+        val frontBottom = rect.bottom - PILL_BOTTOM_PAD
+        val frontTop = frontBottom - PILL_FRONT_BTN
+        if (abs(x - btnCx) <= PILL_FRONT_BTN * 0.5f + 6f && y >= frontTop - 6f && y <= frontBottom + 6f) return FRONT_CELL
         if (y >= frontTop - 6f) return -1
         if (abs(x - rect.centerX()) > PILL_ICON * 0.5f + 12f) return -1
         val viewY = y - (rect.top + PILL_TOP_PAD)
@@ -530,12 +556,15 @@ class BackChevron(
     }
 
     private fun run() {
+        var clipParent: SurfaceControl? = null
         var sc: SurfaceControl? = null
         var surface: Surface? = null
         try {
             val w = (LAYER_W * rear.fitX).toInt()
-            sc = ShellLayer.create("portal-back-chevron", layerStack, ShellLayer.Z_CHEVRON, w, rear.heightPx, trusted = true, visible = false)
-            SurfaceControl.Transaction().use { it.setPosition(sc, (rear.widthPx - w).toFloat(), 0f).apply() }
+            val offsetX = rear.widthPx - w
+            clipParent = ShellLayer.createContainer("portal-back-chevron-clip", layerStack, ShellLayer.Z_CHEVRON, trusted = true, visible = true)
+            sc = ShellLayer.create("portal-back-chevron", layerStack, 0, w, rear.heightPx, trusted = true, visible = false, parent = clipParent)
+            SurfaceControl.Transaction().use { it.setPosition(sc, offsetX.toFloat(), 0f).apply() }
             val s = Surface(sc)
             surface = s
             runCatching {
@@ -562,56 +591,71 @@ class BackChevron(
             val path = Path()
             val chev = Path()
             var shown = false
+            var hardware = true
+            var lastDrawnSeq = -1L
             while (!Thread.currentThread().isInterrupted) {
                 var x0 = Float.NaN
                 var lifted = 0L
                 var pillAt = 0L
-                var pillClose = 0L
+                var pillTarget = false
+                var springT = 0f
+                var springMoving = false
                 var launch: String? = null
                 var pin: Pair<String, Boolean>? = null
-                var allApps = false
                 var front = false
+                var openHaptic = false
+                var pinHaptic = false
                 var frameAnim = false
                 synchronized(lock) {
                     while (!Thread.currentThread().isInterrupted) {
                         val now = now()
-                        maybeOpenOnHoldLocked(now)
+                        if (maybeOpenOnHoldLocked(now)) openHaptic = true
                         stepScrollLocked(now)
+                        if (ownsPill && !pillDragging && pillDownCell >= 0 &&
+                            !pinThresholdHapticFired && now - pillDownAt >= PILL_LONG_PRESS_MS
+                        ) {
+                            pinThresholdHapticFired = true
+                            pinHaptic = true
+                        }
                         x0 = fromX
                         lifted = liftedAt
                         pillAt = pillShownAt
-                        pillClose = pillClosingAt
+                        pillTarget = pillTargetOpen
+                        springT = if (pillAt != 0L) pillSpring.step(now) else 0f
+                        springMoving = pillAt != 0L && !pillSpring.settled
                         launch = pendingLaunch
                         pendingLaunch = null
                         pin = pendingPin
                         pendingPin = null
-                        allApps = pendingAllApps
-                        pendingAllApps = false
                         front = pendingFront
                         pendingFront = false
                         val bumpFade = if (x0.isNaN()) 0f else if (lifted == 0L) 1f else 1f - (now - lifted) / FADE_MS.toFloat()
-                        val closeTotal = PILL_OUT_MS + PILL_TAIL_MS
-                        val pillOn = pillAt != 0L && (pillClose == 0L || now < pillClose + closeTotal)
+                        val pillOn = pillAt != 0L && (pillTarget || springMoving || springT > 0.002f)
                         val fling = flingActive
                         val toastAnim = toastAt != 0L && now < toastAt + TOAST_MS
                         val pressAnim = ownsPill && !pillDragging && pillDownCell != -1 && now < pillDownAt + PILL_LONG_PRESS_MS + 40L
                         val scrollAnim = lastScrollAt != 0L && now < lastScrollAt + SCROLL_INDICATOR_MS
-                        val closeAnim = pillClose != 0L && pillOn
-                        frameAnim = fling || toastAnim || pressAnim || scrollAnim || closeAnim
-                        if ((!x0.isNaN() && bumpFade > 0f) || pillOn || launch != null || pin != null || allApps || front || (pillOn && frameAnim)) break
-                        if (shown) {
+                        frameAnim = fling || toastAnim || pressAnim || scrollAnim || (pillOn && springMoving)
+                        val needDraw = (!x0.isNaN() && bumpFade > 0f) ||
+                            (pillOn && (frameAnim || !shown || lastDrawnSeq != changeSeq)) ||
+                            launch != null || pin != null || front
+                        if (needDraw) break
+                        if (!pillOn && shown) {
                             SurfaceControl.Transaction().use { it.setVisibility(sc, false).apply() }
-                            clearBlur(sc, w)
+                            clearBlur(sc, clipParent, offsetX, w)
                             shown = false
+                            lastDrawnSeq = -1L
                         }
                         if (!x0.isNaN() && bumpFade <= 0f) { fromX = Float.NaN; holdStartedAt = 0L }
                         if (pillAt != 0L && !pillOn) {
-                            pillShownAt = 0L; pillClosingAt = 0L; pillDownCell = -1; scrollY = 0f
-                            flingActive = false; flingVel = 0f; toastAt = 0L; lastScrollAt = 0L
+                            pillShownAt = 0L; pillClosingAt = 0L; pillTargetOpen = false; pillSpring.snap(0f, now)
+                            pillDownCell = -1; scrollY = 0f; flingActive = false; flingVel = 0f; toastAt = 0L; lastScrollAt = 0L
                         }
                         lock.wait(IDLE_MS)
                     }
                 }
+                if (openHaptic) onHaptic(HapticCue.CONFIRM)
+                if (pinHaptic) onHaptic(HapticCue.CONFIRM)
                 if (launch != null) {
                     val pkg = launch
                     Thread({ runCatching { onLaunch(pkg) } }, "opener-launch").apply { isDaemon = true; start() }
@@ -620,10 +664,8 @@ class BackChevron(
                     val (pkg, on) = pin
                     Thread({ runCatching { onPin(pkg, on) } }, "opener-pin").apply { isDaemon = true; start() }
                 }
-                if (allApps) {
-                    Thread({ runCatching { onAllApps() } }, "opener-allapps").apply { isDaemon = true; start() }
-                }
                 if (front) {
+                    onHaptic(HapticCue.THUD)
                     Thread({ runCatching { onFront() } }, "opener-front").apply { isDaemon = true; start() }
                 }
                 val seenSeq = synchronized(lock) { changeSeq }
@@ -631,19 +673,24 @@ class BackChevron(
                 val now = frameBegan
                 val bumpFade = if (x0.isNaN()) 0f else if (lifted == 0L) 1f else 1f - (now - lifted) / FADE_MS.toFloat()
                 var drewPill = false
-                val c = surface.lockCanvas(null)
+                val c = if (hardware) {
+                    try {
+                        s.lockHardwareCanvas()
+                    } catch (_: Throwable) {
+                        hardware = false
+                        s.lockCanvas(null)
+                    }
+                } else {
+                    s.lockCanvas(null)
+                }
                 try {
                     c.drawColor(0, PorterDuff.Mode.CLEAR)
                     if (pillAt != 0L) {
-                        val closing = pillClose != 0L
-                        val closeTotal = PILL_OUT_MS + PILL_TAIL_MS
-                        val rawIn = ((now - pillAt) / PILL_IN_MS.toFloat()).coerceIn(0f, 1f)
-                        val rawOut = if (closing) ((now - pillClose) / closeTotal.toFloat()).coerceIn(0f, 1f) else 0f
-                        val collapseFrac = PILL_OUT_MS.toFloat() / closeTotal.toFloat()
-                        val tail = if (closing) ((rawOut - collapseFrac) / (1f - collapseFrac)).coerceIn(0f, 1f) else 0f
-                        pillLayerAlpha = if (closing) (1f - tail).coerceIn(0f, 1f) else 1f
-                        if (!(closing && rawOut >= 1f)) {
-                            drawPill(c, w, now, rawIn, rawOut, closing, pillPath, cellPath, rect, cellRect, iconRect, fill, stroke, fadePaint, arrow, iconPaint, glyphPaint, textPaint)
+                        val closing = !pillTarget
+                        val tVisual = springT.coerceIn(0f, 1f)
+                        pillLayerAlpha = if (closing) smoothstep(0f, 0.24f, tVisual) else 1f
+                        if (!(closing && pillLayerAlpha <= 0.002f && !springMoving)) {
+                            drawPill(c, w, now, springT, closing, pillPath, cellPath, rect, cellRect, iconRect, fill, stroke, fadePaint, arrow, iconPaint, glyphPaint, textPaint)
                             drewPill = true
                         }
                     }
@@ -670,10 +717,13 @@ class BackChevron(
                         arrow.color = argb((if (armed) 1f else 0.55f + 0.35f * grow) * bumpFade, 255, 255, 255)
                         if (reach > (MIN_REACH + 3f) * rear.fitX) c.drawPath(chev, arrow)
                     }
-                } finally { surface.unlockCanvasAndPost(c) }
-                if (drewPill) applyBlur(sc) else if (blurApplied) clearBlur(sc, w)
+                } finally {
+                    s.unlockCanvasAndPost(c)
+                }
+                lastDrawnSeq = seenSeq
+                if (drewPill) applyBlur(sc, clipParent, offsetX, w) else if (blurApplied) clearBlur(sc, clipParent, offsetX, w)
                 if (!shown) { SurfaceControl.Transaction().use { it.setVisibility(sc, true).apply() }; shown = true }
-                val waitMs = nextWaitMs(pillAt, pillClose, lifted, x0, now(), frameAnim)
+                val waitMs = nextWaitMs(pillAt, x0, frameAnim)
                 val spent = now() - frameBegan
                 val paced = if (waitMs <= FRAME_MS) (waitMs - spent).coerceAtLeast(1L) else waitMs
                 synchronized(lock) {
@@ -690,26 +740,20 @@ class BackChevron(
         } finally {
             runCatching { surface?.release() }
             ShellLayer.remove(sc)
+            ShellLayer.remove(clipParent)
             synchronized(lock) { if (thread === Thread.currentThread()) thread = null }
         }
     }
 
-    private fun nextWaitMs(pillAt: Long, pillClose: Long, lifted: Long, x0: Float, now: Long, frameAnim: Boolean): Long {
+    private fun nextWaitMs(pillAt: Long, x0: Float, frameAnim: Boolean): Long {
         if (frameAnim) return FRAME_MS
-        if (pillAt != 0L) {
-            if (now < pillAt + PILL_IN_MS) return FRAME_MS
-            if (pillClose != 0L) {
-                val closeEnd = pillClose + PILL_OUT_MS + PILL_TAIL_MS
-                return if (now < closeEnd) FRAME_MS else 4L
-            }
-            return 100L
-        }
+        if (pillAt != 0L) return IDLE_MS
         if (!x0.isNaN()) return FRAME_MS
         return FRAME_MS
     }
 
-    /** Applies the capsule's live blur region when its shape or radius moved. */
-    private fun applyBlur(sc: SurfaceControl) {
+    /** Applies the capsule's live blur region (with asymmetric left/right corner clipping) when shape or radius moves. */
+    private fun applyBlur(sc: SurfaceControl, clipParent: SurfaceControl, offsetX: Int, layerW: Int) {
         val same = blurApplied && blurRadius == blurAppliedRadius && pillLayerAlpha == blurAppliedAlpha &&
             blurBox.left == blurAppliedBox.left && blurBox.top == blurAppliedBox.top &&
             blurBox.right == blurAppliedBox.right && blurBox.bottom == blurAppliedBox.bottom &&
@@ -724,16 +768,22 @@ class BackChevron(
                     blurRadii[0], blurRadii[1], blurRadii[2], blurRadii[3],
                 )
                 if (!region) {
-                    // Firmware without setBlurRegions (this one): the layer's own background blur,
-                    // clipped by the layer crop and its rounded corners, which match the capsule.
-                    val crop = Rect(
-                        Math.floor(blurBox.left.toDouble()).toInt().coerceAtLeast(0),
-                        Math.floor(blurBox.top.toDouble()).toInt().coerceAtLeast(0),
-                        Math.ceil(blurBox.right.toDouble()).toInt().coerceAtLeast(1),
-                        Math.ceil(blurBox.bottom.toDouble()).toInt().coerceAtLeast(1),
+                    // Firmware without setBlurRegions: intersect parent (right radius) and child (left radius)
+                    // so blur matches asymmetric corners without any mid-capsule seam or corner overhang.
+                    val rLeft = blurRadii[0]
+                    val rRight = blurRadii[1]
+                    val cLeft = floor(blurBox.left.toDouble()).toInt().coerceAtLeast(0)
+                    val cTop = floor(blurBox.top.toDouble()).toInt().coerceAtLeast(0)
+                    val cRight = ceil(blurBox.right.toDouble()).toInt().coerceIn(cLeft + 1, layerW)
+                    val cBottom = ceil(blurBox.bottom.toDouble()).toInt().coerceIn(cTop + 1, rear.heightPx)
+                    val pad = ceil(max(rLeft, rRight).toDouble() + 16.0).toInt()
+                    t.setCrop(
+                        clipParent,
+                        Rect((offsetX + cLeft - pad).coerceAtLeast(0), cTop, offsetX + cRight, cBottom),
                     )
-                    t.setCrop(sc, crop)
-                    ShellOverlay.roundCorners(t, sc, blurRadii[0])
+                    ShellOverlay.roundCorners(t, clipParent, rRight)
+                    t.setCrop(sc, Rect(cLeft, cTop, cRight + pad, cBottom))
+                    ShellOverlay.roundCorners(t, sc, rLeft)
                     if (!blurUnsupported && (blurRadius > 0 || blurAppliedRadius > 0)) {
                         val blurred = ShellOverlay.blurUnder(t, sc, blurRadius)
                         if (!blurred && blurRadius > 0) {
@@ -754,14 +804,16 @@ class BackChevron(
         }
     }
 
-    /** Restores the shared layer to uncropped, opaque, unblurred state for normal back swipes. */
-    private fun clearBlur(sc: SurfaceControl, layerW: Int) {
+    /** Restores the shared layer and parent clip to uncropped, opaque, unblurred state for normal back swipes. */
+    private fun clearBlur(sc: SurfaceControl, clipParent: SurfaceControl, offsetX: Int, layerW: Int) {
         if (!blurApplied) return
         val ok = runCatching {
             SurfaceControl.Transaction().use { t ->
                 t.setAlpha(sc, 1f)
                 val region = ShellOverlay.blurRegionCorners(t, sc, 0f, 0f, 0f, 0f, 0, 0f, 0f, 0f, 0f)
                 if (!region) {
+                    t.setCrop(clipParent, Rect(0, 0, rear.widthPx, rear.heightPx))
+                    ShellOverlay.roundCorners(t, clipParent, 0f)
                     t.setCrop(sc, Rect(0, 0, layerW, rear.heightPx))
                     ShellOverlay.roundCorners(t, sc, 0f)
                     if (!blurUnsupported && blurAppliedRadius > 0) {
@@ -784,8 +836,7 @@ class BackChevron(
         c: Canvas,
         layerWidthPx: Int,
         nowMs: Long,
-        rawIn: Float,
-        rawOut: Float,
+        springT: Float,
         closing: Boolean,
         pillPath: Path,
         cellPath: Path,
@@ -806,16 +857,13 @@ class BackChevron(
         val bottomOpen = topOpen + PILL_H * fy
         val rightOpen = layerWidthPx - PILL_RIGHT * fx
         val leftOpen = rightOpen - PILL_W * fx
-        val finalHalfW = PILL_W * fx / 2f
-        val finalHalfH = PILL_H * fy / 2f
-        val finalBase = min(PILL_CORNER * min(fx, fy), min(finalHalfW, finalHalfH))
+        val corners = capsuleCorners(rear)
 
-        // Opening stretches the back bump into the frosted capsule; closing plays the same morph
-        // backwards, collapsing the capsule into the bump and letting the bump fade away.
-        val collapseFrac = PILL_OUT_MS.toFloat() / (PILL_OUT_MS + PILL_TAIL_MS).toFloat()
-        val collapse = if (closing) (rawOut / collapseFrac).coerceIn(0f, 1f) else 0f
-        val t = if (closing) 1f - easeInOutCubic(collapse) else easeInOutCubic(rawIn)
-        val morph = closing || rawIn < 1f
+        // PhysicsSpring drives continuous open/close motion with natural launch momentum and gentle
+        // deceleration; reversing mid-flight preserves current position and velocity without snapping.
+        val tPos = springT.coerceIn(0f, 1.03f)
+        val tVisual = springT.coerceIn(0f, 1f)
+        val morph = closing || springT < 0.999f
         val halfBump = HALF_H * fy * (0.72f + 0.28f * morphGrow)
         val reachBump = (MIN_REACH + (MAX_REACH - MIN_REACH) * morphGrow) * fx
         val armBump = ARM * fy * (0.62f + 0.38f * morphGrow)
@@ -826,29 +874,39 @@ class BackChevron(
         val right: Float
         val top: Float
         val bottom: Float
-        val base: Float
+        val leftCorner: Float
+        val rightCorner: Float
         if (morph) {
             val startLeft = layerWidthPx - reachBump
             val startRight = layerWidthPx.toFloat()
             val startTop = cyBump - halfBump
             val startBottom = cyBump + halfBump
             val startR = min((startRight - startLeft) / 2f, (startBottom - startTop) / 2f)
-            left = lerp(startLeft, leftOpen, t)
-            right = lerp(startRight, rightOpen, t)
-            top = lerp(startTop, topOpen, t)
-            bottom = lerp(startBottom, bottomOpen, t)
-            base = lerp(startR, finalBase, t)
+            left = lerp(startLeft, leftOpen, tPos)
+            right = lerp(startRight, rightOpen, tPos)
+            top = lerp(startTop, topOpen, tPos)
+            bottom = lerp(startBottom, bottomOpen, tPos)
+            val maxCurR = min((right - left).coerceAtLeast(0f) * 0.5f, (bottom - top).coerceAtLeast(0f) * 0.5f)
+            leftCorner = lerp(startR, corners.left, tVisual).coerceIn(0f, maxCurR)
+            rightCorner = lerp(startR, corners.right, tVisual).coerceIn(0f, maxCurR)
         } else {
             left = leftOpen
             right = rightOpen
             top = topOpen
             bottom = bottomOpen
-            base = finalBase
+            leftCorner = corners.left
+            rightCorner = corners.right
         }
-        val contentAlpha = ((t - 0.25f) / 0.75f).coerceIn(0f, 1f)
-        val bumpT = ((0.3f - t) / 0.3f).coerceIn(0f, 1f)
+        val bgAlpha = smoothstep(0f, 0.22f, tVisual)
+        val contentAlpha = if (closing) smoothstep(0.28f, 0.85f, tVisual) else smoothstep(0.14f, 0.62f, tVisual)
+        val bumpT = ((0.28f - tVisual) / 0.28f).coerceIn(0f, 1f)
         val bumpFade = if (morph) bumpT * bumpT * (3f - 2f * bumpT) else 0f
-        val radii = floatArrayOf(base, base, base, base, base, base, base, base)
+        val radii = floatArrayOf(
+            leftCorner, leftCorner,
+            rightCorner, rightCorner,
+            rightCorner, rightCorner,
+            leftCorner, leftCorner,
+        )
         rect.set(left, top, right, bottom)
         pillPath.reset()
         pillPath.addRoundRect(rect, radii, Path.Direction.CW)
@@ -856,18 +914,19 @@ class BackChevron(
             left.coerceAtLeast(0f), top.coerceAtLeast(0f),
             right.coerceAtMost(layerWidthPx.toFloat()), bottom.coerceAtMost(rear.heightPx.toFloat()),
         )
-        val blurR = min((blurBox.right - blurBox.left) / 2f, (blurBox.bottom - blurBox.top) / 2f).coerceAtLeast(0f)
-        val blurCorner = base.coerceIn(0f, blurR)
-        blurRadii[0] = blurCorner
-        blurRadii[1] = blurCorner
-        blurRadii[2] = blurCorner
-        blurRadii[3] = blurCorner
-        blurRadius = Math.round(BLUR_PX)
+        val blurMaxR = min((blurBox.right - blurBox.left) / 2f, (blurBox.bottom - blurBox.top) / 2f).coerceAtLeast(0f)
+        val blurL = leftCorner.coerceIn(0f, blurMaxR)
+        val blurR = rightCorner.coerceIn(0f, blurMaxR)
+        blurRadii[0] = blurL
+        blurRadii[1] = blurR
+        blurRadii[2] = blurR
+        blurRadii[3] = blurL
+        blurRadius = Math.round(BLUR_PX * smoothstep(0.04f, 0.44f, tVisual))
         fill.style = Paint.Style.FILL
         fill.shader = null
-        fill.color = argb(0.44f * (t / 0.25f).coerceIn(0f, 1f), 74, 74, 78)
+        fill.color = argb(0.44f * bgAlpha, 74, 74, 78)
         c.drawPath(pillPath, fill)
-        val borderA = 0.26f * t.coerceIn(0f, 1f)
+        val borderA = 0.26f * smoothstep(0.04f, 0.40f, tVisual)
         stroke.style = Paint.Style.STROKE
         stroke.strokeCap = Paint.Cap.BUTT
         stroke.color = argb(borderA, 255, 255, 255)
@@ -893,6 +952,9 @@ class BackChevron(
             cellPath.moveTo(backX, bumpCy - armBump); cellPath.lineTo(tipX, bumpCy); cellPath.lineTo(backX, bumpCy + armBump)
             arrow.color = argb(bumpArrow * bumpFade, 255, 255, 255)
             c.drawPath(cellPath, arrow)
+        }
+        if (rect.width() <= 4f || rect.height() <= 4f || (closing && contentAlpha <= 0.01f && tVisual <= 0.28f)) {
+            return
         }
 
         val snapshot = apps()
@@ -921,7 +983,7 @@ class BackChevron(
 
         c.save()
         c.clipPath(pillPath)
-        val contentScale = if (morph) ((right - left) / (PILL_W * fx)).coerceIn(0f, 1f) else 1f
+        val contentScale = if (morph) lerp(0.86f, 1f, if (closing) tVisual else easeOut(tVisual)) else 1f
         val layoutTop = cy - PILL_H * fy / 2f
         val layoutBottom = cy + PILL_H * fy / 2f
         val gridTop = layoutTop + PILL_TOP_PAD * fy
@@ -935,9 +997,11 @@ class BackChevron(
             drawCenteredText(c, "Loading apps…", centerX, cy, 14f * fy, contentAlpha * 0.85f, textPaint)
         } else {
             for (i in items.indices) {
-                val itemT = if (morph) ((t - 0.30f - i * 0.026f) / 0.55f).coerceIn(0f, 1f) else 1f
+                val itemT = if (morph) {
+                    if (closing) contentAlpha else ((tVisual - 0.14f - i * 0.025f) / 0.56f).coerceIn(0f, 1f)
+                } else 1f
                 if (itemT <= 0f) continue
-                val itemEase = easeOut(itemT)
+                val itemEase = if (closing) itemT else easeOut(itemT)
                 val itemAlpha = if (morph) itemEase else contentAlpha
                 if (itemAlpha <= 0.01f) continue
                 val cellTop = gridTop + i * stepY - scroll * fy
@@ -948,8 +1012,8 @@ class BackChevron(
                 val label = if (index in snapshot.labels.indices) snapshot.labels[index] else pkg
                 val isPinned = pkg in pinned
                 val pressed = i == pressCell
-                val shift = if (morph) (1f - itemEase) * 14f * fx else 0f
-                val itemScale = (if (morph) 0.88f + 0.12f * itemEase else 1f) * (if (pressed) 1f - 0.065f * pressT else 1f)
+                val shift = if (morph && !closing) (1f - itemEase) * 8f * fx else 0f
+                val itemScale = (if (morph && !closing) 0.90f + 0.10f * itemEase else 1f) * (if (pressed) 1f - 0.065f * pressT else 1f)
                 val iconLeft = centerX - iconSizeX / 2f + shift
                 iconRect.set(iconLeft, cellTop, iconLeft + iconSizeX, cellBottom)
                 if (pressed) {
@@ -1011,10 +1075,10 @@ class BackChevron(
             }
         }
         // Fade only the icons near the bottom, not the frosted background: the capsule stays
-        // blurred all the way down while the grid button floats over it.
-        val gridTopY = layoutBottom - (PILL_CLUSTER_H + PILL_BOTTOM_PAD) * fy
-        val fadeTop = gridTopY - 30f * fy
-        val fadeEnd = gridTopY - 2f * fy
+        // blurred all the way down while the Send to front button sits cleanly at the bottom.
+        val clusterTopY = layoutBottom - (PILL_CLUSTER_H + PILL_BOTTOM_PAD) * fy
+        val fadeTop = clusterTopY - 30f * fy
+        val fadeEnd = clusterTopY - 2f * fy
         fadePaint.shader = LinearGradient(
             0f, fadeTop, 0f, fadeEnd,
             argb(0f, 0, 0, 0),
@@ -1023,112 +1087,60 @@ class BackChevron(
         )
         fadePaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         val fadeHalfW = PILL_W * fx / 2f
-        val fadeBottom = cy + (bottom - cy) / contentScale
+        val fadeBottom = cy + (bottom - cy) / contentScale.coerceAtLeast(0.01f)
         c.drawRect(centerX - fadeHalfW, fadeTop, centerX + fadeHalfW, fadeBottom, fadePaint)
         fadePaint.xfermode = null
         fadePaint.shader = null
         c.restoreToCount(iconsLayer)
 
-        val gridT = if (morph) ((t - 0.45f) / 0.55f).coerceIn(0f, 1f) else 1f
-        val gridEase = if (morph) easeOut(gridT) else 1f
-        val gridAlpha = (if (morph) gridT else contentAlpha).coerceIn(0f, 1f)
-        val gridPressed = pressCell == GRID_CELL
-        val gridPressScale = if (gridPressed) 1f - 0.055f * pressT else 1f
-        if (gridAlpha > 0.01f) {
+        val btnT = if (morph) {
+            if (closing) contentAlpha else ((tVisual - 0.18f) / 0.64f).coerceIn(0f, 1f)
+        } else 1f
+        val btnEase = if (morph && !closing) easeOut(btnT) else btnT
+        val btnAlpha = btnEase.coerceIn(0f, 1f)
+        val frontPressed = pressCell == FRONT_CELL
+        val frontPressScale = if (frontPressed) 1f - 0.055f * pressT else 1f
+        if (btnAlpha > 0.01f) {
             c.save()
             if (contentScale != 1f) c.scale(contentScale, contentScale, centerX, cy)
-            val btnSizeX = PILL_GRID_BTN * fx
-            val btnSizeY = PILL_GRID_BTN * fy
+            val btnSizeX = PILL_FRONT_BTN * fx
+            val btnSizeY = PILL_FRONT_BTN * fy
             val btnBottom = layoutBottom - PILL_BOTTOM_PAD * fy
             val btnTop = btnBottom - btnSizeY
-            val popScale = (0.84f + 0.16f * gridEase) * gridPressScale
+            val popScale = (if (morph && !closing) 0.90f + 0.10f * btnEase else 1f) * frontPressScale
             val btnCx = centerX
             val btnCy = (btnTop + btnBottom) / 2f
             val hw = btnSizeX * popScale / 2f
             val hh = btnSizeY * popScale / 2f
             cellRect.set(btnCx - hw, btnCy - hh, btnCx + hw, btnCy + hh)
-            val btnRadius = min(btnSizeX, btnSizeY) * 0.25f * popScale
+            val btnCorners = frontButtonCorners(rear)
+            val btnR = btnCorners.base * popScale
+            val btnBr = btnCorners.bottomRight * popScale
+            val btnRadii = floatArrayOf(btnR, btnR, btnR, btnR, btnBr, btnBr, btnR, btnR)
+            cellPath.reset()
+            cellPath.addRoundRect(cellRect, btnRadii, Path.Direction.CW)
             fill.style = Paint.Style.FILL
             fill.alpha = 255
             fill.shader = LinearGradient(
                 0f, cellRect.top, 0f, cellRect.bottom,
-                argb(0.90f * gridAlpha, 134, 134, 137),
-                argb(0.86f * gridAlpha, 112, 112, 115),
+                argb(0.90f * btnAlpha, 134, 134, 137),
+                argb(0.86f * btnAlpha, 112, 112, 115),
                 Shader.TileMode.CLAMP,
             )
-            c.drawRoundRect(cellRect, btnRadius, btnRadius, fill)
+            c.drawPath(cellPath, fill)
             fill.shader = null
             stroke.style = Paint.Style.STROKE
             stroke.strokeCap = Paint.Cap.BUTT
-            stroke.color = argb(0.24f * gridAlpha, 255, 255, 255)
+            stroke.color = argb(0.24f * btnAlpha, 255, 255, 255)
             stroke.strokeWidth = 1.1f * fx
-            c.drawRoundRect(cellRect, btnRadius, btnRadius, stroke)
-            if (gridPressed) {
+            c.drawPath(cellPath, stroke)
+            if (frontPressed) {
                 fill.style = Paint.Style.FILL
-                fill.color = argb(0.12f * gridAlpha, 255, 255, 255)
-                c.drawRoundRect(cellRect, btnRadius, btnRadius, fill)
+                fill.color = argb(0.12f * btnAlpha, 255, 255, 255)
+                c.drawPath(cellPath, fill)
             }
-            val sqW = hw * 2f * 0.27f
-            val sqH = hh * 2f * 0.27f
-            val gapX = hw * 2f * 0.09f
-            val gapY = hh * 2f * 0.09f
-            val totalW = sqW * 2f + gapX
-            val totalH = sqH * 2f + gapY
-            val startX = btnCx - totalW / 2f
-            val startY = btnCy - totalH / 2f
-            val sqRadius = min(sqW, sqH) * 0.26f
-            fill.style = Paint.Style.FILL
-            fill.color = argb(0.95f * gridAlpha, 255, 255, 255)
-            for (r in 0..1) {
-                for (col in 0..1) {
-                    val sx = startX + col * (sqW + gapX)
-                    val sy = startY + r * (sqH + gapY)
-                    cellRect.set(sx, sy, sx + sqW, sy + sqH)
-                    c.drawRoundRect(cellRect, sqRadius, sqRadius, fill)
-                }
-            }
-            // The square Front button above the grid, as big as the grid button.
-            val frontBottomY = btnTop - PILL_CLUSTER_GAP * fy
-            val frontTopY = frontBottomY - PILL_FUNC_BTN * fy
-            fun drawFunctionButton(topY: Float, bottomY: Float, pressed: Boolean, glyph: PanelIcons.Icon) {
-                val sizeX = PILL_FUNC_BTN * fx
-                val sizeY = PILL_FUNC_BTN * fy
-                val pressScale = if (pressed) 1f - 0.055f * pressT else 1f
-                val ps = (0.84f + 0.16f * gridEase) * pressScale
-                val hw2 = sizeX * ps / 2f
-                val hh2 = sizeY * ps / 2f
-                val cy2 = (topY + bottomY) / 2f
-                cellRect.set(btnCx - hw2, cy2 - hh2, btnCx + hw2, cy2 + hh2)
-                val radius2 = min(sizeX, sizeY) * 0.25f * ps
-                fill.style = Paint.Style.FILL
-                fill.alpha = 255
-                fill.shader = LinearGradient(
-                    0f, cellRect.top, 0f, cellRect.bottom,
-                    argb(0.90f * gridAlpha, 134, 134, 137),
-                    argb(0.86f * gridAlpha, 112, 112, 115),
-                    Shader.TileMode.CLAMP,
-                )
-                c.drawRoundRect(cellRect, radius2, radius2, fill)
-                fill.shader = null
-                stroke.style = Paint.Style.STROKE
-                stroke.strokeCap = Paint.Cap.BUTT
-                stroke.color = argb(0.24f * gridAlpha, 255, 255, 255)
-                stroke.strokeWidth = 1.1f * fx
-                c.drawRoundRect(cellRect, radius2, radius2, stroke)
-                if (pressed) {
-                    fill.style = Paint.Style.FILL
-                    fill.color = argb(0.12f * gridAlpha, 255, 255, 255)
-                    c.drawRoundRect(cellRect, radius2, radius2, fill)
-                }
-                val gh = sizeY * 0.46f * ps
-                glyphPaint.color = argb(0.95f * gridAlpha, 255, 255, 255)
-                Glyphs.draw(
-                    c, glyph, PanelTheme.GLASS,
-                    cellRect.centerX() - gh / 2f, cellRect.centerY() - gh / 2f,
-                    gh, argb(0.95f * gridAlpha, 255, 255, 255), glyphPaint,
-                )
-            }
-            drawFunctionButton(frontTopY, frontBottomY, pressCell == FRONT_CELL, PanelIcons.FRONT)
+            val iconSize = min(btnSizeX, btnSizeY) * 0.56f * popScale
+            drawSendToFrontIcon(c, btnCx, btnCy, iconSize, btnAlpha, fill, stroke, glyphPaint, cellPath)
             c.restore()
         }
 
@@ -1162,8 +1174,7 @@ class BackChevron(
         if (pressCell != -1 && pressT > 0.01f) {
             val held = nowMs - pillDownAt
             val text = when {
-                pressCell == GRID_CELL -> "All apps"
-                pressCell == FRONT_CELL -> "Front"
+                pressCell == FRONT_CELL -> "Send to front"
                 held >= PILL_LONG_PRESS_MS -> if (pressedPinned) "Release to unpin" else "Release to pin"
                 else -> pressedLabel ?: ""
             }
@@ -1176,6 +1187,88 @@ class BackChevron(
             drawHint(c, toastText, centerX, anchorBottom, a * contentAlpha, sc, fill, stroke, textPaint, cellRect)
         }
         c.restore()
+    }
+
+    /**
+     * Draws a crisp icon depicting a rear-screen mini window transferring onto the tall upright
+     * front phone screen so "Send to front" reads unambiguously at a glance.
+     */
+    private fun drawSendToFrontIcon(
+        c: Canvas,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        alpha: Float,
+        fill: Paint,
+        stroke: Paint,
+        arrowPaint: Paint,
+        path: Path,
+    ) {
+        val rearW = size * 0.42f
+        val rearH = size * 0.31f
+        val rearLeft = cx - size * 0.47f
+        val rearBottom = cy + size * 0.34f
+        val rearTop = rearBottom - rearH
+        val rearR = size * 0.075f
+        val rearRect = RectF(rearLeft, rearTop, rearLeft + rearW, rearBottom)
+        fill.style = Paint.Style.FILL
+        fill.shader = null
+        fill.color = argb(0.28f * alpha, 255, 255, 255)
+        c.drawRoundRect(rearRect, rearR, rearR, fill)
+        stroke.style = Paint.Style.STROKE
+        stroke.strokeCap = Paint.Cap.ROUND
+        stroke.strokeWidth = size * 0.062f
+        stroke.color = argb(0.78f * alpha, 255, 255, 255)
+        c.drawRoundRect(rearRect, rearR, rearR, stroke)
+
+        val frontW = size * 0.43f
+        val frontH = size * 0.78f
+        val frontRight = cx + size * 0.47f
+        val frontLeft = frontRight - frontW
+        val frontTop = cy - size * 0.39f
+        val frontBottom = frontTop + frontH
+        val frontR = size * 0.105f
+        val frontRect = RectF(frontLeft, frontTop, frontRight, frontBottom)
+        fill.color = argb(0.14f * alpha, 255, 255, 255)
+        c.drawRoundRect(frontRect, frontR, frontR, fill)
+        stroke.strokeWidth = size * 0.068f
+        stroke.color = argb(0.96f * alpha, 255, 255, 255)
+        c.drawRoundRect(frontRect, frontR, frontR, stroke)
+
+        val barHalf = frontW * 0.19f
+        val barY = frontBottom - frontH * 0.12f
+        stroke.strokeWidth = size * 0.048f
+        stroke.color = argb(0.70f * alpha, 255, 255, 255)
+        c.drawLine(frontRect.centerX() - barHalf, barY, frontRect.centerX() + barHalf, barY, stroke)
+
+        val startX = rearRect.centerX()
+        val startY = rearTop - size * 0.03f
+        val tipX = frontRect.centerX() + size * 0.02f
+        val tipY = frontTop + frontH * 0.43f
+        path.reset()
+        path.moveTo(startX, startY)
+        path.quadTo(cx - size * 0.08f, frontTop + frontH * 0.12f, tipX, tipY)
+        arrowPaint.style = Paint.Style.STROKE
+        arrowPaint.strokeCap = Paint.Cap.ROUND
+        arrowPaint.strokeJoin = Paint.Join.ROUND
+        arrowPaint.strokeWidth = size * 0.072f
+        arrowPaint.color = argb(0.98f * alpha, 255, 255, 255)
+        c.drawPath(path, arrowPaint)
+
+        val headLen = size * 0.15f
+        val dx = tipX - (cx - size * 0.08f)
+        val dy = tipY - (frontTop + frontH * 0.12f)
+        val len = hypot(dx, dy).coerceAtLeast(1f)
+        val ux = dx / len
+        val uy = dy / len
+        val perpX = -uy
+        val perpY = ux
+        path.reset()
+        path.moveTo(tipX - ux * headLen + perpX * headLen * 0.68f, tipY - uy * headLen + perpY * headLen * 0.68f)
+        path.lineTo(tipX, tipY)
+        path.lineTo(tipX - ux * headLen - perpX * headLen * 0.68f, tipY - uy * headLen - perpY * headLen * 0.68f)
+        c.drawPath(path, arrowPaint)
+        stroke.strokeCap = Paint.Cap.BUTT
     }
 
     /** A small transient label: the app name while pressing, the pin result after release. */
@@ -1284,37 +1377,36 @@ class BackChevron(
         private const val RETRY_MS = 30_000L
 
         // The quick-app sidebar: one column of large real app icons on a frosted grey capsule,
-        // with a floating grid button at the bottom. Its corners are rounded all round to match
-        // the layer's blur clip, so the frosted blur runs to every edge; the side padding is
-        // narrow and the top has a little more room.
-        private const val PILL_W = 166f
+        // with the Send to front button at the bottom. Right corners follow the screen bezel
+        // (same concentric rule as the top/bottom QS tiles), and left corners match the button radius.
+        private const val PILL_W = 168f
         private const val PILL_H = 540f
         private const val PILL_TOP = 16f
         private const val PILL_BOTTOM = 16f
-        private const val PILL_RIGHT = 27.5f
-        private const val PILL_CORNER = 62f
+        private const val PILL_RIGHT = ChargeOverlay.MARGIN
         private const val LAYER_W = PILL_W + PILL_RIGHT + 4f
-        private const val PILL_ICON = 112f
+        private const val PILL_ICON = 132f
         private const val PILL_CELL_H = PILL_ICON
         private const val PILL_ROW_GAP = 14f
-        private const val PILL_TOP_PAD = 19f
-        private const val PILL_BOTTOM_PAD = 14f
-        private const val PILL_GRID_BTN = 112f
-        private const val PILL_FUNC_BTN = PILL_GRID_BTN
-        private const val PILL_CLUSTER_GAP = 10f
-        private const val PILL_CLUSTER_H = PILL_GRID_BTN + PILL_CLUSTER_GAP + PILL_FUNC_BTN
+        private const val PILL_TOP_PAD = 18f
+        private const val PILL_BOTTOM_PAD = 18f
+        private const val PILL_FRONT_BTN = 132f
+        private const val PILL_CLUSTER_H = PILL_FRONT_BTN
         private const val PILL_VIEW_H = PILL_H - PILL_TOP_PAD - PILL_BOTTOM_PAD
         private const val PILL_BADGE_R = 10f
-        private const val GRID_CELL = -2
         private const val FRONT_CELL = -3
 
         /** How far in the finger must travel before a hold can open the sidebar (further than Back). */
         private const val OPEN_TRAVEL = 110f
         /** How long the finger must stay past [OPEN_TRAVEL] to open the sidebar. */
         private const val OPEN_HOLD_MS = 420L
-        private const val PILL_IN_MS = 280L
-        private const val PILL_OUT_MS = 280L
-        private const val PILL_TAIL_MS = 90L
+        private const val PILL_OPEN_STIFFNESS = 260f
+        private const val PILL_OPEN_DAMPING = 0.94f
+        private const val PILL_OPEN_INIT_VEL = 6.0f
+        private const val PILL_CLOSE_STIFFNESS = 205f
+        private const val PILL_CLOSE_DAMPING = 0.96f
+        private const val PILL_CLOSE_INIT_VEL = 3.6f
+        private const val PILL_SPRING_EPS = 0.0008f
         private const val BLUR_PX = 44f
         private const val PILL_SCROLL_SLOP = 8f
         private const val PILL_LONG_PRESS_MS = 420L
@@ -1328,6 +1420,49 @@ class BackChevron(
         private const val SCROLL_INDICATOR_MS = 700L
         private const val TOAST_MS = 1_200L
 
+        internal data class CapsuleCorners(
+            val left: Float,
+            val right: Float,
+            val marginRightPx: Float,
+            val btnRadiusPx: Float,
+        )
+
+        /**
+         * Left corners match the bottom Send to front button's corner radius; right corners match
+         * the display's physical corner minus the right edge margin (same concentric formula as
+         * top-right and bottom-right Control Centre QS tiles).
+         */
+        internal fun capsuleCorners(rear: RearGeometry): CapsuleCorners {
+            val fx = rear.fitX
+            val fy = rear.fitY
+            val minScale = min(fx, fy)
+            val finalHalfW = PILL_W * fx * 0.5f
+            val finalHalfH = PILL_H * fy * 0.5f
+            val maxR = min(finalHalfW, finalHalfH)
+            val btnRadiusPx = min(PILL_FRONT_BTN * fx, PILL_FRONT_BTN * fy) * 0.25f
+            val leftCorner = btnRadiusPx.coerceIn(0f, maxR)
+            val marginRightPx = PILL_RIGHT * minScale
+            val rightCorner = (rear.cornerPx - marginRightPx).coerceIn(leftCorner, maxR)
+            return CapsuleCorners(left = leftCorner, right = rightCorner, marginRightPx = marginRightPx, btnRadiusPx = btnRadiusPx)
+        }
+
+        internal data class ButtonCorners(
+            val base: Float,
+            val bottomRight: Float,
+        )
+
+        /**
+         * The Send to front button keeps [CapsuleCorners.left] on its inner/left corners and uses the
+         * concentric screen corner radius (`outer - bottomPad`) on its bottom-right corner.
+         */
+        internal fun frontButtonCorners(rear: RearGeometry): ButtonCorners {
+            val capsule = capsuleCorners(rear)
+            val minScale = min(rear.fitX, rear.fitY)
+            val maxBtnR = min(PILL_FRONT_BTN * rear.fitX, PILL_FRONT_BTN * rear.fitY) * 0.5f
+            val concentricBr = (capsule.right - PILL_BOTTOM_PAD * minScale).coerceIn(capsule.left, maxBtnR)
+            return ButtonCorners(base = capsule.left, bottomRight = concentricBr)
+        }
+
         /**
          * How far to a Back, by EdgeGestures' rule: the travel left beyond the travel up or down,
          * over BACK_TRAVEL. At 1 or more the lift is Back.
@@ -1336,12 +1471,12 @@ class BackChevron(
             ((fromX - x) - abs(y - fromY)).coerceAtLeast(0f) / EdgeGestures.BACK_TRAVEL
 
         private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+        private fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+            val u = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+            return u * u * (3f - 2f * u)
+        }
         private fun easeOut(t: Float): Float = 1f - (1f - t) * (1f - t) * (1f - t)
         private fun easeIn(t: Float): Float = t * t * t
-        private fun easeInOutCubic(t: Float): Float {
-            val x = t.coerceIn(0f, 1f)
-            return if (x < 0.5f) 4f * x * x * x else 1f - (-2f * x + 2f).let { it * it * it } / 2f
-        }
 
         private fun argb(a: Float, r: Int, g: Int, b: Int) =
             ((a.coerceIn(0f, 1f) * 255).toInt() shl 24) or (r shl 16) or (g shl 8) or b

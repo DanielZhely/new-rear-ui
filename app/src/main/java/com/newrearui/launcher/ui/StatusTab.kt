@@ -2,6 +2,8 @@ package com.newrearui.launcher.ui
 
 import android.os.Build
 import android.provider.Settings
+import com.newrearui.launcher.rear.HapticCue
+import com.newrearui.launcher.rear.RearHaptics
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -451,6 +453,7 @@ private fun StatusHeroSection(
                     indication = null,
                 ) {
                     if (!scanning) {
+                        RearHaptics.play(activity, HapticCue.CLICK)
                         activity.refreshStatusPub()
                         onRequestScan()
                     }
@@ -535,6 +538,7 @@ private fun StatusHeroSection(
                             accent.copy(alpha = if (dark) 0.22f else 0.15f),
                         )
                         .clickable(enabled = buttonReveal > 0.5f) {
+                            RearHaptics.play(activity, if (issues > 0) HapticCue.CONFIRM else HapticCue.CLICK)
                             if (issues > 0) {
                                 handleStatusFixClick(activity, checks)
                             } else {

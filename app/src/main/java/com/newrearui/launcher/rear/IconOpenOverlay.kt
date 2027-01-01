@@ -100,6 +100,7 @@ internal class IconOpenOverlay(
     private var springArmed = false
 
     private var livePd: PrivateDisplay? = null
+    @Volatile private var closeSnapshotBmp: Bitmap? = null
     private var onFirstFrame: (() -> Unit)? = null
     private var isDrawerReady: (() -> Boolean)? = null
     private var onBeforeHide: (() -> Unit)? = null
@@ -274,6 +275,48 @@ internal class IconOpenOverlay(
         onHidden = null,
         drawerReady = drawerReady,
     )
+
+    /**
+     * Begins an immediate HyperOS close animation from a captured full-app [snapshot] bitmap
+     * (used when root Back finishes/hides a guest whose live surface may already be gone).
+     */
+    fun beginBitmapClose(
+        iconRectPx: RectF,
+        targetArea: GuestShape.Bounds,
+        withWholeBg: Boolean,
+        snapshot: Bitmap?,
+        icon: Bitmap?,
+        onBlur: ((Float) -> Unit)? = null,
+        onFirstFramePosted: (() -> Unit)? = null,
+        drawerReady: (() -> Boolean)? = null,
+        onLandedBeforeHide: (() -> Unit)? = null,
+        onDone: () -> Unit,
+    ): Int {
+        closeSnapshotBmp = snapshot
+        val token = startSession(
+            initialMode = Mode.CLOSE_COMMIT,
+            initialF = 0f,
+            initialCx = targetArea.left + targetArea.width * 0.5f,
+            initialCy = targetArea.top + targetArea.height * 0.5f,
+            iconRectPx = iconRectPx,
+            targetArea = targetArea,
+            icon = icon,
+            appIndex = -1,
+            pd = null,
+            withWholeBg = withWholeBg,
+            onDone = onDone,
+            onBlur = onBlur,
+            onFirst = onFirstFramePosted,
+            onHidden = null,
+            drawerReady = drawerReady,
+        )
+        synchronized(lock) {
+            if (gen == token && active && mode == Mode.CLOSE_COMMIT) {
+                onBeforeHide = onLandedBeforeHide
+            }
+        }
+        return token
+    }
 
     /**
      * Live 2D finger movement during close: [dxPx] (right positive) and [dyUpPx] (up positive)
@@ -677,6 +720,13 @@ internal class IconOpenOverlay(
         var attachedPd: PrivateDisplay? = null
         var finalMode = Mode.OPEN_CARD
         var completionToRun: (() -> Unit)? = null
+        val snapBmp = closeSnapshotBmp
+        if (snapBmp != null) closeSnapshotBmp = null
+        val snapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val snapRect = RectF()
+        val cutoutFraction = if (withWholeBg && targetArea.width > 0) {
+            rear.cutoutPx.toFloat() / targetArea.width.toFloat()
+        } else 0f
         try {
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
             val created = ShellLayer.create(
@@ -703,12 +753,12 @@ internal class IconOpenOverlay(
                 }.getOrNull()
             } else null
             containerSc = createdContainer
-            val createdBg = if (withWholeBg) {
+            val createdBg = if (withWholeBg && createdContainer != null) {
                 runCatching {
                     ShellLayer.create(
                         "portal-icon-morph-bg",
                         layerStack,
-                        if (createdContainer != null) 0 else ShellLayer.Z_CLOSE_BG,
+                        0,
                         rear.widthPx,
                         rear.heightPx,
                         trusted = true,
@@ -1290,7 +1340,46 @@ internal class IconOpenOverlay(
                         // (f >= 0.975) so the outer margin NEVER turns translucent grey on the last closing frames.
                         val cardFillT = 1f - smoothstep(0.975f, 0.998f, fClamped)
 
-                        if (curMode == Mode.OPEN_CARD || curPd == null) {
+                        if (curMode == Mode.CLOSE_COMMIT && curPd == null && snapBmp != null && !snapBmp.isRecycled) {
+                            val layerA = Math.round(255f * fadeOut).coerceIn(0, 255)
+                            if (layerA > 0) {
+                                val appA = Math.round(255f * (1f - m.iconAlpha) * fadeOut).coerceIn(0, 255)
+                                val icA = Math.round(255f * m.iconAlpha * fadeOut).coerceIn(0, 255)
+                                val needsClip = fClamped < 0.99f
+                                if (needsClip) {
+                                    clipPath.rewind()
+                                    clipPath.addRoundRect(box, radii, Path.Direction.CW)
+                                    canvas.save()
+                                    canvas.clipPath(clipPath)
+                                }
+                                if (appA > 0) {
+                                    if (cutoutFraction > 0f) {
+                                        cardPaint.color = (appA shl 24)
+                                        canvas.drawRect(box, cardPaint)
+                                    }
+                                    val usableLeft = box.left + box.width() * cutoutFraction
+                                    snapRect.set(usableLeft, box.top, box.right, box.bottom)
+                                    snapPaint.alpha = appA
+                                    canvas.drawBitmap(snapBmp, null, snapRect, snapPaint)
+                                    snapPaint.alpha = 255
+                                }
+                                if (icA > 0 && curIcon != null) {
+                                    val halfW = maxOf(icx - box.left, box.right - icx)
+                                    val halfH = maxOf(icy - box.top, box.bottom - icy)
+                                    val coverSide = maxOf(halfW, halfH) * 2f * (1f + 0.14f * openProgress)
+                                    iconBox.set(
+                                        icx - coverSide * 0.5f,
+                                        icy - coverSide * 0.5f,
+                                        icx + coverSide * 0.5f,
+                                        icy + coverSide * 0.5f,
+                                    )
+                                    iconPaint.alpha = icA
+                                    canvas.drawBitmap(curIcon, null, iconBox, iconPaint)
+                                    iconPaint.alpha = 255
+                                }
+                                if (needsClip) canvas.restore()
+                            }
+                        } else if (curMode == Mode.OPEN_CARD || curPd == null) {
                             val layerA = Math.round(255f * fadeOut).coerceIn(0, 255)
                             if (layerA > 0) {
                                 // At full-bleed (f <= 0.003f) cover 0..976x0..596 corner-to-corner (physical glass
@@ -1502,6 +1591,7 @@ internal class IconOpenOverlay(
             }
             runCatching { surface?.release() }
             runCatching { bgSurface?.release() }
+            runCatching { snapBmp?.recycle() }
             ShellLayer.remove(sc)
             ShellLayer.remove(bgSc)
             ShellLayer.remove(containerSc)

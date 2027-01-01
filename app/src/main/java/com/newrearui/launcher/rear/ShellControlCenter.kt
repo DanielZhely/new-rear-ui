@@ -64,6 +64,8 @@ class ShellControlCenter(
     private val onAutoBlocked: () -> Unit = {},
     /** The back is being recorded: the recording tile lit. */
     private val recording: () -> Boolean = { false },
+    /** Tactile feedback for pulls, toggles, detents, and brightness steps. */
+    private val onHaptic: (HapticCue) -> Unit = {},
 ) {
 
     /** The rear's brightness, as the service reads and writes it. Called on [io]. */
@@ -77,6 +79,8 @@ class ShellControlCenter(
 
     private val lock = Any()
     private val model = ControlCenterModel()
+    private val brightSteps = RearHaptics.StepTracker()
+    private val openLatch = RearHaptics.ThresholdLatch(0.55f, 0.25f)
     /** Hit-tested right of this rear's own lenses, where it is drawn (ControlCenterLayout). */
     private val finger = ControlCenterFinger { x, y -> ControlCenterLayout.hit(x, y, geometry().cutoutUnits) }
     /** The finger down now is the control centre's. Under [lock]. */
@@ -176,6 +180,8 @@ class ShellControlCenter(
             val now = e.atMs
             if (e is RearTouches.Down) {
                 downY = e.y
+                brightSteps.reset()
+                if (!up) openLatch.reset()
                 // Its layers went (the render loop died): nothing shows, so nothing is held.
                 if (up && !beginPending && overlay?.up != true) {
                     Log.w(TAG, "control centre: its layers are gone — shut")
@@ -221,7 +227,11 @@ class ShellControlCenter(
             }
         }
         if (begin) open()
-        if (synchronized(lock) { up }) overlay?.changed()
+        val openProg = synchronized(lock) { if (up) model.progress(e.atMs) else 0f }
+        if (synchronized(lock) { up }) {
+            if (openLatch.update(openProg)) onHaptic(HapticCue.TICK)
+            overlay?.changed()
+        }
         effects.forEach(::carryOut)
         return rest
     }
@@ -318,6 +328,9 @@ class ShellControlCenter(
     private fun carryOut(effect: ControlCenterModel.Effect) {
         when (effect) {
             is ControlCenterModel.Effect.Brightness -> {
+                if (brightSteps.crossedFraction((effect.value - 1) / 254f, steps = 14)) {
+                    onHaptic(HapticCue.TICK)
+                }
                 // Only the newest is worth writing: the worker writes whatever is latest when it gets to it.
                 pendingBrightness.set(effect.value)
                 runCatching {
@@ -327,29 +340,42 @@ class ShellControlCenter(
                     }
                 }
             }
-            is ControlCenterModel.Effect.Auto -> runCatching {
-                io.execute {
-                    runCatching { rear.setAuto(effect.on) }.onFailure { Log.w(TAG, "control centre: automatic: ${it.message}") }
+            is ControlCenterModel.Effect.Auto -> {
+                onHaptic(HapticCue.CLICK)
+                runCatching {
+                    io.execute {
+                        runCatching { rear.setAuto(effect.on) }.onFailure { Log.w(TAG, "control centre: automatic: ${it.message}") }
+                    }
+                    // The level automatic picks shows a moment later.
+                    clock.schedule({ read() }, AUTO_READ_MS, TimeUnit.MILLISECONDS)
                 }
-                // The level automatic picks shows a moment later.
-                clock.schedule({ read() }, AUTO_READ_MS, TimeUnit.MILLISECONDS)
             }
             is ControlCenterModel.Effect.Quick -> {
+                onHaptic(HapticCue.CLICK)
                 val ev = events()
                 if (ev == null) Log.w(TAG, "control centre: ${effect.which} — no app to switch it")
                 else runCatching { ev.onQuick(effect.which, effect.on) }.onFailure { Log.w(TAG, "control centre: ${effect.which}: ${it.message}") }
             }
-            ControlCenterModel.Effect.Locked -> runCatching { onLocked() }.onFailure { Log.w(TAG, "control centre: locked: ${it.message}") }
+            ControlCenterModel.Effect.Locked -> {
+                onHaptic(HapticCue.THUD)
+                runCatching { onLocked() }.onFailure { Log.w(TAG, "control centre: locked: ${it.message}") }
+            }
             ControlCenterModel.Effect.AutoBlocked -> runCatching { onAutoBlocked() }.onFailure { Log.w(TAG, "control centre: auto blocked: ${it.message}") }
-            is ControlCenterModel.Effect.Capture -> runCatching { onCapture(effect.record) }.onFailure { Log.w(TAG, "control centre: capture: ${it.message}") }
+            is ControlCenterModel.Effect.Capture -> {
+                onHaptic(HapticCue.CONFIRM)
+                runCatching { onCapture(effect.record) }.onFailure { Log.w(TAG, "control centre: capture: ${it.message}") }
+            }
             is ControlCenterModel.Effect.ShutAt -> synchronized(lock) {
                 shutCheck?.cancel(false)
                 val delay = (effect.atMs - SystemClock.uptimeMillis()).coerceAtLeast(0L) + SHUT_GRACE_MS
                 shutCheck = runCatching { clock.schedule({ endIfShut() }, delay, TimeUnit.MILLISECONDS) }.getOrNull()
             }
-            is ControlCenterModel.Effect.SwitchToNotices -> runCatching {
-                onSwitchToNotices?.invoke(effect.dir)
-            }.onFailure { Log.w(TAG, "control centre: switch to notices: ${it.message}") }
+            is ControlCenterModel.Effect.SwitchToNotices -> {
+                onHaptic(HapticCue.TICK)
+                runCatching {
+                    onSwitchToNotices?.invoke(effect.dir)
+                }.onFailure { Log.w(TAG, "control centre: switch to notices: ${it.message}") }
+            }
         }
     }
 

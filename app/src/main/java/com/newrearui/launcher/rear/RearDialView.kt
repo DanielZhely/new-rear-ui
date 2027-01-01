@@ -8139,6 +8139,8 @@ class RearDialView(context: Context) : View(context) {
                 downOnMedia = onMedia
                 dragInBounds = true
                 scrubDragArmed = onScrub
+                scrubHapticSteps.reset()
+                if (onScrub) media?.let { m -> if (m.durationMs > 0L) scrubHapticSteps.primeFraction(m.positionMs.toFloat() / m.durationMs, 16) }
                 // All three are armed on the way down; which one gets the gesture is
                 // decided on the first move that clears the slop.
                 pager.onDown(event.y, SystemClock.uptimeMillis(), event.eventTime)
@@ -8207,8 +8209,11 @@ class RearDialView(context: Context) : View(context) {
                         dragInBounds = near(scrubBar, event.x, event.y)
                         val area = scrubBar
                         if (area != null) {
-                            scrubTo =
-                                MediaPage.scrubFraction(event.x, area.left, area.right)
+                            val frac = MediaPage.scrubFraction(event.x, area.left, area.right)
+                            scrubTo = frac
+                            if (dragInBounds && scrubHapticSteps.crossedFraction(frac, 16)) {
+                                RearHaptics.play(context, HapticCue.TICK)
+                            }
                         }
                         invalidate()
                         true
@@ -8266,7 +8271,9 @@ class RearDialView(context: Context) : View(context) {
                     val now = android.os.SystemClock.uptimeMillis()
                     val maxIdx = (widgetCarouselCount(now) - 1).coerceAtLeast(0)
                     val velocityX = if (event.eventTime - gestureLastAt > 80L) 0f else gestureVx
+                    val prevTarget = widgetCarouselTarget
                     val nextTarget = carouselDestination(widgetCarouselFrom, widgetCarouselFloat, velocityX, maxIdx, 0.22f)
+                    if (nextTarget != prevTarget) RearHaptics.play(context, HapticCue.TICK)
                     val span = Panel.WIDTH + RearWidgetsRenderer.CAROUSEL_GAP
                     val towardPx = if (nextTarget > widgetCarouselFloat) -velocityX else velocityX
                     val cappedPx = minOf(towardPx.coerceAtLeast(0f), ControlCenter.SPEED_MAX)
@@ -8327,6 +8334,7 @@ class RearDialView(context: Context) : View(context) {
                 }
                 when {
                     widgetTapAction in 1..14 -> {
+                        RearHaptics.play(context, if (widgetTapAction in listOf(5, 7)) HapticCue.THUD else HapticCue.CLICK)
                         lastWidgetTapAt = SystemClock.uptimeMillis()
                         when (widgetTapAction) {
                             14 -> {
@@ -8387,6 +8395,7 @@ class RearDialView(context: Context) : View(context) {
                     // Before the close branch: a transport press is a press on the
                     // readout, not a request to sweep it away.
                     startedOnMedia != null && onMedia == startedOnMedia -> {
+                        RearHaptics.play(context, HapticCue.CLICK)
                         val now = android.os.SystemClock.uptimeMillis()
                         when (onMedia) {
                             // A skip we ASKED FOR, which is the case the guard exists
@@ -8417,6 +8426,7 @@ class RearDialView(context: Context) : View(context) {
                     // above the transport row swept the whole panel away — the media page
                     // behaved as one enormous close button.
                     startedOnClose && onClose -> {
+                        RearHaptics.play(context, HapticCue.CLICK)
                         val now = android.os.SystemClock.elapsedRealtime()
                         ambient = !ambient
                         // Continue from wherever the sweep is, not from the start. The
@@ -9356,6 +9366,8 @@ class RearDialView(context: Context) : View(context) {
      * set, which is what makes the whole page follow the finger rather than just an arc.
      */
     private var scrubTo: Float? = null
+    private val scrubHapticSteps = RearHaptics.StepTracker()
+    private val ccBrightHapticSteps = RearHaptics.StepTracker()
 
     /** Whether the finger is still inside the control it started in. */
     private var dragInBounds = true
@@ -9429,6 +9441,7 @@ class RearDialView(context: Context) : View(context) {
                 val to = scrubTo
                 val m = media
                 if (commit && to != null && m != null && m.durationMs > 0L) {
+                    RearHaptics.play(context, HapticCue.CLICK)
                     onMediaTap?.invoke(
                         RearActivity.MEDIA_SEEK + ":" + (to * m.durationMs).toLong(),
                     )
@@ -12831,6 +12844,7 @@ class RearDialView(context: Context) : View(context) {
                 ccDownEventTime = event.eventTime
                 drag = Drag.UNDECIDED
                 ccDy = 0f
+                ccBrightHapticSteps.reset()
                 ccSpeed.start(event.y, event.eventTime)
                 ccTouchX = event.x; ccTouchY = event.y
                 ccOnCell = shown && brightCellRect(1f).contains(event.x, event.y)
@@ -12946,6 +12960,9 @@ class RearDialView(context: Context) : View(context) {
                     Drag.BRIGHT -> {
                         if (!brightUnavailable && !brightAuto) {
                             brightLevel = ControlCenter.drag(brightFrom, dy)
+                            if (ccBrightHapticSteps.crossedFraction(brightLevel, 14)) {
+                                RearHaptics.play(context, HapticCue.TICK)
+                            }
                             if (now - brightSentAt >= BRIGHT_SEND_MS) {
                                 brightSentAt = now
                                 onBrightness?.invoke(ControlCenter.setting(brightLevel))
@@ -13025,6 +13042,7 @@ class RearDialView(context: Context) : View(context) {
                 drag = Drag.UNDECIDED
                 val switchDir = if (config.swapTopPulls) -1f else 1f
                 if (lifted && (ex - downX) * switchDir >= 24f) {
+                    RearHaptics.play(context, HapticCue.TICK)
                     ccDragBase = 0f
                     closeControlCenterNow()
                     postOnAnimation { postOnAnimation { onControlCenterSwitchToNotices?.invoke(switchDir) } }
@@ -13048,16 +13066,20 @@ class RearDialView(context: Context) : View(context) {
                     if (ccOnCell) { brightChangedAt = now; invalidate() }
                     val tile = ccOnTile
                     if (backLocked && tile in 1 until 4 && lifted) {
+                        RearHaptics.play(context, HapticCue.THUD)
                         onAskCode?.invoke()
                     } else if ((tile == ControlCenterLayout.SHOT || tile == ControlCenterLayout.RECORD) && lifted) {
+                        RearHaptics.play(context, HapticCue.CONFIRM)
                         onCapture?.invoke(tile == ControlCenterLayout.RECORD)
                     } else if (tile >= 0 && (tile == 0 || quickReachable) && lifted) {
+                        RearHaptics.play(context, HapticCue.CLICK)
                         val to = !quickOn[tile]
                         setQuickOn(tile, to)
                         onQuick?.invoke(quickNames[tile], to)
                         invalidate()
                     }
                     if (ccOnButton && !brightUnavailable && lifted) {
+                        RearHaptics.play(context, HapticCue.CLICK)
                         brightAuto = !brightAuto
                         onAutoBrightness?.invoke(brightAuto)
                         invalidate()

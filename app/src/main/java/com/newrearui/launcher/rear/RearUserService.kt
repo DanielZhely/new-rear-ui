@@ -23,7 +23,13 @@ class RearUserService : IRearService.Stub {
      * Shizuku 13+ hands a Context of our package here: the shell sheet reads the panel's
      * font through its Resources (see ShellFont).
      */
-    @Suppress("unused") constructor(context: Context) { this.context = context; watchFrontLock() }
+    @Suppress("unused") constructor(context: Context) {
+        this.context = context
+        RearHaptics.warm(context)
+        watchFrontLock()
+    }
+
+    private fun shellHaptic(cue: HapticCue) = RearHaptics.play(context, cue)
 
     override fun migrateComponents() {
         val app = context ?: return
@@ -1549,12 +1555,12 @@ class RearUserService : IRearService.Stub {
             apps = { portalApps },
             onLaunch = { pkg -> launchGuest(pkg, rearDisplay()) },
             onPin = { pkg, pinned -> pinPortalApp(pkg, pinned) },
-            onAllApps = { openPortalFromSidebar() },
             onFront = { sidebarAction() },
+            onHaptic = ::shellHaptic,
         )
     }
 
-    /** The sidebar's Front button: once the sidebar has closed, act as the sheet's Front button would. */
+    /** The sidebar's Send to front button: once the sidebar has closed, act as the sheet's Front button would. */
     private fun sidebarAction() {
         Thread({
             try { Thread.sleep(SIDEBAR_ACTION_DELAY_MS) } catch (_: InterruptedException) { return@Thread }
@@ -1562,23 +1568,6 @@ class RearUserService : IRearService.Stub {
             if (guest?.let { it.task == g.task && it.onTop } != true) return@Thread
             onSheetButton(1, true)
         }, "sidebar-action").apply { isDaemon = true; start() }
-    }
-
-    /** The sidebar's grid button: bring the App Portal sheet up over the guest, as a bottom pull would. */
-    private fun openPortalFromSidebar() {
-        synchronized(sheetLock) {
-            if (sheetUp || !forwardOpen(fromSidebar = true)) return
-            val now = android.os.SystemClock.uptimeMillis()
-            touchDownX = Panel.WIDTH * 0.5f
-            touchDownY = Panel.HEIGHT.toFloat()
-            touchDownAt = now
-            val y = Panel.HEIGHT - PortalPull.TRAVEL
-            openSheet(y, now)
-            if (sheetUp) {
-                motion.release(y, now)
-                afterMotion(now)
-            }
-        }
     }
     /** The camera strip beside a guest on a private display (CameraStrip), showing the curved volume bar in the guest's edge colour. */
     private val strip by lazy {
@@ -1814,6 +1803,7 @@ class RearUserService : IRearService.Stub {
                     if (step != stripVolLastStep) {
                         stripVolLastStep = step
                         queueMediaVolumeStep(step)
+                        shellHaptic(HapticCue.TICK)
                     }
                 }
                 true
@@ -4749,6 +4739,11 @@ class RearUserService : IRearService.Stub {
                     if (android.os.SystemClock.uptimeMillis() - began >= BACK_WATCH_MS) return@guarded
                     Thread.sleep(BACK_WATCH_POLL_MS)
                 }
+                val isGone = read == TaskRead.Gone
+                if (picture != null && closeByBackToDrawer(g, picture, isGone)) {
+                    used = true
+                    return@guarded
+                }
                 used = true
                 val cover = picture?.let { GuestCover.ofPicture(coverStack, geometry, it) }
                 try {
@@ -4777,6 +4772,129 @@ class RearUserService : IRearService.Stub {
                 if (!used) picture?.recycle()
             }
         }.apply { isDaemon = true; name = "portal-private-back"; start() }
+    }
+
+    /**
+     * Plays the normal HyperOS shrink-to-icon close animation over the App Drawer when a right-edge
+     * Back closes or hides a private guest at its root activity.
+     */
+    private fun closeByBackToDrawer(g: Guest, picture: android.graphics.Bitmap, isGone: Boolean): Boolean {
+        if (dozing) return false
+        val tokenRef = java.util.concurrent.atomic.AtomicInteger(-1)
+        val sheet: ShellSheet
+        val targetPd = privateDisplay?.takeIf { g.onPrivate && it.displayId == g.privateDisplay }
+        synchronized(sheetLock) {
+            if (sheetUp || beginPending || !pullOpens()) return false
+            val target = drawerIconRect(g.pkg, progress = 1f) ?: return false
+            val closingLoc = drawerIconLocation(g.pkg)
+            val area = targetPd?.fullRear ?: GuestShape.full(geometry)
+            val s = sheetOrNull() ?: return false
+            s.prepareOpen()
+            lockPrompt = false
+            sheetLocked = backLockedSaid()
+            if (sheetLocked) return false
+            s.lock(null)
+            val startPage = closingLoc?.first ?: 0
+            val closingIdx = portalApps.packages.indexOf(g.pkg)
+            val session = sheetSession
+            sheetCleanDrawer = false
+            sheetStaticDrawer = true
+            sheetClosePending = false
+            closeMorphToken = -1
+            openMorphToken = -1
+            finishingMorphToken = -1
+            openMorphResumeTask = -1
+            openInterruptActive = false
+            sheetLaunching = false
+            gestures?.launching = false
+            cleanDrawerPkg = g.pkg
+            cleanDrawerTask = -1
+            cleanCloseAtRest = false
+            syncSheetGuest()
+            s.staticArrival(true)
+            s.contentBlur(1f)
+            if (closingIdx >= 0) s.hiddenApp(closingIdx)
+            pager.reset()
+            sheetLayout().let { pager.stride = it.pageStride; pager.pages = it.pages }
+            if (startPage > 0) pager.jump(startPage)
+            motion.reset()
+            motion.setDetents(PortalSheet.detents(null), android.os.SystemClock.uptimeMillis())
+            motion.snapOpen(PortalSheet.OPEN)
+            slide = PortalSheet.Swipe.NONE
+            sheetUp = true
+            beginPending = true
+            driving = false
+            gestures?.sheet = true
+            dropChoice()
+            pressed = -1
+            s.page(startPage.toFloat())
+            s.sliderDrag(null)
+            s.position(PortalSheet.OPEN)
+            pokePanel()
+            val token = iconOpen.beginBitmapClose(
+                iconRectPx = target,
+                targetArea = area,
+                withWholeBg = (targetPd?.area?.left ?: geometry.cutoutPx) > 0,
+                snapshot = picture,
+                icon = guestIconOf(g.pkg),
+                onBlur = { b -> shellSheet?.contentBlur(b) },
+                onFirstFramePosted = {
+                    // Hide underlying layer only after Z_CLOSE latches frame 1 -> zero black flash.
+                    targetPd?.show(false)
+                },
+                drawerReady = { s.firstFrameDrawn },
+                onLandedBeforeHide = {
+                    val t = tokenRef.get()
+                    synchronized(sheetLock) {
+                        if (finishingMorphToken == t) {
+                            finishingMorphToken = -1
+                            cleanDrawerPkg = null
+                        }
+                        if (session == sheetSession && sheetUp && openMorphToken < 0) {
+                            sheetStaticDrawer = false
+                            shellSheet?.staticArrival(false)
+                            shellSheet?.contentBlur(0f)
+                            shellSheet?.hiddenApp(-1)
+                        }
+                    }
+                },
+            ) {
+                val t = tokenRef.get()
+                synchronized(sheetLock) {
+                    if (finishingMorphToken == t) {
+                        finishingMorphToken = -1
+                        cleanDrawerPkg = null
+                    }
+                }
+            }
+            tokenRef.set(token)
+            finishingMorphToken = token
+            sheet = s
+            beginOnClock(s)
+        }
+        // Let ShellSheet post its blurred drawer frame first so RearActivity reveals underneath
+        // with zero flash, and give finishing activities a brief moment to become TaskRead.Gone.
+        val until = android.os.SystemClock.uptimeMillis() + maxOf(100L, BACK_GONE_MS)
+        var goneNow = isGone
+        while ((!sheet.firstFrameDrawn || !goneNow) && android.os.SystemClock.uptimeMillis() < until) {
+            if (!goneNow) goneNow = TaskRead.of(g.task) == TaskRead.Gone
+            if (sheet.firstFrameDrawn && goneNow) break
+            try { Thread.sleep(BACK_WATCH_POLL_MS) } catch (_: InterruptedException) { break }
+        }
+        synchronized(placing) {
+            if (guest?.task == g.task) {
+                chromeHide()
+                if (goneNow) {
+                    endGuest("its task closed on Back")
+                } else if (markOnTop(g.task, false)) {
+                    Log.i(TAG, "portal: ${g.pkg} went behind on Back — the guest still, behind")
+                    targetPd?.show(false)
+                    targetPd?.resetClose(restore = true)
+                    guestBehind(g.pkg)
+                }
+            }
+        }
+        return true
     }
 
     /** [g]'s task still on the rear — or on the front behind the keyguard, as Panel hides it. */
@@ -5299,6 +5417,7 @@ class RearUserService : IRearService.Stub {
                     // A finger that stopped before lifting is not flicking.
                     shotPolaroid.release(if (e.atMs - shotLastAt > 80L) 0f else shotSpeed)
                 } else if (shotPolaroid.binAt(e.x, e.y)) {
+                    shellHaptic(HapticCue.CLICK)
                     shotPolaroid.bin()
                     Log.i(TAG, "capture: the screenshot binned")
                     runCatching { events?.onDeleteLastShot() }
@@ -5434,7 +5553,11 @@ class RearUserService : IRearService.Stub {
             is RearTouches.Up -> {
                 pillOwns = false
                 // Tapped: it fades at once, as the recording is finished off behind it.
-                if (!pillMoved) { recordPill.hide(); runCatching { captureWorker.execute { stopRecording("its pill") } } }
+                if (!pillMoved) {
+                    shellHaptic(HapticCue.CONFIRM)
+                    recordPill.hide()
+                    runCatching { captureWorker.execute { stopRecording("its pill") } }
+                }
             }
         }
         return true
@@ -5939,6 +6062,7 @@ class RearUserService : IRearService.Stub {
                 }
             }
             is PortalSheet.Hit.Button -> {
+                if (hit.index == 1) shellHaptic(HapticCue.THUD)
                 // And the curtain up now, under the sheet as it goes down, as for a launch: the back
                 // stays blurred from the sheet into Panel, Front, Close or Resume, not cleared
                 // and blurred again (the owner, 2026-11-10).
@@ -7052,7 +7176,11 @@ class RearUserService : IRearService.Stub {
                 pokePanel()
             }
             is RearTouches.Move -> {
-                if (cell >= 0) patternCells = PortalSheet.patternAdd(patternCells, cell)
+                if (cell >= 0) {
+                    val next = PortalSheet.patternAdd(patternCells, cell)
+                    if (next.size > patternCells.size) shellHaptic(HapticCue.TICK)
+                    patternCells = next
+                }
                 patternFinger = e.x to e.y
             }
             is RearTouches.Up -> {
@@ -7114,6 +7242,7 @@ class RearUserService : IRearService.Stub {
     }
 
     private fun applyPinKey(key: Int, atMs: Long) {
+        shellHaptic(HapticCue.TICK)
         steady(atMs)
         pokePanel()
         if (lockChecking) return
@@ -7757,6 +7886,7 @@ class RearUserService : IRearService.Stub {
             onCapture = { record -> capture(record) },
             onAutoBlocked = { context?.let { AutoBrightnessFeedback.vibrate(it) } },
             recording = { recordPid > 0 },
+            onHaptic = ::shellHaptic,
         ).apply {
             onSwitchToNotices = { dir ->
                 if (noticesOpens()) notices.openBySlide(dir)
@@ -7790,6 +7920,7 @@ class RearUserService : IRearService.Stub {
             onLockedTap = { openLockPrompt("a notification") },
             lit = { rearLit(rearDisplay()) != false },
             onNeedFace = { ensureShellFaces() },
+            onHaptic = ::shellHaptic,
         ).apply {
             onSwitchToControlCenter = { dir ->
                 if (!sheetUp && !beginPending && guest?.sheetOnTop == true && !cameraUp() && !panelControlCenter) {

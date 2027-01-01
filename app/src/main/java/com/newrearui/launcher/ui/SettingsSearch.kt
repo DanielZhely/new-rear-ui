@@ -20,6 +20,7 @@ object SettingsSearch {
     const val TAB_PORTAL = 5
     const val TAB_AOD = 6
     const val TAB_WIDGETS = 7
+    const val TAB_STATUS = 8
 
     data class Entry(
         val id: String,
@@ -109,11 +110,15 @@ object SettingsSearch {
         Entry("show_hide", TAB_GENERAL, "General", "general_control", "Show / Hide rear display", "Turn the rear screen display on or off", listOf("enable", "disable", "toggle rear", "start", "stop", "turn on rear", "rear display"), listOf("system_repair"), primaryToggle = true, previewSurface = MainActivity.PREVIEW_AUTO),
         Entry("rear_face", TAB_GENERAL, "General", "general_security", "Rear face unlock", "Set up or remove your face for the rear lock", listOf("face recognition", "face id", "face unlock", "security", "biometrics", "camera unlock", "pin", "keypad"), emptyList()),
         Entry("recovery_status", TAB_GENERAL, "General", "card_recovery", "Rear display & Shizuku recovery", "Fix Shizuku disconnected, hide Xiaomi subscreencenter, or copy ADB recovery commands", listOf("shizuku", "xiaomi", "subscreencenter", "adb", "recover", "broken", "blank screen", "not showing", "setup"), listOf("system_repair")),
+        Entry("status_health", TAB_STATUS, "Status", "status_overview", "Status & health checks", "Check everything is okay and heal Shizuku, rear panel, permissions and settings issues", listOf("status", "health", "check", "heal", "fix", "okay", "working", "diagnose", "everything good"), listOf("system_repair")),
+        Entry("status_backup", TAB_STATUS, "Status", "status_backup", "Backup & restore settings JSON", "Back up your settings to a JSON file or clipboard, or restore settings from a backup", listOf("backup", "export", "restore", "import", "json", "settings file", "save settings", "load settings"), listOf("system_repair")),
+        Entry("setup_perms", TAB_STATUS, "Status", "status_tools", "Setup & permissions checklist", "Review Shizuku, notification access, battery optimization and autostart steps", listOf("setup", "checklist", "permissions", "battery optimization", "autostart", "wizard"), listOf("system_repair")),
+        Entry("reset_troubleshoot", TAB_STATUS, "Status", "status_tools", "Troubleshooting & reset settings", "Copy rear diagnostics report or reset all TergoUI settings to defaults", listOf("troubleshoot", "report", "diagnostics", "debug", "reset", "factory reset", "wipe", "defaults"), listOf("system_repair")),
         Entry("updates", TAB_GENERAL, "General", "card_updates", "App updates & changelog", "Check GitHub Releases for new builds, release notes, and APK downloads", listOf("update", "version", "new build", "apk", "release", "changelog", "github"), listOf("system_repair")),
         Entry("credits", TAB_GENERAL, "General", "card_credits", "Developer credits", "Made with ♥ by DanielZhely (GitHub) and @xiaomi17promax_hype (TikTok)", listOf("about", "author", "danielzhely", "github", "tiktok", "creator"), listOf("system_repair")),
 
         // ─── General -> Design & Appearance ───
-        Entry("design_theme", TAB_GENERAL, "General", "general_look", "Design theme (Liquid Glass / Material / HyperOS)", "Enable Liquid Glass or switch between HyperOS MIUIX and Material You", listOf("design", "enable glass", "turn on glass", "glass", "liquid glass", "material", "hyperos", "miuix", "monet", "theme", "customize glass"), listOf("design_theme", "glass_material"), primaryToggle = true, previewSurface = MainActivity.PREVIEW_CLOCK),
+        Entry("design_theme", TAB_GENERAL, "General", "general_look", "Design theme (Liquid Glass / Material)", "Enable Liquid Glass or switch between Liquid Glass and Material You", listOf("design", "enable glass", "turn on glass", "glass", "liquid glass", "material", "monet", "theme", "customize glass"), listOf("design_theme", "glass_material"), primaryToggle = true, previewSurface = MainActivity.PREVIEW_CLOCK),
         Entry("font_color", TAB_GENERAL, "General", "general_look", "Font color", "Choose any shared rear clock and text color or reset individual colors", listOf("font color", "text color", "font colour", "text colour", "letter color"), listOf("font", "colors"), previewSurface = MainActivity.PREVIEW_CLOCK),
         Entry("panel_font", TAB_GENERAL, "General", "general_look", "Panel font", "Change typography / typeface used on the rear clock and labels", listOf("font", "typeface", "outfit", "departure mono", "text font"), listOf("font"), previewSurface = MainActivity.PREVIEW_CLOCK),
 
@@ -140,9 +145,6 @@ object SettingsSearch {
         Entry("rear_moments", TAB_GENERAL, "General", "general_behavior", "Rear Moments (three-finger crop)", "Swipe up with three fingers on the front screen to crop and send an image to the back", listOf("rear moments", "three finger", "3 fingers", "screenshot", "crop"), listOf("moments")),
 
         // ─── General -> System & About ───
-        Entry("setup_perms", TAB_GENERAL, "General", "general_about", "Permissions & setup checklist", "Grant Shizuku, notification listener, battery optimization exemption, and autostart", listOf("setup", "permissions", "battery optimization", "autostart", "notification access"), listOf("system_repair")),
-        Entry("backup_json", TAB_GENERAL, "General", "general_about", "Export / Import settings (JSON)", "Back up or restore all your configuration as JSON", listOf("export", "import", "backup", "restore", "json", "copy config"), listOf("system_repair")),
-        Entry("reset_troubleshoot", TAB_GENERAL, "General", "general_about", "Troubleshooting & reset settings", "Open troubleshooting options or reset everything to defaults", listOf("troubleshooting", "reset all", "wipe", "restore defaults", "restart"), listOf("system_repair")),
 
         // ─── Screens Tab ───
         Entry("active_main_screen", TAB_SCREENS, "Screens", "screens_active", "Active Main Screen (Clock / Mi Fitness / Weather)", "Choose your main rear screen, or hold the clock for 0.4s to switch screens", listOf("active main screen", "main screen", "clock", "mi fitness", "weather", "hold clock", "switcher", "carousel"), listOf("main_screens", "weather"), primaryToggle = true, previewSurface = MainActivity.PREVIEW_CLOCK),
@@ -154,6 +156,7 @@ object SettingsSearch {
         Entry("glass_colors", TAB_GLASS, "Glass", "glass_style", "Liquid Glass colors (Tint, Opaque & Edge highlight color)", "Pick the Glass tint color, solid opaque color, and edge highlight border color", listOf("glass color", "tint color", "opaque color", "edge highlight color", "glass tint"), listOf("glass_material", "colors"), previewSurface = MainActivity.PREVIEW_QS),
         Entry("glass_see_through", TAB_GLASS, "Glass", "glass_style", "See-through over blur", "Control whether glass cards stay transparent over blurred shades or soften behind them", listOf("see through over blur", "sharp backdrop", "frosted shade"), listOf("glass_material"), previewSurface = MainActivity.PREVIEW_QS),
         Entry("glass_per_clock", TAB_GLASS, "Glass", "glass_per_clock_info", "Per-element glass · Clock, Date, Battery, Weather line", "Override blur, curve, prism, tint, or disable glass individually for Clock/Info elements", listOf("per element", "clock override", "date override", "battery override", "weather line override"), listOf("glass_material", "clock"), perElement = true, previewSurface = MainActivity.PREVIEW_CLOCK),
+        Entry("glass_hyperos_cc", TAB_GLASS, "Glass", "glass_per_cc", "HyperOS control center style", "Show the classic HyperOS Control Center tiles and colored icons instead of glass, or glass tiles with HyperOS-style enabled buttons", listOf("hyperos control center", "control center style", "control center look", "colored tiles", "classic control center", "miuix"), listOf("glass_material", "quick_settings"), primaryToggle = true, previewSurface = MainActivity.PREVIEW_QS),
         Entry("glass_per_cc", TAB_GLASS, "Glass", "glass_per_cc", "Per-element glass · Control Center tiles & Brightness", "Override glass individually for Brightness bar, Auto tile, Bluetooth, Data, Wi-Fi, Screenshot, and Record tiles", listOf("per element", "brightness slider", "auto brightness", "bluetooth", "mobile data", "wifi", "screenshot", "screen record"), listOf("glass_material", "quick_settings"), perElement = true, previewSurface = MainActivity.PREVIEW_QS),
         Entry("glass_per_notifs", TAB_GLASS, "Glass", "glass_per_notifs", "Per-element glass · Notification slots #1–#4 & Clear button", "Override glass individually for Notification slots #1–#4, Clear all button, and Pop-up banner", listOf("per element", "notification #1", "clear all", "pop up banner"), listOf("glass_material", "notifications"), perElement = true, previewSurface = MainActivity.PREVIEW_NOTIF),
         Entry("glass_per_portal", TAB_GLASS, "Glass", "glass_per_portal", "Per-element glass · App Drawer buttons & sliders", "Override glass individually for Panel/Resume, Front, Close buttons, and DPI/Width sliders", listOf("per element", "panel button", "resume", "front button", "close button", "dpi slider", "width slider"), listOf("glass_material", "apps_portal"), perElement = true, previewSurface = MainActivity.PREVIEW_APPS),
@@ -219,6 +222,10 @@ object SettingsSearch {
         val keywordTokens: List<String>,
         val allTokens: List<String>,
         val skeletons: List<String>,
+        val titleSkeletons: List<String>,
+        val summarySkeletons: List<String>,
+        val keywordSkeletons: List<String>,
+        val normKeywords: List<String>,
         val normTitle: String,
         val stemmedTitle: String,
         val normTabName: String,
@@ -240,11 +247,23 @@ object SettingsSearch {
                 keywordTokens = keywordTokens,
                 allTokens = allTokens,
                 skeletons = skeletons,
+                titleSkeletons = titleTokens.map(::skeleton),
+                summarySkeletons = summaryTokens.map(::skeleton),
+                keywordSkeletons = keywordTokens.map(::skeleton),
+                normKeywords = e.keywords.map(::normalize),
                 normTitle = normalize(e.title),
                 stemmedTitle = titleTokens.joinToString(" "),
                 normTabName = normalize(e.tabName),
                 stemmedTabName = tokenize(e.tabName).joinToString(" "),
             )
+        }
+    }
+
+    private class ConceptPhrase(val norm: String, val tokens: List<String>)
+
+    private val CONCEPT_PHRASES: List<Pair<String, List<ConceptPhrase>>> by lazy {
+        CONCEPT_TRIGGERS.map { (concept, phrases) ->
+            concept to phrases.map { phrase -> ConceptPhrase(normalize(phrase), tokenize(phrase)) }
         }
     }
 
@@ -270,15 +289,13 @@ object SettingsSearch {
 
         // Expand query concepts (requiring high similarity so unrelated triggers don't pollute).
         val expandedConcepts = LinkedHashSet<String>()
-        for ((concept, phrases) in CONCEPT_TRIGGERS) {
+        for ((concept, phrases) in CONCEPT_PHRASES) {
             for (phrase in phrases) {
-                val pNorm = normalize(phrase)
-                if (normQ.contains(pNorm) || (normQ.length >= 5 && pNorm.contains(normQ))) {
+                if (normQ.contains(phrase.norm) || (normQ.length >= 5 && phrase.norm.contains(normQ))) {
                     expandedConcepts += concept
                     break
                 }
-                val pTokens = tokenize(phrase)
-                if (meaningful.any { qt -> pTokens.any { pt -> tokenSimilarity(qt, pt) >= 0.82f } }) {
+                if (meaningful.any { qt -> phrase.tokens.any { pt -> tokenSimilarity(qt, pt) >= 0.82f } }) {
                     expandedConcepts += concept
                     break
                 }
@@ -286,6 +303,7 @@ object SettingsSearch {
         }
 
         val stemmedQ = meaningful.joinToString(" ")
+        val qSkeletons = meaningful.map(::skeleton)
         val candidates = ArrayList<Result>(INDEX.size)
         for (item in INDEX) {
             var relevance = 0f
@@ -295,7 +313,7 @@ object SettingsSearch {
             if (item.normTitle.contains(normQ) || (stemmedQ.isNotEmpty() && item.stemmedTitle.contains(stemmedQ))) {
                 relevance += 20f
                 strongTokenHit = true
-            } else if (normQ.length >= 5 && item.entry.keywords.any { normalize(it).contains(normQ) }) {
+            } else if (normQ.length >= 5 && item.normKeywords.any { it.contains(normQ) }) {
                 relevance += 14f
                 strongTokenHit = true
             }
@@ -311,20 +329,21 @@ object SettingsSearch {
                 relevance += conceptOverlap * 7.5f
             }
 
-            for (qt in meaningful) {
-                val qSkel = skeleton(qt)
+            for (qi in meaningful.indices) {
+                val qt = meaningful[qi]
+                val qSkel = qSkeletons[qi]
                 var tokenBest = 0f
 
-                for (tt in item.titleTokens) {
-                    val sim = tokenScore(qt, qSkel, tt, skeleton(tt))
+                for (ti in item.titleTokens.indices) {
+                    val sim = tokenScore(qt, qSkel, item.titleTokens[ti], item.titleSkeletons[ti])
                     if (sim * 11f > tokenBest) tokenBest = sim * 11f
                 }
-                for (kt in item.keywordTokens) {
-                    val sim = tokenScore(qt, qSkel, kt, skeleton(kt))
+                for (ki in item.keywordTokens.indices) {
+                    val sim = tokenScore(qt, qSkel, item.keywordTokens[ki], item.keywordSkeletons[ki])
                     if (sim * 9.5f > tokenBest) tokenBest = sim * 9.5f
                 }
-                for (st in item.summaryTokens) {
-                    val sim = tokenScore(qt, qSkel, st, skeleton(st))
+                for (si in item.summaryTokens.indices) {
+                    val sim = tokenScore(qt, qSkel, item.summaryTokens[si], item.summarySkeletons[si])
                     if (sim * 5.0f > tokenBest) tokenBest = sim * 5.0f
                 }
                 if (tokenBest < 4.5f && qSkel.length >= 3) {

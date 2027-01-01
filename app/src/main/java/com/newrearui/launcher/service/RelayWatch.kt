@@ -41,10 +41,9 @@ object RelayWatch {
         val granted = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
         if (!shouldRebind(granted, connected, lastAskAt?.let { now - it })) return
         Log.i(TAG, "notification relay not connected — asking for a rebind")
+        lastAskAt = now
         runCatching {
             NotificationListenerService.requestRebind(ComponentName(context, NotificationRelay::class.java))
-        }.onSuccess {
-            lastAskAt = now
         }.onFailure {
             Log.w(TAG, "rebind refused: ${it.message}")
         }

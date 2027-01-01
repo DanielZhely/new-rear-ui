@@ -32,27 +32,44 @@ class PhoneStepTracker(
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val sensorManager = context.getSystemService(SensorManager::class.java)
     private val stepSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)
-    private var registered = false
+    @Volatile private var registered = false
+    private var sensorThread: android.os.HandlerThread? = null
     private var lastSensorNanos = -1L
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) ==
             PackageManager.PERMISSION_GRANTED
 
-    fun start() {
+    @Synchronized fun start() {
         refreshDay()
         if (registered || stepSensor == null || !hasPermission()) return
-        registered = try {
-            sensorManager?.registerListener(this, stepSensor, SensorManager.SENSOR_DELAY_NORMAL) == true
+        // Deliver step samples on a thread of their own: each one writes the config and
+        // pushes a payload, which must not run on the main thread shared with the UI.
+        val thread = android.os.HandlerThread("phone-steps").apply { start() }
+        // Set registered before registerListener so the immediate cached step-counter
+        // callback on phone-steps is never dropped before this call returns.
+        registered = true
+        val ok = try {
+            sensorManager?.registerListener(
+                this, stepSensor, SensorManager.SENSOR_DELAY_NORMAL, android.os.Handler(thread.looper),
+            ) == true
         } catch (_: SecurityException) {
             false // Permission changed while registering.
         }
+        if (ok) {
+            sensorThread = thread
+        } else {
+            registered = false
+            thread.quitSafely()
+        }
     }
 
-    fun stop() {
+    @Synchronized fun stop() {
         if (!registered) return
-        sensorManager?.unregisterListener(this)
         registered = false
+        sensorManager?.unregisterListener(this)
+        sensorThread?.quitSafely()
+        sensorThread = null
     }
 
     fun refreshIfPermitted() {

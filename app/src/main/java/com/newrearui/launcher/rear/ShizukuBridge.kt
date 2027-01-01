@@ -96,14 +96,13 @@ class ShizukuBridge(private val context: Context) {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(context.packageName, RearUserService::class.java.name))
-            .daemon(false).processNameSuffix("rear").debuggable(false).version(3)
+            .daemon(false).processNameSuffix("rear").debuggable(false).version(35)
     }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val svc = if (binder != null && binder.pingBinder()) IRearService.Stub.asInterface(binder) else null
             if (svc == null) {
-                service = null
                 bindWhenReachable()
                 return
             }
@@ -154,7 +153,10 @@ class ShizukuBridge(private val context: Context) {
 
     fun syncRearFace() {
         val svc = service ?: return
-        rpcExecutor.execute { runCatching { svc.setRearFaceEnabled(rearFaceAvailable()) } }
+        rpcExecutor.execute {
+            runCatching { svc.setRearFaceEnabled(rearFaceAvailable()) }
+                .onFailure { handleRemoteFailure(it, svc) }
+        }
     }
 
     fun status(): Status {
@@ -187,23 +189,27 @@ class ShizukuBridge(private val context: Context) {
     }
 
     fun bind() {
+        var retry = false
         synchronized(bindLock) {
             if (service != null) return
             try {
                 Shizuku.bindUserService(args, connection)
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
+                bindWanted = true
+                retry = true
             }
         }
+        if (retry) armBinderListener()
     }
 
-    private fun handleRemoteFailure(e: Throwable, svc: IRearService? = service) {
+    private fun handleRemoteFailure(e: Throwable, svc: IRearService?) {
         if (e is android.os.TransactionTooLargeException) return
         val dead = e is android.os.DeadObjectException ||
             (e is android.os.RemoteException && (svc == null || runCatching { !svc.asBinder().pingBinder() }.getOrDefault(true)))
         if (dead) {
             synchronized(bindLock) {
-                if (svc == null || service === svc) service = null
+                if (service === svc) service = null
             }
             bindWhenReachable()
         }
@@ -256,13 +262,17 @@ class ShizukuBridge(private val context: Context) {
         }
         try {
             svc.place(payload, s.rearDisplayId, light)
+            // The launch intent's extra is only trusted on a fresh task; a panel already up
+            // gets the same payload through its own (not exported) receiver.
+            toPanel(RearActivity.ACTION_STATE, payload)
         } catch (e: Exception) {
             Log.e(TAG, "show failed", e)
+            val retry = e !is android.os.TransactionTooLargeException
             synchronized(bindLock) {
-                pending = payload to light
-                if (service === svc) service = null
+                pending = if (retry) payload to light else null
+                if (retry && service === svc) service = null
             }
-            bindWhenReachable()
+            if (retry) bindWhenReachable()
         }
     }
 
@@ -283,7 +293,8 @@ class ShizukuBridge(private val context: Context) {
 
     /** Three fingers up the front send a piece of it to the back, or not (Advanced). */
     fun setFrontSwipe(on: Boolean) {
-        runCatching { service?.setFrontSwipe(on) }.onFailure { handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.setFrontSwipe(on) }.onFailure { handleRemoteFailure(it, svc) }
     }
 
     fun update(payload: String) {
@@ -292,21 +303,23 @@ class ShizukuBridge(private val context: Context) {
         // To the panel from here, not relayed by the shell: its receiver takes only this app.
         // The shell is still told — it keeps the payload for its own re-placing and frame.
         toPanel(RearActivity.ACTION_STATE, payload)
+        val svc = service ?: return
         try {
-            service?.update(payload)
+            svc.update(payload)
         } catch (e: Exception) {
             Log.e(TAG, "update failed", e)
-            handleRemoteFailure(e)
+            handleRemoteFailure(e, svc)
         }
     }
 
     fun hide() {
         toPanel(RearActivity.ACTION_FINISH)
+        val svc = service ?: return
         try {
-            service?.hide()
+            svc.hide()
         } catch (e: Exception) {
             Log.e(TAG, "hide failed", e)
-            handleRemoteFailure(e)
+            handleRemoteFailure(e, svc)
         }
     }
 
@@ -478,10 +491,11 @@ class ShizukuBridge(private val context: Context) {
     fun openCamera(home: android.graphics.Bitmap? = null) {
         val display = rearDisplayId()
         if (display < 0) return
+        val svc = service ?: return
         runCatching {
-            if (home == null) service?.openCamera(display) else service?.openCameraWithHome(display, home)
+            if (home == null) svc.openCamera(display) else svc.openCameraWithHome(display, home)
         }
-            .onFailure { Log.w(TAG, "camera launch failed: ${it.message}"); handleRemoteFailure(it) }
+            .onFailure { Log.w(TAG, "camera launch failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     /** The pinned apps' names and icons, kept to hand on whenever the service (re)connects. */
@@ -501,7 +515,7 @@ class ShizukuBridge(private val context: Context) {
         }
         return runCatching { svc.setPortalApps(apps) }.onFailure {
             Log.w(TAG, "portal apps: ${it.message}")
-            handleRemoteFailure(it)
+            handleRemoteFailure(it, svc)
         }.isSuccess
     }
 
@@ -513,7 +527,7 @@ class ShizukuBridge(private val context: Context) {
         return runCatching { svc.sendFocusedToBack(display).orEmpty() }
             .onFailure {
                 Log.w(TAG, "send to back failed: ${it.message}")
-                if (it is android.os.DeadObjectException) service = null
+                handleRemoteFailure(it, svc)
             }.getOrDefault("")
     }
 
@@ -579,7 +593,7 @@ class ShizukuBridge(private val context: Context) {
             }
             .onFailure {
                 Log.w(TAG, "wake($reason) failed: ${it.message}")
-                handleRemoteFailure(it)
+                handleRemoteFailure(it, svc)
                 return false
             }
         // Somebody has decided the panel should be lit, so it is no longer asleep on
@@ -617,10 +631,18 @@ class ShizukuBridge(private val context: Context) {
      * exactly when the service is not bound — which is one of the states the watchdog
      * exists to notice.
      */
+    /** The panel has drawn its first frame after resuming; the shell's camera close uses it. */
+    fun panelDrawn() {
+        val svc = service ?: return
+        runCatching { svc.panelDrawn() }
+            .onFailure { Log.w(TAG, "panelDrawn failed: ${it.message}"); handleRemoteFailure(it, svc) }
+    }
+
     fun setDozing(value: Boolean) {
         dozing = value
-        runCatching { service?.setDozing(value) }
-            .onFailure { Log.w(TAG, "setDozing($value) failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.setDozing(value) }
+            .onFailure { Log.w(TAG, "setDozing($value) failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     /**
@@ -630,7 +652,7 @@ class ShizukuBridge(private val context: Context) {
     fun guestOnTop(): Boolean? {
         val svc = service ?: return null
         return runCatching { svc.guestOnTop() }
-            .onFailure { Log.w(TAG, "guestOnTop failed: ${it.message}"); handleRemoteFailure(it) }
+            .onFailure { Log.w(TAG, "guestOnTop failed: ${it.message}"); handleRemoteFailure(it, svc) }
             .getOrNull()
     }
 
@@ -649,42 +671,53 @@ class ShizukuBridge(private val context: Context) {
         panelGuarded = value
         panelControlCenter = controlCenter
         panelAod = aod
+        val svc = service ?: return
         runCatching {
-            service?.setPanelGuarded(value)
-            service?.setPanelControlCenter(controlCenter)
-            service?.setPanelAod(aod)
+            svc.setPanelGuarded(value)
+            svc.setPanelControlCenter(controlCenter)
+            svc.setPanelAod(aod)
         }
-            .onFailure { Log.w(TAG, "setPanelGuarded($value) failed: ${it.message}"); handleRemoteFailure(it) }
+            .onFailure { Log.w(TAG, "setPanelGuarded($value) failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     @Volatile private var panelGuarded = false
     @Volatile private var panelAod = false
 
     fun pokeVolume() {
-        runCatching { service?.pokeVolume() }.onFailure { Log.w(TAG, "pokeVolume failed: ${it.message}") }
+        val svc = service ?: return
+        runCatching { svc.pokeVolume() }.onFailure {
+            Log.w(TAG, "pokeVolume failed: ${it.message}")
+            handleRemoteFailure(it, svc)
+        }
     }
 
     /** Open notifications over the panel with a horizontal slide animation ([dir]: -1 left, +1 right). */
     fun prepareIdle() {
-        runCatching { service?.prepareIdle() }.onFailure { Log.w(TAG, "prepareIdle failed", it); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.prepareIdle() }.onFailure { Log.w(TAG, "prepareIdle failed", it); handleRemoteFailure(it, svc) }
     }
 
     fun openNoticesBySlide(dir: Float) {
-        runCatching { service?.openNoticesBySlide(dir) }.onFailure { Log.w(TAG, "openNoticesBySlide failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.openNoticesBySlide(dir) }.onFailure { Log.w(TAG, "openNoticesBySlide failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     /** Add the "Send to back" 1x1 Quick Settings tile directly without a confirmation dialog. */
-    fun addPortalTile(): Boolean =
-        runCatching { service?.addPortalTile() == true }.onFailure { handleRemoteFailure(it) }.getOrDefault(false)
+    fun addPortalTile(): Boolean {
+        val svc = service ?: return false
+        return runCatching { svc.addPortalTile() }.onFailure { handleRemoteFailure(it, svc) }.getOrDefault(false)
+    }
 
     /** The panel's screenshot or recording tile: the shell captures the back (IRearService.capture). */
     fun capture(record: Boolean) {
-        runCatching { service?.capture(record) }.onFailure { Log.w(TAG, "capture failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.capture(record) }.onFailure { Log.w(TAG, "capture failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     /** The panel asked for the back's code: the shell's keypad over it (IRearService.askBackCode). */
     fun askBackCode() {
-        runCatching { service?.askBackCode() }.onFailure { Log.w(TAG, "askBackCode failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.askBackCode() }.onFailure { Log.w(TAG, "askBackCode failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
     @Volatile private var panelControlCenter = false
 
@@ -708,7 +741,7 @@ class ShizukuBridge(private val context: Context) {
         val svc = service ?: return false
         if (display < 0) return false
         return runCatching { svc.sleepDisplay(display) }
-            .onFailure { Log.w(TAG, "sleepDisplay failed: ${it.message}"); handleRemoteFailure(it) }
+            .onFailure { Log.w(TAG, "sleepDisplay failed: ${it.message}"); handleRemoteFailure(it, svc) }
             .getOrDefault(false)
     }
 
@@ -717,14 +750,18 @@ class ShizukuBridge(private val context: Context) {
         val svc = service ?: return false
         if (display < 0) return false
         val done = runCatching { svc.pocketSleep(display) }
-            .onFailure { Log.w(TAG, "pocketSleep failed: ${it.message}"); handleRemoteFailure(it) }.getOrDefault(false)
+            .onFailure { Log.w(TAG, "pocketSleep failed: ${it.message}"); handleRemoteFailure(it, svc) }.getOrDefault(false)
         if (done) pocketed = true
         return done
     }
 
     /** Since the last touch on the back, or null: unbound, an older shell, or no touch read yet. */
-    fun msSinceRearTouch(): Long? =
-        runCatching { service?.msSinceRearTouch() }.getOrNull()?.takeIf { it >= 0 }
+    fun msSinceRearTouch(): Long? {
+        val svc = service ?: return null
+        return runCatching { svc.msSinceRearTouch() }
+            .onFailure { handleRemoteFailure(it, svc) }
+            .getOrNull()?.takeIf { it >= 0 }
+    }
 
     /** Clear the local pocketed flag before notifying the panel so its restore broadcast does not bounce back. */
     fun clearLocalPocketed() {
@@ -734,8 +771,9 @@ class ShizukuBridge(private val context: Context) {
     fun pocketEnd(light: Boolean) {
         pocketed = false
         val display = rearDisplayId()
-        runCatching { service?.pocketEnd(display, light) }
-            .onFailure { Log.w(TAG, "pocketEnd($light) failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.pocketEnd(display, light) }
+            .onFailure { Log.w(TAG, "pocketEnd($light) failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     /**
@@ -751,8 +789,9 @@ class ShizukuBridge(private val context: Context) {
      */
     fun setQuickStates(states: BooleanArray, reachable: Boolean) {
         quickStates = states.copyOf() to reachable
-        runCatching { service?.setQuickStates(states, reachable) }
-            .onFailure { Log.w(TAG, "setQuickStates failed: ${it.message}"); handleRemoteFailure(it) }
+        val svc = service ?: return
+        runCatching { svc.setQuickStates(states, reachable) }
+            .onFailure { Log.w(TAG, "setQuickStates failed: ${it.message}"); handleRemoteFailure(it, svc) }
     }
 
     @Volatile private var quickStates: Pair<BooleanArray, Boolean>? = null
@@ -770,6 +809,8 @@ class ShizukuBridge(private val context: Context) {
     /** An app's width set on the back, 0 for the whole. Set by Graph, as [onPortalDpi]. */
     var onPortalWidth: (pkg: String, width: Int) -> Unit = { _, _ -> }
     var onPortalRotation: (pkg: String, turns: Int) -> Unit = { _, _ -> }
+    /** An app pinned or unpinned on the back's quick-app sidebar. Set by Graph, as [onPortalDpi]. */
+    var onPortalPinned: (pkg: String, pinned: Boolean) -> Unit = { _, _ -> }
 
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -786,7 +827,7 @@ class ShizukuBridge(private val context: Context) {
         }
         runCatching { svc.setNotices(list, pop) }.onFailure {
             Log.w(TAG, "notices: ${it.message}")
-            handleRemoteFailure(it)
+            handleRemoteFailure(it, svc)
         }
     }
 
@@ -819,6 +860,11 @@ class ShizukuBridge(private val context: Context) {
         override fun onPortalWidth(pkg: String?, width: Int) {
             if (pkg.isNullOrEmpty() || pkg.length > 255) return
             mainHandler.post { this@ShizukuBridge.onPortalWidth(pkg, width) }
+        }
+
+        override fun onPortalPinned(pkg: String?, pinned: Boolean) {
+            if (pkg.isNullOrEmpty() || pkg.length > 255) return
+            mainHandler.post { this@ShizukuBridge.onPortalPinned(pkg, pinned) }
         }
 
         // The shell's control centre over a guest: its tiles go the way the panel's do, as

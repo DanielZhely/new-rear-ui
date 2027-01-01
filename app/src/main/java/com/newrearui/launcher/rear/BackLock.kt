@@ -30,9 +30,18 @@ class BackLock {
         private set
 
     /** Whether the back is locked now, for a phone whose lock is [kind] and is [phoneLocked]. */
-    fun locked(kind: Kind?, phoneLocked: Boolean): Boolean {
+    fun locked(kind: Kind?, phoneLocked: Boolean): Boolean =
+        locked(kind, phoneLocked, deviceSecure = false)
+
+    /**
+     * Whether the back is locked now, when the phone's device security is [deviceSecure]
+     * (true or false, null when not read). A cached [Kind.NONE] on a secure or unknown device
+     * may predate a credential being set, so it is treated as unknown — locked — as
+     * `RearUserService.requiresBackUnlock` already does.
+     */
+    fun locked(kind: Kind?, phoneLocked: Boolean, deviceSecure: Boolean?): Boolean {
         seen(phoneLocked)
-        return kind != Kind.NONE && phoneLocked && !unlockedHere
+        return effectiveKind(kind, deviceSecure) != Kind.NONE && phoneLocked && !unlockedHere
     }
 
     /** The phone's locked state as last read: going from unlocked to locked locks the back. */
@@ -47,9 +56,22 @@ class BackLock {
         unlockedHere = true
     }
 
-    /** A result is valid only for the lock cycle that requested it. Caller holds lockGuard. */
+    /**
+     * A proof (the right code, or a face match) given on the back. A result is valid only
+     * for the lock cycle that requested it. Caller holds lockGuard.
+     */
     fun accept(expected: Long, kind: Kind?, phoneLocked: Boolean): Boolean {
         if (!locked(kind, phoneLocked) || expected != generation) return false
+        unlocked()
+        return true
+    }
+
+    /**
+     * As [accept], with the phone's device security known as [deviceSecure] (null: unread).
+     * Callers that may hold a stale cached [Kind.NONE] should pass [effectiveKind] here.
+     */
+    fun accept(expected: Long, kind: Kind?, phoneLocked: Boolean, deviceSecure: Boolean?): Boolean {
+        if (!locked(kind, phoneLocked, deviceSecure) || expected != generation) return false
         unlocked()
         return true
     }
@@ -86,6 +108,14 @@ class BackLock {
         const val MAX = 64
         /** A pattern needs at least four cells (LockPatternUtils.MIN_LOCK_PATTERN_SIZE). */
         const val PATTERN_MIN = 4
+
+        /**
+         * The lock kind to decide with: a cached [Kind.NONE] is trusted only when the device is
+         * known not to be secure ([deviceSecure] false). Secure or unknown means the cached
+         * kind may be stale, so it counts as unknown (null), which holds the back locked.
+         */
+        fun effectiveKind(kind: Kind?, deviceSecure: Boolean?): Kind? =
+            if (kind == Kind.NONE && deviceSecure != false) null else kind
 
         /**
          * The lock of [user] from `dumpsys lock_settings`: its "User N" block's CredentialType.

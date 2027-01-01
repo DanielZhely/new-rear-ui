@@ -194,4 +194,8 @@ interface IRearService {
     // Prime the lock's first frame without sending the biometric template to the shell.
     oneway void setRearFaceEnabled(boolean enabled) = 45;
     boolean openCameraWithHome(int displayId, in Bitmap home) = 46;
+    // The panel has drawn its first frame after resuming (RearActivity onResume, first draw).
+    // The camera close uses it to bring the live panel in under the cover as soon as it is
+    // really on the screen, instead of polling the window dump. oneway: nothing waits on it.
+    oneway void panelDrawn() = 47;
 }

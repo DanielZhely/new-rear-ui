@@ -55,7 +55,8 @@ class RearPanelService : Service() {
 
     /** Watchdog's own memory of the last observed state, so it can tell a genuine
      *  transition from a repeated reading — see ensurePlaced(). */
-    private var watchdogState: Watchdog.State? = null
+    @Volatile private var watchdogState: Watchdog.State? = null
+    private val superviseLock = Any()
 
     /** The control centre's brightness, written off the main thread, newest value only. */
     private val brightnessWorker = StoppableWorker()
@@ -318,6 +319,8 @@ class RearPanelService : Service() {
             addAction(RearActivity.ACTION_MEDIA_COMMAND)
             // The panel telling us it has let its display go, or taken it back.
             addAction(RearActivity.ACTION_DOZING)
+            addAction(RearActivity.ACTION_PANEL_DRAWN)
+            addAction(RearActivity.ACTION_SLEEP_NOW)
             // And whether its lock slider or always-on is up, for the shell's portal sheet.
             addAction(RearActivity.ACTION_GUARDED)
             addAction(RearActivity.ACTION_ASK_CODE)
@@ -858,6 +861,10 @@ class RearPanelService : Service() {
                 )
                 return
             }
+            if (intent?.action == RearActivity.ACTION_PANEL_DRAWN) {
+                Graph.of(this@RearPanelService).bridge.panelDrawn()
+                return
+            }
             if (intent?.action == RearActivity.ACTION_DOZING) {
                 val dozing = intent.getBooleanExtra(RearActivity.EXTRA_DOZING, false)
                 val bridge = Graph.of(this@RearPanelService).bridge
@@ -873,6 +880,13 @@ class RearPanelService : Service() {
                 }
                 setDozingAsync(dozing)
                 PanelAwake.setDozing(dozing)
+                return
+            }
+            if (intent?.action == RearActivity.ACTION_SLEEP_NOW) {
+                runDozingIpc { bridge ->
+                    bridge.setDozing(true)
+                    if (!bridge.sleepDisplay()) Log.w(TAG, "sleep now: rear power-group sleep was refused")
+                }
                 return
             }
             // A transport button on the back of the phone. Also not a placement problem,
@@ -912,11 +926,13 @@ class RearPanelService : Service() {
     private fun safeSupervise() {
         try {
             val app = Graph.of(this)
-            if (app.bridge.ensureOnRear()) Log.w(TAG, "panel was on the main display — moved back")
-            ensurePlaced(
-                app,
-                WeatherPoll.payload(app.repository.state.value, config()),
-            )
+            synchronized(superviseLock) {
+                if (app.bridge.ensureOnRear()) Log.w(TAG, "panel was on the main display — moved back")
+                ensurePlaced(
+                    app,
+                    WeatherPoll.payload(app.repository.state.value, config()),
+                )
+            }
         } catch (e: Exception) {
             Log.e(TAG, "supervise failed", e)
         }
@@ -1035,15 +1051,17 @@ class RearPanelService : Service() {
     private suspend fun tick() {
         val app = Graph.of(this)
         app.repository.refresh()
-        val payload = WeatherPoll.payload(app.repository.state.value, config())
-        val decision = ensurePlaced(app, payload)
-        // A fresh respawn already delivered `payload` via the launch intent extra
-        // (RearUserService.show()'s `am start --es state ...`), and calibrate mode
-        // must never be touched by this service at all — only an already-alive,
-        // non-calibrating panel gets the routine push. Unknown (not bound yet) too: the
-        // bridge keeps it and hands it over as the service connects.
-        if (decision.state == Watchdog.State.ALIVE || decision.state == Watchdog.State.UNKNOWN) {
-            app.bridge.update(payload)
+        synchronized(superviseLock) {
+            val payload = WeatherPoll.payload(app.repository.state.value, config())
+            val decision = ensurePlaced(app, payload)
+            // A fresh respawn already delivered `payload` via the launch intent extra
+            // (RearUserService.show()'s `am start --es state ...`), and calibrate mode
+            // must never be touched by this service at all — only an already-alive,
+            // non-calibrating panel gets the routine push. Unknown (not bound yet) too: the
+            // bridge keeps it and hands it over as the service connects.
+            if (decision.state == Watchdog.State.ALIVE || decision.state == Watchdog.State.UNKNOWN) {
+                app.bridge.update(payload)
+            }
         }
     }
 
@@ -1073,7 +1091,10 @@ class RearPanelService : Service() {
      *    here — that is a pre-existing gap in how calibrate mode is reached today,
      *    not something this task can close without new infrastructure.
      */
-    private fun ensurePlaced(app: Graph, payload: String): Watchdog.Decision {
+    private fun ensurePlaced(app: Graph, payload: String): Watchdog.Decision =
+        synchronized(superviseLock) { ensurePlacedLocked(app, payload) }
+
+    private fun ensurePlacedLocked(app: Graph, payload: String): Watchdog.Decision {
         val decision = Watchdog.decide(
             watchdogState,
             // Null while this process is not bound to the shell — not dead. See Watchdog.decide.

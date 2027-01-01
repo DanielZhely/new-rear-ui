@@ -149,7 +149,7 @@ object FontPicker {
                 if (!dialog.isShowing) return@post
                 if (found.isEmpty()) { box.removeView(phoneHeading); box.removeView(looking); return@post }
                 val paged = Paged(found.size)
-                LazyRows.attach(scroll, filler, paged, found.size) { page, done ->
+                LazyRows.attach(scroll, filler, paged, found.size, isValid = { dialog.isShowing }) { page, done ->
                     val queued = runCatching {
                         faces.execute {
                             val built = page.mapNotNull { idx ->

@@ -55,6 +55,7 @@ internal class FaceScan(
     // Accessed on the serial analysis worker only.
     private var engine: FaceEngine? = null
     private var detector: FaceDetector? = null
+    private val inFlight = java.util.Collections.synchronizedList(mutableListOf<com.google.android.gms.tasks.Task<*>>())
     private var enrollment: FaceStore.Enrollment? = null
     private var challenge: FaceChallenge? = null
     private var previousHint: FaceHint? = null
@@ -134,8 +135,18 @@ internal class FaceScan(
             var releaseHere = true
             try {
                 val detection = detector.process(InputImage.fromBitmap(frame, 0))
+                inFlight.add(detection)
+                detection.addOnCompleteListener { inFlight.remove(detection) }
                 val faces = try {
-                    Tasks.await(detection, 3, TimeUnit.SECONDS)
+                    try {
+                        Tasks.await(detection, 3, TimeUnit.SECONDS)
+                    } catch (_: java.util.concurrent.TimeoutException) {
+                        // One slow frame is skipped, not fatal: the detector may still read it.
+                        return
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
                 } finally {
                     // A timed-out wait doesn't stop the detector. It can still read this bitmap.
                     if (!detection.isComplete) {
@@ -197,6 +208,9 @@ internal class FaceScan(
         worker.execute {
             challenge?.reset()
             enrollment?.vector?.fill(0f)
+            // Never close the detector while a timed-out detection may still be reading a frame.
+            val pending = synchronized(inFlight) { inFlight.toList() }
+            for (t in pending) if (!t.isComplete) runCatching { Tasks.await(t, 5, TimeUnit.SECONDS) }
             runCatching { detector?.close() }
             runCatching { engine?.close() }
             detector = null

@@ -105,6 +105,7 @@ class ShellControlCenter(
         val glassEnabled: Boolean = true,
         val seeThrough: Boolean = false,
         val elements: Map<String, GlassElementOverride> = emptyMap(),
+        val hyperOsLook: Boolean = false,
     )
     @Volatile private var look = Look(PanelTheme.GLASS, null, MaterialYouPalette.DEFAULT)
     /** The panel's background (PanelConfig.background): a flat button's mark and the cell's ground under ORIGINAL. */
@@ -139,8 +140,9 @@ class ShellControlCenter(
         glassEnabled: Boolean = true,
         seeThrough: Boolean = false,
         elements: Map<String, GlassElementOverride> = emptyMap(),
+        hyperOsLook: Boolean = false,
     ) {
-        look = Look(theme, style, palette, primaryTile, glassEnabled, seeThrough, elements)
+        look = Look(theme, style, palette, primaryTile, glassEnabled, seeThrough, elements, hyperOsLook)
         this.background = background
         overlay?.changed()
     }
@@ -485,6 +487,7 @@ class ShellControlCenter(
                 activeStyle = null
                 painter.theme = style.theme
                 painter.glassEnabled = style.glassEnabled
+                painter.hyperOsLook = style.hyperOsLook
                 painter.glassStyle = style.style
                 painter.elementOverrides = style.elements
                 painter.palette = style.palette

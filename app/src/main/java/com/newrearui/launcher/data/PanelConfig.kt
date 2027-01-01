@@ -13,6 +13,63 @@ import java.util.Locale
 private fun Float.coerceFiniteIn(min: Float, max: Float, fallback: Float): Float =
     if (isFinite()) coerceIn(min, max) else fallback
 
+private const val TITLE_LIMIT = 64
+private const val WEATHER_PLACE_LIMIT = 40
+private const val WEATHER_PLACE_LABEL_LIMIT = 120
+private const val TEMPERATURE_UNIT_LIMIT = 16
+private const val MATERIAL_YOU_PRESET_LIMIT = 64
+private const val PACKAGE_NAME_LIMIT = 255
+private const val GLASS_ELEMENT_KEY_LIMIT = 64
+private const val ART_PATH_LIMIT = 2048
+private const val FONT_NAME_LIMIT = 64
+private const val FONT_BUNDLED_LIMIT = 32
+private const val FONT_PATH_LIMIT = 1024
+private const val FONT_FILES_LIMIT = 32
+private const val FONT_INDEX_LIMIT = 1024
+private const val FONT_WEIGHT_MIN = 1
+private const val FONT_WEIGHT_MAX = 1000
+
+private fun ClockLayout.sanitizedFinite(): ClockLayout = copy(
+    clockFace = when (clockFace) {
+        in PanelConfig.CLOCK_FACES -> clockFace
+        "analog" -> PanelConfig.FACE_DIAL
+        "tall_stack", "poster" -> PanelConfig.FACE_DUAL
+        "classic" -> PanelConfig.FACE_DIGITAL
+        else -> PanelConfig.FACE_DIGITAL
+    },
+    aodClockFace = aodClockFace?.let {
+        when (it) {
+            in PanelConfig.CLOCK_FACES -> it
+            "analog" -> PanelConfig.FACE_DIAL
+            "tall_stack", "poster" -> PanelConfig.FACE_DUAL
+            "classic" -> PanelConfig.FACE_DIGITAL
+            else -> null
+        }
+    },
+    verticalClockX = verticalClockX.coerceFiniteIn(0f, 1f, 0.5f),
+    clockDualGlassOpacity = clockDualGlassOpacity.coerceFiniteIn(0.05f, 1f, 0.30f),
+    clockScale = clockScale.coerceFiniteIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX, 1f),
+    clockOffsetX = clockOffsetX.coerceFiniteIn(PanelConfig.CLOCK_OFFSET_X_MIN, PanelConfig.CLOCK_OFFSET_X_MAX, 0f),
+    clockOffsetY = clockOffsetY.coerceFiniteIn(PanelConfig.CLOCK_OFFSET_Y_MIN, PanelConfig.CLOCK_OFFSET_Y_MAX, 0f),
+    clockRotation = clockRotation.coerceFiniteIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX, 0f),
+    batteryScale = batteryScale.coerceFiniteIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX, 1f),
+    batteryOffsetX = batteryOffsetX.coerceFiniteIn(PanelConfig.BATTERY_OFFSET_X_MIN, PanelConfig.BATTERY_OFFSET_X_MAX, 0f),
+    batteryOffsetY = batteryOffsetY.coerceFiniteIn(PanelConfig.BATTERY_OFFSET_Y_MIN, PanelConfig.BATTERY_OFFSET_Y_MAX, 0f),
+    batteryRotation = batteryRotation.coerceFiniteIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX, 0f),
+    batteryPctScale = batteryPctScale.coerceFiniteIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX, 1f),
+    batteryPctOffsetX = batteryPctOffsetX.coerceFiniteIn(PanelConfig.BATTERY_PCT_OFFSET_X_MIN, PanelConfig.BATTERY_PCT_OFFSET_X_MAX, 0f),
+    batteryPctOffsetY = batteryPctOffsetY.coerceFiniteIn(PanelConfig.BATTERY_PCT_OFFSET_Y_MIN, PanelConfig.BATTERY_PCT_OFFSET_Y_MAX, 0f),
+    batteryPctRotation = batteryPctRotation.coerceFiniteIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX, 0f),
+    dateScale = dateScale.coerceFiniteIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX, 1f),
+    dateOffsetX = dateOffsetX.coerceFiniteIn(PanelConfig.DATE_OFFSET_X_MIN, PanelConfig.DATE_OFFSET_X_MAX, 0f),
+    dateOffsetY = dateOffsetY.coerceFiniteIn(PanelConfig.DATE_OFFSET_Y_MIN, PanelConfig.DATE_OFFSET_Y_MAX, 0f),
+    dateRotation = dateRotation.coerceFiniteIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX, 0f),
+    cameraScale = cameraScale.coerceFiniteIn(PanelConfig.ELEMENT_SCALE_MIN, PanelConfig.ELEMENT_SCALE_MAX, 1f),
+    cameraOffsetX = cameraOffsetX.coerceFiniteIn(PanelConfig.CAMERA_OFFSET_X_MIN, PanelConfig.CAMERA_OFFSET_X_MAX, 0f),
+    cameraOffsetY = cameraOffsetY.coerceFiniteIn(PanelConfig.CAMERA_OFFSET_Y_MIN, PanelConfig.CAMERA_OFFSET_Y_MAX, 0f),
+    cameraRotation = cameraRotation.coerceFiniteIn(-PanelConfig.ELEMENT_ROTATION_MAX, PanelConfig.ELEMENT_ROTATION_MAX, 0f),
+)
+
 /**
  * A face for the panel's text other than its theme's own.
  *
@@ -27,7 +84,13 @@ data class PanelFont(
     val name: String,
     val bundled: String? = null,
     val files: List<PanelFontFile> = emptyList(),
-)
+) {
+    fun sanitized(): PanelFont = copy(
+        name = name.take(FONT_NAME_LIMIT),
+        bundled = bundled?.take(FONT_BUNDLED_LIMIT),
+        files = files.take(FONT_FILES_LIMIT).map { it.sanitized() }.filter { it.path.isNotBlank() },
+    )
+}
 
 /** One file of a [PanelFont]: [index] into a collection, [variable] when it has a weight axis. */
 @Serializable
@@ -38,7 +101,14 @@ data class PanelFontFile(
     val variable: Boolean = false,
     /** Imported file version, so replacing its bytes invalidates cached faces in both processes. */
     val revision: Long = 0L,
-)
+) {
+    fun sanitized(): PanelFontFile = copy(
+        path = path.take(FONT_PATH_LIMIT),
+        index = index.coerceIn(0, FONT_INDEX_LIMIT),
+        weight = weight.coerceIn(FONT_WEIGHT_MIN, FONT_WEIGHT_MAX),
+        revision = revision.coerceAtLeast(0L),
+    )
+}
 
 /**
  * How the media row draws the cover.
@@ -154,7 +224,7 @@ data class GlassStyle(
 ) {
     /** The colour at its intensity: up to fully opaque at 200%. */
     fun tint(): Int =
-        (color and 0x00FFFFFF) or (Math.round(intensity.coerceIn(0f, 2f) * MAX_ALPHA).coerceIn(0, 255) shl 24)
+        (color and 0x00FFFFFF) or (Math.round(intensity.coerceFiniteIn(0f, 2f, DEFAULT_INTENSITY) * MAX_ALPHA).coerceIn(0, 255) shl 24)
 
     companion object {
         /** The most a piece of glass is ever tinted: half opaque. */
@@ -386,6 +456,9 @@ data class VideoConfig(
     fun sanitized(): VideoConfig {
         val cleanStart = trimStartMs.coerceAtLeast(0L)
         return copy(
+            originalUri = originalUri?.takeIf { it.isNotBlank() }?.take(ART_PATH_LIMIT),
+            clipPath = clipPath?.takeIf { it.isNotBlank() }?.take(ART_PATH_LIMIT),
+            reversePath = reversePath?.takeIf { it.isNotBlank() }?.take(ART_PATH_LIMIT),
             margin = margin.coerceFiniteIn(0f, 0.5f, 0f),
             trimStartMs = cleanStart,
             trimEndMs = trimEndMs.coerceAtLeast(cleanStart),
@@ -412,7 +485,7 @@ data class VideoConfig(
     /** How it can play: going backwards needs the reversed copy, and without it the nearest forward way. */
     val playable: VideoPlayMode
         get() = when {
-            reversePath != null -> mode
+            reversePath?.isNotBlank() == true -> mode
             mode == VideoPlayMode.YOYO -> VideoPlayMode.LINEAR
             mode == VideoPlayMode.PING_PONG -> VideoPlayMode.LINEAR_LOOP
             else -> mode
@@ -433,6 +506,7 @@ data class ArtConfig(
     val opacity: Float = 1f,
 ) {
     fun sanitized(): ArtConfig = copy(
+        imagePath = imagePath?.takeIf { it.isNotBlank() }?.take(ART_PATH_LIMIT),
         panX = panX.coerceFiniteIn(-1f, 1f, 0f),
         panY = panY.coerceFiniteIn(-1f, 1f, 0f),
         zoom = zoom.coerceFiniteIn(1f, 4f, 1f),
@@ -480,6 +554,7 @@ data class WidgetFrame(
         cornerRadius = cornerRadius.coerceFiniteIn(4f, 36f, 22f),
         cardAlpha = cardAlpha.coerceFiniteIn(0f, 1f, 0.55f),
         padding = padding.coerceFiniteIn(6f, 24f, 14f),
+        font = font?.sanitized(),
     )
 }
 
@@ -815,6 +890,7 @@ data class WidgetsConfig(
         order = (order + listOf("FITNESS", "WEATHER", "CHARGING", "CLOCK_TIMER", "SYSTEM", "NOTE", "TIMER"))
             .filter { it in listOf("FITNESS", "WEATHER", "CHARGING", "CLOCK_TIMER", "SYSTEM", "NOTE", "TIMER") }.distinct(),
         fullscreenWeatherBg = true,
+        font = font?.sanitized(),
         upcomingAlarmLeadMinutes = if (upcomingAlarmLeadMinutes in ALLOWED_ALARM_LEAD_MINUTES) {
             upcomingAlarmLeadMinutes
         } else {
@@ -1268,6 +1344,8 @@ data class PanelConfig(
     val glassOnNotifications: Boolean = true,
     /** Apply the general Glass effect to Control Center tiles and brightness slider. */
     val glassOnControlCenter: Boolean = true,
+    /** In Glass design, paint Control Center in the classic HyperOS style instead of glass. */
+    val glassHyperOsControlCenter: Boolean = false,
     /** Apply the general Glass effect to App Drawer buttons and sliders. */
     val glassOnPortal: Boolean = true,
     /** Apply the general Glass effect to rear screen glass widgets. */
@@ -1521,11 +1599,23 @@ data class PanelConfig(
         val coordsOk = weatherLat != null && weatherLon != null &&
             weatherLat.isFinite() && weatherLon.isFinite() &&
             weatherLat in -90.0..90.0 && weatherLon in -180.0..180.0
-        val cleanUnit = temperatureUnit.trim().lowercase(Locale.ROOT)
+        val cleanUnit = temperatureUnit.take(TEMPERATURE_UNIT_LIMIT).trim().lowercase(Locale.ROOT)
             .let { if (it in TemperatureUnit.ALL) it else TemperatureUnit.CELSIUS }
+        val cleanProfiles = clockProfiles.sanitized().let { profiles ->
+            if (profiles.entries.none { it.layout != null }) profiles
+            else {
+                val entries = profiles.entries.map { profile ->
+                    profile.layout?.let { profile.copy(layout = it.sanitizedFinite()) } ?: profile
+                }
+                if (entries == profiles.entries) profiles else profiles.copy(entries = entries)
+            }
+        }
         // The group switches were removed from settings. Preserve old off states as
         // per-element overrides, then release the hidden group gates for individual controls.
-        val cleanGlass = glassElements.mapValues { (_, ov) -> ov.sanitized() }.toMutableMap()
+        val cleanGlass = glassElements
+            .filterKeys { it.isNotBlank() && it.length <= GLASS_ELEMENT_KEY_LIMIT }
+            .mapValues { (_, ov) -> ov.sanitized() }
+            .toMutableMap()
         fun migrateGroup(enabled: Boolean, vararg keys: String) {
             if (!enabled) for (key in keys) {
                 cleanGlass[key] = (cleanGlass[key] ?: GlassElementOverride()).copy(enabled = false)
@@ -1547,8 +1637,9 @@ data class PanelConfig(
             if (theme.isGlass && glassAccentVersion < 1 &&
                 (value == legacy || value == 0xFFB14CFF.toInt() || value == 0xFFC26BFF.toInt())) replacement else value
         return copy(
-            title = UpgradeIdentity.title(title),
-            clockProfiles = clockProfiles.sanitized(),
+            title = UpgradeIdentity.title(title).take(TITLE_LIMIT),
+            font = font?.sanitized(),
+            clockProfiles = cleanProfiles,
             glassAccentVersion = if (theme.isGlass) maxOf(1, glassAccentVersion) else glassAccentVersion.coerceAtLeast(0),
             closeColor = upgradeGlassAccent(closeColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.ACTION) ?: closeColor,
             closeInfoColor = upgradeGlassAccent(closeInfoColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.INFO),
@@ -1556,22 +1647,33 @@ data class PanelConfig(
             mediaVolumeColor = upgradeGlassAccent(mediaVolumeColor, 0xFF9F7AEA.toInt(), com.newrearui.launcher.rear.GlassControlColors.WIDTH),
             lockSliderColor = upgradeGlassAccent(lockSliderColor, 0xFFC26BFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.ACTION),
             portalFrameColor = upgradeGlassAccent(portalFrameColor, 0xFFB14CFF.toInt(), com.newrearui.launcher.rear.GlassControlColors.WIDTH) ?: portalFrameColor,
-            portalApps = portalApps.filter { it.isNotBlank() }.distinct().take(PortalApps.MAX),
+            portalApps = portalApps.filter { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }
+                .distinct().take(PortalApps.MAX),
+            portalConfined = portalConfined.filter { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }.toSet(),
+            mutedNotificationPackages = mutedNotificationPackages
+                .filter { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }.toSet(),
+            privateNotificationPackages = privateNotificationPackages
+                .filter { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }.toSet(),
             mediaCoverRadius = mediaCoverRadius.coerceFiniteIn(0f, 50f, 16f),
             mediaCoverFadePower = mediaCoverFadePower.coerceFiniteIn(0f, 1f, 0.5f),
-            portalRotation = portalRotation.filterKeys { it.isNotBlank() }.filterValues { it in 0..3 },
+            portalRotation = portalRotation
+                .filterKeys { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }
+                .filterValues { it in 0..3 },
             portalDpi = portalDpi
-                .filterKeys { it.isNotBlank() }
+                .filterKeys { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }
                 .mapValues { (_, v) ->
                     v.coerceIn(com.newrearui.launcher.rear.RearDensity.MIN, com.newrearui.launcher.rear.RearDensity.MAX)
                 },
             portalWidth = portalWidth
-                .filterKeys { it.isNotBlank() }
+                .filterKeys { it.isNotBlank() && it.length <= PACKAGE_NAME_LIMIT }
                 .filterValues { it > 0 }
                 .mapValues { (_, v) -> v.coerceAtMost(Panel.WIDTH) },
+            weatherPlace = weatherPlace.take(WEATHER_PLACE_LIMIT),
+            weatherPlaceLabel = weatherPlaceLabel.take(WEATHER_PLACE_LABEL_LIMIT),
             weatherLat = if (coordsOk) weatherLat else null,
             weatherLon = if (coordsOk) weatherLon else null,
             temperatureUnit = cleanUnit,
+            materialYouPreset = materialYouPreset.take(MATERIAL_YOU_PRESET_LIMIT),
             ringLayout = ringLayout.sanitized(),
             art = art.sanitized(),
             backdrop = backdrop.sanitized(),
@@ -1634,8 +1736,8 @@ data class PanelConfig(
             cameraRotation = cameraRotation.coerceFiniteIn(-ELEMENT_ROTATION_MAX, ELEMENT_ROTATION_MAX, 0f),
             shaderScale = shaderScale.coerceFiniteIn(0.2f, 4f, 1.3f),
             bends = bends.copy(
-                scale = bends.scale.coerceFiniteIn(0.1f, 4f, 1f),
-                frequency = bends.frequency.coerceFiniteIn(0.1f, 4f, 1f),
+                scale = bends.scale.coerceFiniteIn(0.1f, 5f, 1f),
+                frequency = bends.frequency.coerceFiniteIn(0.1f, 5f, 1f),
                 bandWidth = bends.bandWidth.coerceFiniteIn(0.5f, 20f, 6f),
             ),
             metal = metal.copy(
@@ -1643,6 +1745,7 @@ data class PanelConfig(
                 distortion = metal.distortion.coerceFiniteIn(0f, 1f, 0.1f),
             ),
             widgets = widgets.sanitized(),
+            fitnessMainScreenFont = fitnessMainScreenFont?.sanitized(),
             glassStyle = glassStyle?.let { g ->
                 g.copy(
                     intensity = g.intensity.coerceFiniteIn(0f, 2f, GlassStyle.DEFAULT.intensity),
@@ -1741,8 +1844,8 @@ data class PanelConfig(
         const val FLIP_TO_PEEK_DEFAULT_SECONDS = 10
 
         fun normalizeFlipToPeekSeconds(seconds: Int): Int {
-            val snapped = ((seconds + 2) / 5) * 5
-            return snapped.coerceIn(5, 30)
+            val clamped = seconds.coerceIn(5, 30)
+            return ((clamped + 2) / 5) * 5
         }
 
         /**
@@ -1778,11 +1881,12 @@ data class PanelConfig(
             }.getOrNull() ?: return DEFAULT
             val recovered = LinkedHashMap<String, JsonElement>(defaults)
             for ((key, value) in fields) {
-                val candidate = (defaults[key] as? JsonObject)?.let { defSub ->
+                val default = defaults[key] ?: continue
+                val candidate = (default as? JsonObject)?.let { defSub ->
                     if (value is JsonObject) mergeJsonDefaults(defSub, value) else value
                 } ?: value
-                val probe = LinkedHashMap(defaults).apply { put(key, candidate) }
-                if (runCatching { json.decodeFromJsonElement(serializer(), JsonObject(probe)) }.isSuccess) {
+                val probe = JsonObject(mapOf(key to candidate))
+                if (runCatching { json.decodeFromJsonElement(serializer(), probe) }.isSuccess) {
                     recovered[key] = candidate
                 }
             }
@@ -1795,13 +1899,21 @@ data class PanelConfig(
         fun decode(raw: String?): PanelConfig =
             if (raw.isNullOrBlank()) DEFAULT
             else try {
-                val normalized = UpgradeIdentity.config(repurpled(raw))
-                val fields = json.parseToJsonElement(normalized) as? JsonObject ?: return DEFAULT
+                val parsed = json.parseToJsonElement(raw) as? JsonObject ?: return DEFAULT
+                // The legacy palette rewrite is a one-time migration. A config this build
+                // wrote carries glassAccentVersion, so a colour the user picked that happens
+                // to equal an old palette entry must survive the round trip.
+                val source = if ("glassAccentVersion" in parsed) raw else repurpled(raw)
+                val normalized = UpgradeIdentity.config(source)
+                val fields = if (source == raw && normalized == source) parsed
+                    else json.parseToJsonElement(normalized) as? JsonObject ?: return DEFAULT
                 val decoded = decodeObjectRecoveringFields(fields)
+                val wasMiuix = decoded.theme == PanelTheme.MIUIX
                 decoded.copy(
                     glassAccentVersion = if ("glassAccentVersion" in fields) decoded.glassAccentVersion else 0,
                     dualGlassOpacityVersion = if ("dualGlassOpacityVersion" in fields) decoded.dualGlassOpacityVersion else 0,
-                    theme = if (decoded.theme == PanelTheme.ORIGINAL) PanelTheme.GLASS else decoded.theme,
+                    theme = if (decoded.theme == PanelTheme.ORIGINAL || wasMiuix) PanelTheme.GLASS else decoded.theme,
+                    glassHyperOsControlCenter = if (wasMiuix && "glassHyperOsControlCenter" !in fields) true else decoded.glassHyperOsControlCenter,
                     backdropKind = if ("backdropKind" !in fields && decoded.backdrop.imagePath == null &&
                         "shader" !in fields && "video" !in fields
                     ) {

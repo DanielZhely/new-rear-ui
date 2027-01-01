@@ -92,10 +92,14 @@ class DisplayWakeLock(private val tag: String) {
 
     fun release() {
         val t = token ?: return
-        token = null
-        val a = api ?: return
+        val a = api
+        if (a == null) {
+            token = null
+            return
+        }
         try {
             a.release.invoke(a.power, t, 0)
+            if (token === t) token = null
         } catch (e: Throwable) {
             val cause = (e as? java.lang.reflect.InvocationTargetException)?.targetException ?: e
             Log.w(TAG, "portal: wake lock release failed (${cause.javaClass.simpleName}: ${cause.message})")

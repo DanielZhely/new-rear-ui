@@ -40,6 +40,8 @@ class ControlCenterPainter(
     var theme: PanelTheme = PanelTheme.GLASS
     /** Whether dynamic glass is active for Control Center when [theme] is [PanelTheme.GLASS]. */
     var glassEnabled: Boolean = true
+    /** In Glass design, paint Control Center in the classic HyperOS style instead of glass. */
+    var hyperOsLook: Boolean = false
     /** Active general glass style. */
     var glassStyle: GlassStyle? = null
     /** Per-element glass toggles & material overrides for each QS tile, Auto button, and brightness slider. */
@@ -50,7 +52,7 @@ class ControlCenterPainter(
     var primaryTile: String = PanelConfig.QUICK_TILE_SILENT
 
     private val surfaceTheme: PanelTheme
-        get() = if (theme.isGlass && !glassEnabled) PanelTheme.MIUIX else theme
+        get() = if (theme.isGlass && (!glassEnabled || hyperOsLook)) PanelTheme.MIUIX else theme
 
     private fun elementSurfaceTheme(key: String): PanelTheme {
         val base = surfaceTheme
@@ -87,23 +89,49 @@ class ControlCenterPainter(
      * for none (the panel never shows one).
      */
     class Look(
-        val level: Float,
-        val figureGrow: Float,
-        val unavailable: Boolean,
-        val auto: Float,
-        val tiles: FloatArray,
-        val reachable: Boolean,
-        val pressed: Int = ControlCenterLayout.NONE,
+        var level: Float,
+        var figureGrow: Float,
+        var unavailable: Boolean,
+        var auto: Float,
+        var tiles: FloatArray,
+        var reachable: Boolean,
+        var pressed: Int = ControlCenterLayout.NONE,
         /** The back is being recorded: the recording tile lit. */
-        val recording: Boolean = false,
+        var recording: Boolean = false,
         /**
          * The back's lock is on (BackLock): Bluetooth, mobile data and Wi-Fi faint and held, as
          * without Shizuku. Silent, the brightness and automatic stay, as on the front's lock screen.
          */
-        val locked: Boolean = false,
+        var locked: Boolean = false,
         /** White strobe intensity (0..1) on the Auto button when brightness drag is blocked. */
-        val autoStrobe: Float = 0f,
-    )
+        var autoStrobe: Float = 0f,
+    ) {
+        /** Fill this look for a new frame, reusing it and its [tiles] array. */
+        internal fun update(
+            level: Float,
+            figureGrow: Float,
+            unavailable: Boolean,
+            auto: Float,
+            tiles: FloatArray,
+            reachable: Boolean,
+            pressed: Int = ControlCenterLayout.NONE,
+            recording: Boolean = false,
+            locked: Boolean = false,
+            autoStrobe: Float = 0f,
+        ): Look {
+            this.level = level
+            this.figureGrow = figureGrow
+            this.unavailable = unavailable
+            this.auto = auto
+            this.tiles = tiles
+            this.reachable = reachable
+            this.pressed = pressed
+            this.recording = recording
+            this.locked = locked
+            this.autoStrobe = autoStrobe
+            return this
+        }
+    }
 
     private val liquid = LiquidCellPainter()
 
@@ -116,6 +144,38 @@ class ControlCenterPainter(
     /** The sun, and every button's body over its pane (CcButton.drawBody), one paint as the panel had. */
     private val sunPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val autoPath = Path()
+
+    private val cellBounds = RectF()
+    private val autoBounds = RectF()
+    private val autoShape = Path()
+    private val tileBounds = Array(ControlCenterLayout.TILES) { RectF() }
+    private val tileCornerRadii = Array(ControlCenterLayout.TILES) { FloatArray(4) }
+    private val tilePathRadii = Array(ControlCenterLayout.TILES) { FloatArray(8) }
+    private val tilePaths = Array(ControlCenterLayout.TILES) { Path() }
+    private val figureOverList = ArrayList<Pair<Path, Float>>(ControlCenterLayout.TILES)
+    private val lockBodyBounds = RectF()
+    private val lockArcBounds = RectF()
+    private var liquidIconScale = 0f
+    private var liquidShowLock = false
+    private var liquidSunOut = 0
+    private var liquidSunIn = 0
+    private val liquidInside: (Canvas, Path) -> Unit = { c, liquidBody ->
+        if (liquidIconScale > 0.01f) {
+            val size = cellBounds.width() * 0.46f * liquidIconScale
+            val cx = cellBounds.centerX()
+            val cy = cellBounds.bottom - cellBounds.width() * 0.62f
+            c.save()
+            c.clipOutPath(liquidBody)
+            if (liquidShowLock) drawLockIcon(c, cx, cy, size, liquidSunOut)
+            else drawSun(c, cx, cy, size, 0f, 1f, liquidSunOut, rayWidth = 0.11f)
+            c.restore()
+            c.save()
+            c.clipPath(liquidBody)
+            if (liquidShowLock) drawLockIcon(c, cx, cy, size, liquidSunIn)
+            else drawSun(c, cx, cy, size, 0f, 1f, liquidSunIn, rayWidth = 0.11f)
+            c.restore()
+        }
+    }
 
     init { applyFace() }
 
@@ -176,13 +236,24 @@ class ControlCenterPainter(
         cell: LiquidCellPainter.Cell, lens: LiquidCellPainter.Lens, nowMs: Long,
         corner: Float, buttonGround: () -> Int,
     ) {
-        val rect = ControlCenterLayout.cellRect(progress, lensRight)
+        val rect = cellBounds
+        ControlCenterLayout.cellRectInto(progress, lensRight, rect)
+        ControlCenterLayout.autoRectInto(progress, lensRight, autoBounds)
+        for (i in 0 until ControlCenterLayout.TILES) {
+            val bounds = tileBounds[i]
+            ControlCenterLayout.tileRectInto(i, progress, lensRight, bounds)
+            fillTileGeometry(i, bounds, corner)
+        }
+        figureOverList.clear()
+        for (i in 0 until ControlCenterLayout.TILES) {
+            figureOverList.add(tilePaths[i] to (if (usable(look, i)) tileOn(look, i) else 0f))
+        }
         val level = look.level
         val st = elementSurfaceTheme(GlassElementKey.QS_BRIGHTNESS)
         val glass = st.isGlass
         // The switches first, so the brightness figure grows out OVER them.
-        drawAutoButton(canvas, ControlCenterLayout.autoRect(progress, lensRight), look, lens, buttonGround)
-        drawQuickTiles(canvas, progress, look, lens, corner, buttonGround)
+        drawAutoButton(canvas, autoBounds, look, lens, buttonGround)
+        drawQuickTiles(canvas, look, lens, buttonGround)
         lens.configureStyle(elementStyle(GlassElementKey.QS_BRIGHTNESS))
         val lockMix = if (look.unavailable) 0f else look.auto.coerceIn(0f, 1f)
         val showLock = !look.unavailable && lockMix >= 0.5f
@@ -193,6 +264,10 @@ class ControlCenterPainter(
         val normalSunIn = if (st.isModernFlat) RearThemeLook.brightnessSunInside(st, palette) else 0xCC000000.toInt()
         val lockIn = if (st.isModernFlat) RearThemeLook.onSurface(st, palette) else 0xE6FFFFFF.toInt()
         val sunIn = if (showLock) lockIn else normalSunIn
+        liquidIconScale = iconScale
+        liquidShowLock = showLock
+        liquidSunOut = sunOut
+        liquidSunIn = sunIn
         liquid.draw(
             canvas, cell, if (glass) heavy else body, nowMs,
             rect.left, rect.top, rect.right, rect.bottom,
@@ -208,50 +283,32 @@ class ControlCenterPainter(
             liquidAlpha = if (glass) Math.round(RearDialView.CHARGE_LIQUID_ALPHA + (130 - RearDialView.CHARGE_LIQUID_ALPHA) * lockMix) else 0xFF,
             rimAlpha = if (glass) RearDialView.CHARGE_RIM_ALPHA else 0xFF,
             // Where it crosses a tile, its colour turns over as far as the tile is on.
-            figureOver = (0 until ControlCenterLayout.TILES).map { i ->
-                val r = ControlCenterLayout.tileRect(i, progress, lensRight)
-                tileShape(i, r, corner) to (if (usable(look, i)) tileOn(look, i) else 0f)
-            },
+            figureOver = figureOverList,
             figure = if (look.unavailable) "Needs Shizuku" else "",
             figureTextSize = if (look.unavailable) 14f else null,
-            inside = { c, liquidBody ->
-                if (iconScale > 0.01f) {
-                    val size = rect.width() * 0.46f * iconScale
-                    val cx = rect.centerX()
-                    val cy = rect.bottom - rect.width() * 0.62f
-                    c.save()
-                    c.clipOutPath(liquidBody)
-                    if (showLock) drawLockIcon(c, cx, cy, size, sunOut)
-                    else drawSun(c, cx, cy, size, 0f, 1f, sunOut, rayWidth = 0.11f)
-                    c.restore()
-                    c.save()
-                    c.clipPath(liquidBody)
-                    if (showLock) drawLockIcon(c, cx, cy, size, sunIn)
-                    else drawSun(c, cx, cy, size, 0f, 1f, sunIn, rayWidth = 0.11f)
-                    c.restore()
-                }
-            },
+            inside = liquidInside,
             still = true,
         )
     }
 
-    private fun tileRadii(i: Int, rect: RectF, corner: Float): FloatArray {
+    private fun fillTileGeometry(i: Int, rect: RectF, corner: Float) {
         val base = minOf(rect.width(), rect.height()) * RearThemeLook.tileCorner(surfaceTheme)
         val screen = (corner - ChargeOverlay.MARGIN).coerceAtLeast(base).coerceAtMost(minOf(rect.width(), rect.height()) / 2f)
         val tr = if (i == 1) screen else base
         val br = if (i == ControlCenterLayout.TILES - 1) screen else base
-        return floatArrayOf(base, tr, br, base)
-    }
-
-    /**
-     * Rounded rectangles — except where a tile meets the screen's own corner, top right and
-     * bottom right, which follow the screen's curve ([corner]) carried inward.
-     */
-    private fun tileShape(i: Int, rect: RectF, corner: Float): Path {
-        val rr = tileRadii(i, rect, corner)
-        return Path().apply {
-            addRoundRect(rect, floatArrayOf(rr[0], rr[0], rr[1], rr[1], rr[2], rr[2], rr[3], rr[3]), Path.Direction.CW)
-        }
+        val radii = tileCornerRadii[i]
+        radii[0] = base
+        radii[1] = tr
+        radii[2] = br
+        radii[3] = base
+        val pathRadii = tilePathRadii[i]
+        pathRadii[0] = base; pathRadii[1] = base
+        pathRadii[2] = tr; pathRadii[3] = tr
+        pathRadii[4] = br; pathRadii[5] = br
+        pathRadii[6] = base; pathRadii[7] = base
+        val shape = tilePaths[i]
+        shape.rewind()
+        shape.addRoundRect(rect, pathRadii, Path.Direction.CW)
     }
 
     /**
@@ -264,12 +321,12 @@ class ControlCenterPainter(
     }
 
     private fun drawQuickTiles(
-        canvas: Canvas, progress: Float, look: Look, lens: LiquidCellPainter.Lens, corner: Float, buttonGround: () -> Int,
+        canvas: Canvas, look: Look, lens: LiquidCellPainter.Lens, buttonGround: () -> Int,
     ) {
         for (i in 0 until ControlCenterLayout.TILES) {
-            val rect = ControlCenterLayout.tileRect(i, progress, lensRight)
-            val radii = tileRadii(i, rect, corner)
-            val shape = tileShape(i, rect, corner)
+            val rect = tileBounds[i]
+            val radii = tileCornerRadii[i]
+            val shape = tilePaths[i]
             val usable = usable(look, i)
             val on = if (usable) tileOn(look, i) else 0f
             drawCcButton(canvas, rect, radii[0], shape, on, lens, buttonGround, tileIndex = i, radii = radii) { c, color ->
@@ -292,19 +349,20 @@ class ControlCenterPainter(
      */
     private fun drawAutoButton(canvas: Canvas, rect: RectF, look: Look, lens: LiquidCellPainter.Lens, buttonGround: () -> Int) {
         val r = rect.width() / 2f
-        val shape = Path().apply { addCircle(rect.centerX(), rect.centerY(), r, Path.Direction.CW) }
+        autoShape.rewind()
+        autoShape.addCircle(rect.centerX(), rect.centerY(), r, Path.Direction.CW)
         val on = when {
             look.unavailable -> 0f
             look.pressed == ControlCenterLayout.AUTO -> PRESSED
             else -> look.auto
         }
-        drawCcButton(canvas, rect, r, shape, on, lens, buttonGround, tileIndex = ControlCenterLayout.AUTO) { c, color ->
+        drawCcButton(canvas, rect, r, autoShape, on, lens, buttonGround, tileIndex = ControlCenterLayout.AUTO) { c, color ->
             drawAutoIcon(c, rect.centerX(), rect.centerY(), r, color)
         }
         if (look.autoStrobe > 0.01f) {
             sunPaint.color = 0x00FFFFFF or (Math.round(look.autoStrobe.coerceIn(0f, 1f) * 210f) shl 24)
             sunPaint.style = Paint.Style.FILL
-            canvas.drawPath(shape, sunPaint)
+            canvas.drawPath(autoShape, sunPaint)
         }
     }
 
@@ -338,9 +396,29 @@ class ControlCenterPainter(
         }
         lens.configureStyle(elementStyle(key))
         val glassy = st.isGlass && lens.pane(canvas, rect, radius, shape, rim = true, radii = radii)
-        val bg = if (glassy) 0 else buttonGround()
+        if (glassy) {
+            // Off is a pane of glass; switched on, the button takes the HyperOS look:
+            // solid white fill with its coloured mark.
+            val tintAlpha = CcButton.glassFill(0x00FFFFFF, on) ushr 24
+            val fillAlpha = Math.round(tintAlpha + (255 - tintAlpha) * on).coerceIn(0, 255)
+            sunPaint.style = Paint.Style.FILL
+            sunPaint.color = 0x00FFFFFF or (fillAlpha shl 24)
+            canvas.drawPath(shape, sunPaint)
+            mark(canvas, blendArgb(CcButton.glassMark(on), RearThemeLook.tileOnInk(PanelTheme.MIUIX, palette, tileIndex), on))
+            return
+        }
         // White, as RGB with no alpha: what "on" fills it with, and ORIGINAL's outline.
-        CcButton.drawBody(canvas, shape, on, 0x00FFFFFF, glassy, bg, sunPaint, mark)
+        CcButton.drawBody(canvas, shape, on, 0x00FFFFFF, false, buttonGround(), sunPaint, mark)
+    }
+
+    /** Blend [a] into [b] by [f], alpha included (RampColor.lerp forces full alpha). */
+    private fun blendArgb(a: Int, b: Int, f: Float): Int {
+        fun ch(shift: Int): Int {
+            val x = (a ushr shift) and 0xFF
+            val y = (b ushr shift) and 0xFF
+            return Math.round(x + (y - x) * f).coerceIn(0, 255)
+        }
+        return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
     }
 
     /**
@@ -363,10 +441,9 @@ class ControlCenterPainter(
         val rIn = h * 0.37f
         autoPath.rewind()
         for (i in 0 until 16) {
-            val angle = Math.toRadians(i * 22.5 - 90.0)
             val rad = if (i % 2 == 0) rOut else rIn
-            val px = cx + (rad * kotlin.math.cos(angle)).toFloat()
-            val py = cy + (rad * kotlin.math.sin(angle)).toFloat()
+            val px = cx + rad * STAR_POINTS[i * 2]
+            val py = cy + rad * STAR_POINTS[i * 2 + 1]
             if (i == 0) autoPath.moveTo(px, py) else autoPath.lineTo(px, py)
         }
         autoPath.close()
@@ -471,7 +548,8 @@ class ControlCenterPainter(
         val bw = size * 0.64f
         val bh = size * 0.48f
         val top = cy - size * 0.04f
-        val bodyRect = RectF(cx - bw / 2f, top, cx + bw / 2f, top + bh)
+        val bodyRect = lockBodyBounds
+        bodyRect.set(cx - bw / 2f, top, cx + bw / 2f, top + bh)
         sunPaint.color = color
         sunPaint.style = Paint.Style.FILL
         canvas.drawRoundRect(bodyRect, size * 0.12f, size * 0.12f, sunPaint)
@@ -483,7 +561,8 @@ class ControlCenterPainter(
         sunPaint.style = Paint.Style.STROKE
         sunPaint.strokeWidth = size * 0.1f
         sunPaint.strokeCap = Paint.Cap.ROUND
-        val arcRect = RectF(shackleLeft, shackleTop, shackleLeft + sw, shackleTop + sh)
+        val arcRect = lockArcBounds
+        arcRect.set(shackleLeft, shackleTop, shackleLeft + sw, shackleTop + sh)
         canvas.drawArc(arcRect, 180f, 180f, false, sunPaint)
         canvas.drawLine(shackleLeft, shackleTop + sh / 2f, shackleLeft, top + size * 0.02f, sunPaint)
         canvas.drawLine(shackleLeft + sw, shackleTop + sh / 2f, shackleLeft + sw, top + size * 0.02f, sunPaint)
@@ -497,6 +576,15 @@ class ControlCenterPainter(
         /** The tiles, in order: what they show, and the name a switch goes out by. */
         val QUICK_ICONS = arrayOf(PanelIcons.SILENT, PanelIcons.BLUETOOTH, PanelIcons.MOBILE_DATA, PanelIcons.WIFI, PanelIcons.SCREENSHOT, PanelIcons.RECORD)
         val QUICK_NAMES = arrayOf("silent", "bluetooth", "data", "wifi")
+
+        /** Unit vectors of the Auto icon's 16-point starburst, precomputed for the draw path. */
+        private val STAR_POINTS = FloatArray(32).also { points ->
+            for (i in 0 until 16) {
+                val angle = Math.toRadians(i * 22.5 - 90.0)
+                points[i * 2] = kotlin.math.cos(angle).toFloat()
+                points[i * 2 + 1] = kotlin.math.sin(angle).toFloat()
+            }
+        }
 
         private const val STROBE_CYCLE_MS = 360L
         private const val STROBE_COUNT = 2

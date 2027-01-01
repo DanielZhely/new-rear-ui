@@ -118,7 +118,10 @@ object VideoEditor {
         val lifecycle = (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle
         val destroyObserver = object : androidx.lifecycle.DefaultLifecycleObserver {
             override fun onDestroy(owner: androidx.lifecycle.LifecycleOwner) {
-                if (exporting) export.cancel()
+                if (exporting) {
+                    exporting = false
+                    export.cancel()
+                }
                 frame.release()
                 if (dialog.isShowing) runCatching { dialog.dismiss() }
                 owner.lifecycle.removeObserver(this)
@@ -131,7 +134,10 @@ object VideoEditor {
             .setPositiveButton("Use it", null)
             .setOnDismissListener {
                 lifecycle?.removeObserver(destroyObserver)
-                if (exporting) export.cancel()
+                if (exporting) {
+                    exporting = false
+                    export.cancel()
+                }
                 frame.release()
             })
         lifecycle?.addObserver(destroyObserver)

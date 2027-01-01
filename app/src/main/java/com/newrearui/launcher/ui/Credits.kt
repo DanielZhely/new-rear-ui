@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.LinearLayout
+import android.widget.Toast
 
 /**
  * The people who helped, behind the button at the bottom of the settings screen.
@@ -30,7 +31,8 @@ object Credits {
         }
         for (person in PEOPLE) {
             SettingsRows.navigation(box, person.name, link = true) {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(person.url)))
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(person.url))) }
+                    .onFailure { Toast.makeText(context, "Could not open ${person.url}", Toast.LENGTH_LONG).show() }
             }
             SettingsRows.note(box, person.why)
         }

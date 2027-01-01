@@ -33,7 +33,7 @@ object NoRestrictList {
     fun step(raw: String?, ours: List<String>, guest: String?): Step {
         val now = parse(raw)
         val off = ours.filter { it != guest }
-        val on = guest?.takeIf { it !in now }
+        val on = guest?.takeIf { it !in now && it !in ours }
         val next = now.filter { it !in off } + listOfNotNull(on)
         val stillOurs = ours.filter { it == guest && it in now } + listOfNotNull(on)
         return Step(if (next == now) null else next.joinToString(", "), stillOurs)

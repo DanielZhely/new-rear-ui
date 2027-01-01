@@ -2,6 +2,9 @@ package com.newrearui.launcher.rear
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import com.newrearui.launcher.data.GlassElementOverride
 import com.newrearui.launcher.data.GlassStyle
 import com.newrearui.launcher.data.MaterialYouPalette
@@ -88,6 +91,12 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     @Volatile private var textInk: Int = 0xFFFFFFFF.toInt()
     @Volatile private var appNameInk: Int = 0xFFFFFFFF.toInt()
     @Volatile private var face: PanelType.Face = face
+    /** True while closing an app: drawer sits static at resting open layout/dim/blur while [position] drives [onProgress]. */
+    @Volatile private var staticArrival = false
+    /** Progressive Gaussian blur (0..1) applied to the drawer's icons/elements while an app opens over it. */
+    @Volatile private var contentBlurAmount = 0f
+    /** App indices hidden in the drawer while their icons are morphing open or closed. */
+    @Volatile private var hiddenAppIndices: Set<Int> = emptySet()
 
     /** Where the frame being drawn stands, read once per frame ([Drawing.frame]). Render thread only. */
     private var frameAt = 0f
@@ -115,6 +124,9 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     /** The sheet and its blocker are on the rear: see ShellOverlay.up. */
     val up: Boolean get() = overlay.up
 
+    /** True once the current sheet session has posted its first drawn frame to SurfaceFlinger. */
+    val firstFrameDrawn: Boolean get() = overlay.firstFrameDrawn
+
     /**
      * Shows the sheet at [positionStart] — the blocker and the layer up, the render thread
      * started, before returning, so true means they are up. False when it cannot: then there
@@ -140,6 +152,40 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         previewFrom = 0f
         sliderDrag = null
         position = 0f
+        staticArrival = false
+        contentBlurAmount = 0f
+        hiddenAppIndices = emptySet()
+    }
+
+    /** Hide a specific app's resting icon while it is actively morphing open/closed (-1 to show all). */
+    fun hiddenApp(index: Int) {
+        val next = if (index < 0) emptySet() else setOf(index)
+        if (hiddenAppIndices == next) return
+        hiddenAppIndices = next
+        overlay.changed()
+    }
+
+    /** Hide multiple app icons simultaneously (e.g. during rapid Vivo-style multi-tap switching). */
+    fun hiddenApps(indices: Set<Int>) {
+        val copy = if (indices.isEmpty()) emptySet() else indices.toSet()
+        if (hiddenAppIndices == copy) return
+        hiddenAppIndices = copy
+        overlay.changed()
+    }
+
+    /** Keep the drawer static at resting open state while closing an app above it. */
+    fun staticArrival(on: Boolean) {
+        if (staticArrival == on) return
+        staticArrival = on
+        overlay.changed()
+    }
+
+    /** Progressively blur and gently recede the drawer's elements (0..1) behind an opening app. */
+    fun contentBlur(amount: Float) {
+        val next = amount.coerceIn(0f, 1f)
+        if (kotlin.math.abs(next - contentBlurAmount) < 0.012f && next != 0f && next != 1f) return
+        contentBlurAmount = next
+        overlay.changed()
     }
 
     /** Where it stands on its axis: 0 shut, PortalSheet.OPEN open, past it scrolled to the slider. */
@@ -282,7 +328,8 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
 
     /** The pinned apps, in grid order. Their icons are decoded here, on the caller's thread. */
     fun apps(snapshot: PortalAppsSnapshot) {
-        apps = Apps(snapshot, List(snapshot.size) { snapshot.icon(it) })
+        val visible = snapshot.visibleCount
+        apps = Apps(snapshot, List(visible) { snapshot.icon(it) })
         overlay.changed()
     }
 
@@ -370,6 +417,8 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
     private companion object {
         /** The width's preview fading in or out. */
         const val PREVIEW_FADE_MS = 220L
+        /** Peak Gaussian blur radius (in panel units) applied to drawer elements while an app opens. */
+        const val OPEN_CONTENT_BLUR_MAX = 26f
     }
 
     /**
@@ -388,6 +437,10 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             frameAt = shownAt.to(position, now)
             return PortalSheet.progress(frameAt)
         }
+
+        override fun dimProgress(): Float = if (staticArrival) 1f else -1f
+
+        override fun blurProgress(): Float = if (staticArrival) 1f else -1f
 
         override fun painter(): ShellOverlay.Painter {
             val r = Renderer()
@@ -411,6 +464,8 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
         /** The last layout and what it was made for, so a frame does not lay the sheet out again. */
         private var laid: PortalSheet.Layout? = null
         private var laidFor: LayoutKey? = null
+        private val blurNode = RenderNode("portal-sheet-open-blur")
+        private var lastBlurRadius = 0f
 
         init {
             sheetPainter.aspect = rear.fitY / rear.fitX
@@ -430,9 +485,10 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             val a = apps
             val onTop = guestOnTop
             frameLook = look
-            val key = LayoutKey(grid, a.snapshot.size, a.snapshot.pinnedCount, onTop)
+            val key = LayoutKey(grid, a.snapshot.visibleCount, a.snapshot.pinnedCount, onTop)
             val layout = laid?.takeIf { laidFor == key } ?: PortalSheet.layout(key.grid, key.count, key.onTop, rear.cutoutUnits, key.pinned).also { laid = it; laidFor = key }
             val p = PortalSheet.progress(at)
+            val drawP = if (staticArrival) 1f else p
             val slider = if (onTop != null) {
                 val own = guestPkg?.let { dpiValues[it] }
                 val dragged = sliderDrag
@@ -463,6 +519,7 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             sheetPainter.face = face
             sheetPainter.dome = domePose.takeIf { domeOn }
             sheetPainter.domeScale = domeScale
+            sheetPainter.hiddenApps = hiddenAppIndices
             // The lock fading out over what it gated, fading in (unlockFade).
             val fading = fadingLock
             val fadeT = if (fading == null) 1f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / fading.unlockDuration.toFloat()).coerceIn(0f, 1f)
@@ -473,21 +530,55 @@ class ShellSheet(layerStack: Int, private val rear: RearGeometry, face: PanelTyp
             val shown = if (bare) 0f else if (fading == null) 1f else ((fadeT - PortalSheetPainter.UNLOCK_GOING) / (1f - PortalSheetPainter.UNLOCK_GOING)).coerceIn(0f, 1f)
             val inLayer = if (bare || (fading != null && fadeT < 1f)) canvas.saveLayerAlpha(0f, 0f, com.newrearui.launcher.Panel.WIDTH.toFloat(), com.newrearui.launcher.Panel.HEIGHT.toFloat(), (255 * shown).toInt()) else -1
             val currentLock = lockLook
-            sheetPainter.draw(
-                canvas, p, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
-                guestOnTop = onTop ?: false, pressed = pressed,
-                guestIcon = guestIcon, slider = slider, names = names, width = width,
-                rotation = guestPkg?.let { rotationValues[it] } ?: 0,
-                keepRight = keepRight, keepRightHidden = keepRightHidden,
-                lock = currentLock?.let { l -> if (pressed >= PortalSheetPainter.PRESS_KEY) l.pressing(pressed - PortalSheetPainter.PRESS_KEY) else l },
-                keypad = keypad, grid = dots,
-                keyboard = currentLock?.takeIf { it.kind == BackLock.Kind.PASSWORD && it.facePrompt == null }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
-            )
+            val openBlur = contentBlurAmount
+            val useContentBlur = openBlur > 0.005f &&
+                canvas is android.graphics.RecordingCanvas &&
+                android.os.Build.VERSION.SDK_INT >= 31
+            val drawContent: (Canvas) -> Unit = { targetCanvas ->
+                sheetPainter.draw(
+                    targetCanvas, drawP, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
+                    guestOnTop = onTop ?: false, pressed = pressed,
+                    guestIcon = guestIcon, slider = slider, names = names, width = width,
+                    rotation = guestPkg?.let { rotationValues[it] } ?: 0,
+                    keepRight = keepRight, keepRightHidden = keepRightHidden,
+                    lock = currentLock?.let { l -> if (pressed >= PortalSheetPainter.PRESS_KEY) l.pressing(pressed - PortalSheetPainter.PRESS_KEY) else l },
+                    keypad = keypad, grid = dots,
+                    keyboard = currentLock?.takeIf { it.kind == BackLock.Kind.PASSWORD && it.facePrompt == null }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
+                )
+            }
+            if (useContentBlur) {
+                val radius = (OPEN_CONTENT_BLUR_MAX * openBlur).coerceAtLeast(0.5f)
+                blurNode.setPosition(0, 0, com.newrearui.launcher.Panel.WIDTH, com.newrearui.launcher.Panel.HEIGHT)
+                val inner = blurNode.beginRecording(com.newrearui.launcher.Panel.WIDTH, com.newrearui.launcher.Panel.HEIGHT)
+                try {
+                    drawContent(inner)
+                } finally {
+                    blurNode.endRecording()
+                }
+                if (kotlin.math.abs(radius - lastBlurRadius) >= 0.25f) {
+                    blurNode.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP))
+                    lastBlurRadius = radius
+                }
+                val recede = 1f - 0.045f * openBlur
+                val saved = canvas.save()
+                try {
+                    canvas.scale(recede, recede, com.newrearui.launcher.Panel.WIDTH * 0.5f, com.newrearui.launcher.Panel.HEIGHT * 0.5f)
+                    canvas.drawRenderNode(blurNode)
+                } finally {
+                    canvas.restoreToCount(saved)
+                }
+            } else {
+                if (lastBlurRadius > 0f) {
+                    blurNode.setRenderEffect(null)
+                    lastBlurRadius = 0f
+                }
+                drawContent(canvas)
+            }
             if (inLayer >= 0) canvas.restoreToCount(inLayer)
             // The lock leaving, over it: its glass run together into a pill, the tick, and gone.
             if (fading != null && fadeT < 1f) {
                 sheetPainter.draw(
-                    canvas, p, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
+                    canvas, drawP, PortalSheet.scroll(at), layout, page, a.icons, a.snapshot.labels,
                     guestOnTop = onTop ?: false, lock = fading.unlocking(fadeT), keypad = keypad, grid = dots,
                     keyboard = fading.takeIf { it.kind == BackLock.Kind.PASSWORD }?.let { keyboards.getOrPut(it.page) { PortalSheet.keyboard(rear.cutoutUnits, it.page) } },
                 )

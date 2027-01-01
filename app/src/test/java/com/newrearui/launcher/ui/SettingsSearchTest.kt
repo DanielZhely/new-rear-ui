@@ -132,4 +132,16 @@ class SettingsSearchTest {
 
         assertTrue(SettingsSearch.ENTRIES.none { it.id == "live_activities" || it.id == "charge_wattage" })
     }
+
+    @Test fun `setup checklist and troubleshooting reset are discoverable on Status tab`() {
+        val reset = SettingsSearch.search("reset all settings").first().entry
+        assertEquals("reset_troubleshoot", reset.id)
+        assertEquals(SettingsSearch.TAB_STATUS, reset.tab)
+        assertEquals("status_tools", reset.sectionKey)
+
+        val setup = SettingsSearch.search("setup permissions checklist").first().entry
+        assertEquals("setup_perms", setup.id)
+        assertEquals(SettingsSearch.TAB_STATUS, setup.tab)
+        assertEquals("status_tools", setup.sectionKey)
+    }
 }

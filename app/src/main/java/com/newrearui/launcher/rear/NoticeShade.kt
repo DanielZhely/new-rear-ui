@@ -88,6 +88,13 @@ class NoticeShade(private val left: Float) {
     private var sideDir = 0f
     private var sideIn = false
 
+    /** A drag or settle takes over: an in-flight slide must not override it when it ends. */
+    private fun cancelSide() {
+        sideAt = 0L
+        sideDir = 0f
+        sideIn = false
+    }
+
     /** The list as the app has it now. A row on its way out stays where it was until it has gone. */
     fun items(next: List<Item>) {
         val out = items.withIndex().filter { it.value.key in leaving }
@@ -111,6 +118,7 @@ class NoticeShade(private val left: Float) {
     private fun shownClosing(now: Long): Float = closing
 
     fun beginPull(downY: Float, y: Float, now: Long) {
+        cancelSide()
         pulling = true
         pullFrom = downY
         pullAt = y
@@ -118,10 +126,15 @@ class NoticeShade(private val left: Float) {
         motionSpring.snap(ControlCenter.progress(false, y - downY), now)
         pullSpeed.start(y, now)
         settleTo = 0f
+        settleAt = 0L
         scroll = 0f
         flinging = false
         closing = 0f
         closeChase.reset()
+        springKey = null
+        swipeKey = null
+        swipeDx = 0f
+        finger = Finger.NONE
     }
 
     fun movePull(y: Float, now: Long) {
@@ -145,13 +158,14 @@ class NoticeShade(private val left: Float) {
     fun close(now: Long): List<Effect> = settle(progress(now), false, now)
 
     fun reset() {
+        cancelSide()
         pulling = false
-        settleFrom = 0f; settleTo = 0f; settleAt = 0L; sideAt = 0L
+        settleFrom = 0f; settleTo = 0f; settleAt = 0L; settleVelocity = 0f
         motionSpring.snap(0f, 0L)
         scroll = 0f; flinging = false; closing = 0f; closeChase.reset()
         finger = Finger.NONE
         fromBottom = false; closeAllowed = false
-        fingerRow = null; swipeKey = null; swipeDx = 0f; springKey = null
+        fingerRow = null; swipeKey = null; swipeDx = 0f; springKey = null; springAt = 0L
         onClear = false; clearedAt = 0L
         items = items.filter { it.key !in leaving }
         leaving.clear()
@@ -161,6 +175,7 @@ class NoticeShade(private val left: Float) {
     private var settleMs = SETTLE_MS
 
     private fun settle(from: Float, open: Boolean, now: Long, velocity: Float = 0f): List<Effect> {
+        cancelSide()
         settleFrom = from
         settleTo = if (open) 1f else 0f
         settleAt = now
@@ -292,10 +307,14 @@ class NoticeShade(private val left: Float) {
             (springKey != null && now - springAt < SPRING_MS)
 
     fun fingerDown(x: Float, y: Float, now: Long) {
+        cancelSide()
+        closing = 0f
+        swipeKey = null
+        swipeDx = 0f
         currentScroll(now)
         flinging = false
         finger = Finger.UNDECIDED
-        closeChase.snap(closing, now)
+        closeChase.snap(0f, now)
         downX = x; downY = y; lastX = x; lastY = y; lastMs = now
         verticalSpeed.start(y, now)
         onClear = clear(now)?.let { c ->
@@ -436,13 +455,34 @@ class NoticeShade(private val left: Float) {
      * so the rows under it rise as the finger takes it and go on rising as it flies.
      */
     fun rows(now: Long, visibleOnly: Boolean = false): List<Row> {
-        leaving.entries.removeAll { (key, l) ->
-            (now - l.atMs >= (if (l.up) RISE_MS else FLY_MS)).also { gone -> if (gone) items = items.filter { it.key != key } }
+        if (leaving.isNotEmpty()) {
+            var gone: ArrayList<String>? = null
+            val entries = leaving.entries.iterator()
+            while (entries.hasNext()) {
+                val entry = entries.next()
+                val l = entry.value
+                if (now - l.atMs >= (if (l.up) RISE_MS else FLY_MS)) {
+                    entries.remove()
+                    val g = gone ?: ArrayList<String>().also { gone = it }
+                    g.add(entry.key)
+                }
+            }
+            val g = gone
+            if (g != null) {
+                val kept = ArrayList<Item>(items.size)
+                for (i in items.indices) {
+                    val item = items[i]
+                    if (item.key !in g) kept.add(item)
+                }
+                items = kept
+            }
         }
         val out = ArrayList<Row>(if (visibleOnly) 7 else items.size)
         var y = TOP - currentScroll(now)
-        for ((index, item) in items.withIndex()) {
-            val visible = !visibleOnly || (y < Panel.HEIGHT + 200f && y + ROW_H > -200f)
+        for (index in items.indices) {
+            if (visibleOnly && y >= Panel.HEIGHT + 200f) break
+            val item = items[index]
+            val visible = !visibleOnly || y + ROW_H > -200f
             val l = leaving[item.key]
             val dx = rowDx(item.key, now)
             if (l != null && l.up) {
@@ -490,7 +530,14 @@ class NoticeShade(private val left: Float) {
      */
     fun clear(now: Long): Clear? {
         val fade = if (clearedAt == 0L) 1f else 1f - ((now - clearedAt).toFloat() / CLEAR_FADE_MS).coerceIn(0f, 1f)
-        if (fade <= 0f || items.none { it.key !in leaving || clearedAt != 0L }) return null
+        if (fade <= 0f) return null
+        var any = clearedAt != 0L && items.isNotEmpty()
+        if (!any && clearedAt == 0L) {
+            for (i in items.indices) {
+                if (items[i].key !in leaving) { any = true; break }
+            }
+        }
+        if (!any) return null
         val top = Panel.HEIGHT - BOTTOM - CLEAR_D
         return Clear((rowLeft + RIGHT) / 2f, top + CLEAR_D / 2f, CLEAR_D, fade)
     }
@@ -521,7 +568,8 @@ class NoticeShade(private val left: Float) {
 
     private fun maxScroll(now: Long? = null): Float {
         var height = 0f
-        for (item in items) {
+        for (i in items.indices) {
+            val item = items[i]
             val scale = if (now == null || leaving[item.key]?.up == true) 1f
                 else 1f - (abs(rowDx(item.key, now)) / travel).coerceIn(0f, 1f)
             height += (ROW_H + GAP) * scale

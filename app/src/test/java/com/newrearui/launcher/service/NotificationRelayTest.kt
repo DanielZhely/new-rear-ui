@@ -2,20 +2,35 @@ package com.newrearui.launcher.service
 
 import android.app.Application
 import android.app.Notification
+import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.newrearui.launcher.data.PanelConfig
 import com.newrearui.launcher.rear.RearActivity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowNotificationListenerService
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], shadows = [NotificationRelayTest.NullSnapshotShadow::class])
 class NotificationRelayTest {
+
+    /** A listener that has lost its binding cannot answer — different from an empty shade. */
+    @Implements(NotificationListenerService::class)
+    class NullSnapshotShadow : ShadowNotificationListenerService() {
+        @Implementation
+        public override fun getActiveNotifications(
+            keys: Array<String>?,
+            trim: Int,
+        ): Array<StatusBarNotification>? = throw SecurityException("listener not connected")
+    }
     private fun relay() = Robolectric.buildService(NotificationRelay::class.java).create().get()
 
     @Test fun `a stopwatch with a pause action is not a countdown`() {
@@ -100,5 +115,40 @@ class NotificationRelayTest {
         assertEquals(null, parse("1:60:00"))
         assertEquals(null, parse("10:99"))
         assertEquals(null, parse("5:04:077"))
+    }
+
+    @Test fun `unavailable notification snapshot keeps the clock cards while an empty one clears them`() {
+        val service = relay()
+        val app = service.applicationContext as Application
+        val shadow = shadowOf(app)
+        shadow.broadcastIntents.clear()
+        // The default-argument call path: with no explicit snapshot, a listener that cannot
+        // answer must not be read as "the shade is empty".
+        for (name in listOf("syncExternalClockTimer", "syncExternalClockAlarm")) {
+            val default = NotificationRelay::class.java.declaredMethods
+                .first { it.name == "$name\$default" }.apply { isAccessible = true }
+            default.invoke(null, service, null, 1, null)
+        }
+        assertTrue(
+            "an unavailable snapshot published a clock state: " +
+                shadow.broadcastIntents.map { it.action },
+            shadow.broadcastIntents.none {
+                it.action == RearActivity.ACTION_EXTERNAL_TIMER || it.action == RearActivity.ACTION_EXTERNAL_ALARM
+            },
+        )
+        // An explicit empty list is a real empty shade, and still clears both cards.
+        for (name in listOf("syncExternalClockTimer", "syncExternalClockAlarm")) {
+            NotificationRelay::class.java.getDeclaredMethod(name, List::class.java)
+                .apply { isAccessible = true }.invoke(service, emptyList<StatusBarNotification>())
+        }
+        val sent = shadow.broadcastIntents
+        assertTrue(sent.any {
+            it.action == RearActivity.ACTION_EXTERNAL_TIMER &&
+                !it.getBooleanExtra(RearActivity.EXTRA_TIMER_ACTIVE, true)
+        })
+        assertTrue(sent.any {
+            it.action == RearActivity.ACTION_EXTERNAL_ALARM &&
+                !it.getBooleanExtra(RearActivity.EXTRA_ALARM_ACTIVE, true)
+        })
     }
 }

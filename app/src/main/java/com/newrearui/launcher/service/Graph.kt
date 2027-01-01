@@ -53,6 +53,27 @@ class Graph private constructor(context: Context) {
             }
             if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
         }
+        // An app pinned or unpinned on the back's quick-app sidebar: the same edit the front's
+        // picker makes, so the front's list and the sidebar agree.
+        b.onPortalPinned = { pkg, pinned ->
+            val next = ConfigStore(appContext).update { config ->
+                val apps = com.newrearui.launcher.data.PortalApps.pinned(config.portalApps, pkg, pinned)
+                if (apps == config.portalApps) {
+                    config
+                } else if (pinned) {
+                    config.copy(portalApps = apps)
+                } else {
+                    config.copy(
+                        portalApps = apps,
+                        portalDpi = config.portalDpi - pkg,
+                        portalRotation = config.portalRotation - pkg,
+                        portalWidth = config.portalWidth - pkg,
+                        portalConfined = config.portalConfined - pkg,
+                    )
+                }
+            }
+            if (!b.calibrating) b.update(WeatherPoll.payload(repository.state.value, next))
+        }
         // The sheet opened on the back: the Portal tab's last step ticks. The front's alone —
         // nothing on the back reads it, so no payload goes.
         b.onPortalOpened = {

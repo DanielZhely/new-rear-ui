@@ -1,6 +1,7 @@
 package com.newrearui.launcher.data
 
 import android.os.Build
+import java.util.Locale
 
 enum class XiaomiRearModel(val displayName: String) {
     XIAOMI_17_PRO("Xiaomi 17 Pro"),
@@ -62,7 +63,7 @@ object XiaomiDevice {
         device: String,
         product: String = "",
     ): XiaomiRearModel {
-        val names = (marketNames + model).map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val names = (marketNames + model).map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
         for (name in names) {
             when {
                 "18 pro max" in name -> return XiaomiRearModel.XIAOMI_18_PRO_MAX
@@ -72,7 +73,7 @@ object XiaomiDevice {
             }
         }
 
-        val upperModel = model.trim().uppercase()
+        val upperModel = model.trim().uppercase(Locale.ROOT)
         when {
             upperModel.startsWith("2611FPNFA") -> return XiaomiRearModel.XIAOMI_18_PRO_MAX
             upperModel.startsWith("2609BPN61") -> return XiaomiRearModel.XIAOMI_18_PRO
@@ -80,7 +81,7 @@ object XiaomiDevice {
             upperModel.startsWith("25098PN5A") -> return XiaomiRearModel.XIAOMI_17_PRO
         }
 
-        val codenames = listOf(device, product).map { it.trim().lowercase() }
+        val codenames = listOf(device, product).map { it.trim().lowercase(Locale.ROOT) }
         for (code in codenames) {
             when {
                 code == "madrid" || code.startsWith("madrid_") -> return XiaomiRearModel.XIAOMI_18_PRO_MAX

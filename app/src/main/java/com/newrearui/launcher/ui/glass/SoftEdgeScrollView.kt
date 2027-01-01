@@ -93,8 +93,8 @@ open class SoftEdgeScrollView(context: Context) : ScrollView(context) {
         val t = (top / hf).coerceIn(0f, 1f)
         val b = (1f - bottom / hf).coerceIn(t, 1f)
         val mid = (t + b) / 2f
-        val tHalf = (t * HALF).coerceIn(0.0001f, maxOf(0.0001f, t))
-        val bHalf = (1f - (1f - b) * HALF).coerceIn(b, 0.9999f)
+        val tHalf = (t * HALF).coerceIn(minOf(0.0001f, t), maxOf(0.0001f, t))
+        val bHalf = (1f - (1f - b) * HALF).coerceIn(b, maxOf(b, 0.9999f))
         sharpMaskShader = LinearGradient(
             0f, 0f, 0f, hf,
             intArrayOf(CLEAR, WHOLE, WHOLE, CLEAR),

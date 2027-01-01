@@ -3,9 +3,12 @@ package com.newrearui.launcher.service
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.core.graphics.drawable.toBitmap
+import com.newrearui.launcher.data.ConfigStore
+import com.newrearui.launcher.data.PanelConfig
 import com.newrearui.launcher.rear.NoticeShade
 import com.newrearui.launcher.rear.ShellNotices
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * The notifications the shell's list over a guest shows (ShellNotices), kept in the app's process
@@ -15,9 +18,35 @@ import java.io.ByteArrayOutputStream
 object BackNotices {
     private const val MAX = 12
 
+    private class CachedConfig(val raw: String?, val config: PanelConfig)
+    private val configLock = Any()
+    @Volatile private var configCache: CachedConfig? = null
+    private var configWatch: (() -> Unit)? = null
+
+    /** Cached config, invalidated whenever the stored blob is written. */
+    internal fun cachedConfig(context: Context): PanelConfig {
+        val store = ConfigStore(context)
+        val now = store.raw()
+        configCache?.let { hit ->
+            if (hit.raw === now || hit.raw == now) return hit.config
+        }
+        synchronized(configLock) {
+            val currentRaw = store.raw()
+            configCache?.let { hit ->
+                if (hit.raw === currentRaw || hit.raw == currentRaw) return hit.config
+            }
+            if (configWatch == null) {
+                configWatch = store.listen { configCache = null }
+            }
+            val loaded = PanelConfig.decode(currentRaw)
+            configCache = CachedConfig(currentRaw, loaded)
+            return loaded
+        }
+    }
+
     /** The most kept: [MAX], or with Match the front notifications on as many as the panel keeps then (RearDialView.HISTORY_MATCHED_MAX). */
     private fun most(context: Context): Int =
-        if (com.newrearui.launcher.data.ConfigStore(context).load().matchFrontNotifications) com.newrearui.launcher.rear.RearDialView.HISTORY_MATCHED_MAX else MAX
+        if (cachedConfig(context).matchFrontNotifications) com.newrearui.launcher.rear.RearDialView.HISTORY_MATCHED_MAX else MAX
     private const val ICON_PX = 96
     private const val MAX_TOTAL_ICON_BYTES = 200 * 1024
 
@@ -27,6 +56,10 @@ object BackNotices {
     @Synchronized
     fun keys(): List<String> = items.map { it.key }
     private val icons = HashMap<String, ByteArray>()
+    private val pendingIcons = HashSet<String>()
+    private val iconWorker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "back-notices-icons").apply { isDaemon = true }
+    }
 
     /**
      * The panel's list, whole: the one list there is. What the relay has handed over since is only
@@ -37,26 +70,73 @@ object BackNotices {
         val capped = next.take(most(context))
         if (capped == items) return
         items = capped
-        for (item in items) loadIcon(context, item.pkg)
+        iconsReady(context, capped.mapTo(LinkedHashSet()) { it.pkg })
         send(context, "")
     }
 
-    private fun loadIcon(context: Context, pkg: String) {
+    private fun encodeIcon(context: Context, pkg: String): ByteArray? = runCatching {
+        val drawable = context.packageManager.getApplicationIcon(pkg)
+        val borrowed = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        val bmp = drawable.toBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+        try {
+            val format = if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
+            ByteArrayOutputStream().also { bmp.compress(format, 75, it) }.toByteArray()
+        } finally {
+            if (bmp !== borrowed) bmp.recycle()
+        }
+    }.getOrNull()
+
+    private fun storeIconLocked(pkg: String, bytes: ByteArray) {
         if (pkg in icons) return
         if (icons.size >= 32) {
             val active = items.mapTo(HashSet()) { it.pkg }
-            icons.keys.retainAll(active)
-            if (icons.size >= 32) icons.clear()
+            icons.keys.removeAll { it !in active }
         }
-        runCatching {
-            val drawable = context.packageManager.getApplicationIcon(pkg)
-            val borrowed = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-            val bmp = drawable.toBitmap(ICON_PX, ICON_PX, Bitmap.Config.ARGB_8888)
+        icons[pkg] = bytes
+    }
+
+    private fun loadIcon(context: Context, pkg: String) {
+        synchronized(this) { if (pkg in icons) return }
+        val encoded = encodeIcon(context, pkg) ?: return
+        synchronized(this) { storeIconLocked(pkg, encoded) }
+    }
+
+    private fun iconsReady(context: Context, pkgs: Collection<String>) {
+        val missing = pkgs.filter { it !in icons && it !in pendingIcons }
+        if (missing.isEmpty()) return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            scheduleIcons(context, missing)
+            return
+        }
+        for (pkg in missing) loadIcon(context, pkg)
+    }
+
+    private fun scheduleIcons(context: Context, pkgs: Collection<String>) {
+        val appContext = context.applicationContext
+        val lock = this
+        for (pkg in pkgs) {
+            if (pkg in icons || pkg in pendingIcons) continue
+            pendingIcons += pkg
             try {
-                val format = if (android.os.Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY else @Suppress("DEPRECATION") Bitmap.CompressFormat.WEBP
-                icons[pkg] = ByteArrayOutputStream().also { bmp.compress(format, 75, it) }.toByteArray()
-            } finally {
-                if (bmp !== borrowed) bmp.recycle()
+                iconWorker.execute {
+                    val encoded = encodeIcon(appContext, pkg)
+                    val stored = synchronized(lock) {
+                        pendingIcons.remove(pkg)
+                        if (encoded != null && pkg !in icons) {
+                            storeIconLocked(pkg, encoded)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (stored) {
+                        synchronized(lock) {
+                            if (items.any { it.pkg == pkg }) send(appContext, "")
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                pendingIcons.remove(pkg)
             }
         }
     }
@@ -71,7 +151,7 @@ object BackNotices {
     @Synchronized
     fun posted(context: Context, item: NoticeShade.Item, quiet: Boolean = false) {
         items = (listOf(item) + items.filter { it.key != item.key }).take(most(context))
-        loadIcon(context, item.pkg)
+        iconsReady(context, listOf(item.pkg))
         send(context, if (quiet) "" else item.key)
     }
 

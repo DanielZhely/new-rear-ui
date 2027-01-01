@@ -209,9 +209,10 @@ class RecordPill(private val layerStack: Int, private val rear: RearGeometry) {
         } catch (_: InterruptedException) {
         } finally {
             surface.release()
+            // Faded out, interrupted, or a frame failed to acquire a canvas: whichever way
+            // the thread ends, its layers and blocker must not outlive it.
+            synchronized(this) { if (thread === Thread.currentThread()) drop() }
         }
-        // Faded out (not interrupted by drop, which has already taken them): the layers go.
-        if (hidingAt != 0L) synchronized(this) { if (thread === Thread.currentThread()) drop() }
     }
 
     private fun skipScreenshot(t: SurfaceControl.Transaction, sc: SurfaceControl) {

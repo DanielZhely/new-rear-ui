@@ -82,9 +82,10 @@ class SheetMotionTest {
 
     @Test fun `open with a guest, a swipe up scrolls on to the slider`() {
         val m = restingAt(OPEN)
-        // Past halfway to the strip (the slider's, the width's and the switch's rows), slowly.
-        m.grab(400f, 20_000); m.drag(330f, 20_400); m.drag(250f, 20_800)
-        assertEquals(REVEALED, m.release(250f, 21_000), 0f)
+        // Past halfway to the strip (the slider's, the width's, the switch's and the rotation's rows), slowly.
+        val up = 400f - STRIP * 0.65f
+        m.grab(400f, 20_000); m.drag(400f - STRIP * 0.32f, 20_400); m.drag(up, 20_800)
+        assertEquals(REVEALED, m.release(up, 21_000), 0f)
     }
 
     @Test fun `opening the extra DPI controls preserves the full smooth settle`() {
@@ -106,8 +107,8 @@ class SheetMotionTest {
     @Test fun `at the slider a swipe down scrolls back and stops open, however far it goes`() {
         val m = restingAt(REVEALED)
         m.grab(200f, 20_000)
-        assertEquals(OPEN, m.drag(500f, 20_400), 0f)
-        assertEquals(OPEN, m.release(500f, 20_800), 0f)
+        assertEquals(OPEN, m.drag(200f + STRIP + 40f, 20_400), 0f)
+        assertEquals(OPEN, m.release(200f + STRIP + 40f, 20_800), 0f)
     }
 
     @Test fun `a fling down from the slider goes back open, not shut`() {

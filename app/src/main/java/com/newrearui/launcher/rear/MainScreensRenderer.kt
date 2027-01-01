@@ -46,9 +46,13 @@ internal class MainScreensRenderer {
     private var barShaderColA = 0
     private var barShaderColB = 0
     private var barShader: LinearGradient? = null
+    private var bgShader: LinearGradient? = null
+    private var bgShaderMid = 0
+    private var bgShaderRight = 0
     private val fitnessDate = java.util.Date()
     private val fitnessCal = java.util.Calendar.getInstance()
     private var fmtLocale: Locale? = null
+    private var fmtTz: String? = null
     private var fmtDay: java.text.SimpleDateFormat? = null
     private var fmtDate: java.text.SimpleDateFormat? = null
     private var fmt24: java.text.SimpleDateFormat? = null
@@ -56,8 +60,10 @@ internal class MainScreensRenderer {
 
     private fun fitnessClockStrings(nowMs: Long, is24h: Boolean): Triple<String, String, String> {
         val loc = Locale.getDefault()
-        if (fmtLocale != loc) {
+        val tz = java.util.TimeZone.getDefault().id
+        if (fmtLocale != loc || fmtTz != tz) {
             fmtLocale = loc
+            fmtTz = tz
             fmtDay = java.text.SimpleDateFormat("EEE", loc)
             fmtDate = java.text.SimpleDateFormat("M/d", loc)
             fmt24 = java.text.SimpleDateFormat("HH:mm", loc)
@@ -96,6 +102,7 @@ internal class MainScreensRenderer {
     private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect = RectF()
     private val clipPath = Path()
+    private var selectorOrder = IntArray(0)
 
     // Static hardware RenderNode cache per card so selector shows exact GPU wallpapers/glass
     // statically at 120fps without software-bitmap fallback or per-frame re-rendering.
@@ -211,7 +218,8 @@ internal class MainScreensRenderer {
         val w = Panel.WIDTH.toFloat()
         val h = Panel.HEIGHT.toFloat()
         val pal = fitnessPalettes[config.fitnessColorPreset.coerceIn(0, fitnessPalettes.lastIndex)]
-        val bgAlpha = (1f - fadeToBlack.coerceIn(0f, 1f))
+        val fade = fadeToBlack.coerceIn(0f, 1f)
+        val bgAlpha = 1f - fade
         val layer = if (alpha < 0.996f) canvas.saveLayerAlpha(0f, 0f, w, h, (255 * alpha).toInt().coerceIn(0, 255)) else canvas.save()
         rect.set(0f, 0f, w, h)
         if (cornerRadius > 0.5f) {
@@ -228,18 +236,24 @@ internal class MainScreensRenderer {
             if (bgAlpha > 0.004f) {
                 val midC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgMid), Color.green(pal.bgMid), Color.blue(pal.bgMid))
                 val rightC = Color.argb((255 * bgAlpha).toInt(), Color.red(pal.bgRight), Color.green(pal.bgRight), Color.blue(pal.bgRight))
-                bgPaint.shader = LinearGradient(
-                    Panel.CUTOUT_RIGHT * 0.40f, 0f, w, h * 0.28f,
-                    intArrayOf(0x00000000, midC, rightC),
-                    floatArrayOf(0f, 0.44f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
+                if (bgShader == null || bgShaderMid != midC || bgShaderRight != rightC) {
+                    bgShaderMid = midC
+                    bgShaderRight = rightC
+                    bgShader = LinearGradient(
+                        Panel.CUTOUT_RIGHT * 0.40f, 0f, w, h * 0.28f,
+                        intArrayOf(0x00000000, midC, rightC),
+                        floatArrayOf(0f, 0.44f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                bgPaint.shader = bgShader
                 canvas.drawRect(rect, bgPaint)
                 bgPaint.shader = null
             }
         }
 
-        val effContentAlpha = contentAlpha.coerceIn(0f, 1f)
+        val aodDim = (1f - 0.28f * fade).coerceIn(0f, 1f)
+        val effContentAlpha = (contentAlpha.coerceIn(0f, 1f) * aodDim).coerceIn(0f, 1f)
         if (effContentAlpha <= 0.004f) {
             canvas.restoreToCount(layer)
             return
@@ -368,6 +382,7 @@ internal class MainScreensRenderer {
                 )
             }
             bgPaint.shader = barShader
+            fitnessCal.timeZone = java.util.TimeZone.getDefault()
             fitnessCal.timeInMillis = System.currentTimeMillis()
             val fallbackCol = (fitnessCal.get(java.util.Calendar.HOUR_OF_DAY) / 2).coerceIn(0, 11)
             for (c in 0 until cols) {
@@ -473,7 +488,11 @@ internal class MainScreensRenderer {
         // Title label above the centered card (clean HyperOS typography, no heavy box).
         val focusedIdx = Math.round(scrollFloat).coerceIn(0, screens.size - 1)
         val title = MainScreenLabels.labelFor(screens[focusedIdx])
-        textPaint.typeface = Typeface.create(typeface ?: Typeface.SANS_SERIF, Typeface.BOLD)
+        val baseTf = typeface ?: Typeface.SANS_SERIF
+        textPaint.typeface = boldCached?.takeIf { boldFor === baseTf } ?: Typeface.create(baseTf, Typeface.BOLD).also {
+            boldFor = baseTf
+            boldCached = it
+        }
         textPaint.textSize = 28f
         textPaint.textAlign = Paint.Align.CENTER
         textPaint.color = Color.argb((240 * p).toInt().coerceIn(0, 255), 255, 255, 255)
@@ -483,8 +502,21 @@ internal class MainScreensRenderer {
         // Draw cards without clipping the left side so the unselected card / wallpaper
         // extends naturally under the two camera lenses on the left!
         val recorder = canvas as? android.graphics.RecordingCanvas
-        val order = screens.indices.sortedByDescending { abs(it - scrollFloat) }
-        for (idx in order) {
+        val count = screens.size
+        if (selectorOrder.size < count) selectorOrder = IntArray(count)
+        for (i in 0 until count) selectorOrder[i] = i
+        for (i in 1 until count) {
+            val idx = selectorOrder[i]
+            val dist = abs(idx - scrollFloat)
+            var j = i - 1
+            while (j >= 0 && abs(selectorOrder[j] - scrollFloat) < dist) {
+                selectorOrder[j + 1] = selectorOrder[j]
+                j--
+            }
+            selectorOrder[j + 1] = idx
+        }
+        for (orderIdx in 0 until count) {
+            val idx = selectorOrder[orderIdx]
             val delta = idx - scrollFloat
             if (abs(delta) > 1.65f) continue
             val focus = (1f - abs(delta)).coerceIn(0f, 1f)

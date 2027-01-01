@@ -170,7 +170,10 @@ class GlassPainter {
          * solid state is simply what the control is.
          */
         held: Boolean = false,
-        /** How hard this pane splits light. See Glass.ABERRATION. */
+        /**
+         * How hard this pane splits light. See Glass.ABERRATION. Zero asks for the plain
+         * refraction lens with no dispersion (Glass.BUTTON_ABERRATION).
+         */
         aberration: Float = Glass.ABERRATION,
         /**
          * [source] is in the canvas's current space, as [rect] is, and is never mapped to
@@ -194,7 +197,9 @@ class GlassPainter {
         val light = Glass.LIGHT_ANGLE - Math.toRadians(lightTurn.toDouble()).toFloat()
         val h = rect.height()
         if (w < 1f || h < 1f) return false
-        val rr = radii ?: floatArrayOf(radius, radius, radius, radius)
+        val rr = radii ?: singleRadii.also {
+            it[0] = radius; it[1] = radius; it[2] = radius; it[3] = radius
+        }
 
         // GLASS WITH NOTHING BEHIND IT IS STILL GLASS, and this is the common case rather
         // than a failure. Only the OVERLAYS can bend the panel: the scene is recorded and
@@ -230,7 +235,7 @@ class GlassPainter {
                 if (scaledCanvas && (rootScaleX != 1f || rootScaleY != 1f)) {
                     paneMatrix.postScale(1f / rootScaleX, 1f / rootScaleY)
                 }
-                if (axisAligned(paneMatrix) && isUnitScale(paneMatrix)) {
+                if (axisAlignedUnit(paneMatrix)) {
                     paneMatrix.mapRect(paneAbs, rect)
                     pane.translate(-paneAbs.left, -paneAbs.top)
                 } else if (sourceToPane(paneMatrix, rect, paneSource)) {
@@ -246,19 +251,16 @@ class GlassPainter {
             paneNode.endRecording()
         }
 
-        // Drive prism dispersion uniformly from the user's GlassStyle dispersion slider across all panes.
-        val baseAb = if (aberration > 0f) aberration else 0.55f
-        val effectiveAberration = when {
-            dispersionScale <= 0.02f -> 0f
-            else -> (baseAb * dispersionScale).coerceIn(0f, 3f)
-        }
+        // Drive prism dispersion uniformly from the user's GlassStyle dispersion slider across all
+        // panes. An explicit zero is kept: it asks for the plain refraction lens, not a default.
+        val effectiveAberration = scaledAberration(aberration, dispersionScale)
         val useLens = refract && curveScale > 0.01f
         // Always let the AGSL shader handle anti-aliased edge masking for refractive rounded-rect
         // panes instead of Android's non-anti-aliased hardware canvas.clipPath().
         val useEdgeMask = useLens
         paneNode.setRenderEffect(
             when {
-                useLens -> lensFor(w, h, radius, effectiveAberration, rr, useEdgeMask)
+                useLens -> lensFor(w, h, radius, effectiveAberration, rr, useEdgeMask, if (rim) outlineScale else 0f)
                 blurRadius > 0.5f -> RenderEffect.createBlurEffect(blurRadius, blurRadius, Shader.TileMode.CLAMP)
                 else -> null
             },
@@ -409,6 +411,7 @@ class GlassPainter {
         }
         panePaint.shader = null
         panePaint.alpha = 255
+        shader.setLocalMatrix(null)
     }
 
     private fun rr8(rr: FloatArray): FloatArray {
@@ -444,6 +447,7 @@ class GlassPainter {
         aberration: Float,
         rr: FloatArray,
         edgeMask: Boolean,
+        outline: Float = outlineScale,
     ): RenderEffect {
         val key = LensKey(
             w = Math.round(w),
@@ -456,7 +460,7 @@ class GlassPainter {
             mask = edgeMask,
             blur = blurRadius,
             curve = curveScale,
-            outline = outlineScale,
+            outline = outline,
             outlineColor = outlineColor,
             opaqueAlpha = opaqueAlpha,
             opaqueColor = opaqueColor,
@@ -476,7 +480,7 @@ class GlassPainter {
         )
         shader.setFloatUniform("depthEffect", Glass.DEPTH)
         shader.setFloatUniform("edgeMask", if (edgeMask) 1f else 0f)
-        shader.setFloatUniform("outlineStrength", outlineScale)
+        shader.setFloatUniform("outlineStrength", outline)
         shader.setColorUniform("outlineColor", outlineColor)
         shader.setFloatUniform("opaqueness", (opaqueAlpha / 255f).coerceIn(0f, 1f))
         shader.setColorUniform("opaqueColor", (opaqueColor and 0x00FFFFFF) or (0xFF shl 24))
@@ -508,25 +512,32 @@ class GlassPainter {
     private val rimRect = RectF()
     private val paneRadii8 = FloatArray(8)
     private val rimRadii8 = FloatArray(8)
+    private val singleRadii = FloatArray(4)
     private val paneMatrix = Matrix()
     private val paneSource = Matrix()
+    private val matrixValues = FloatArray(9)
+
+    private fun axisAlignedUnit(m: Matrix): Boolean {
+        m.getValues(matrixValues)
+        return matrixValues[Matrix.MSKEW_X] == 0f && matrixValues[Matrix.MSKEW_Y] == 0f &&
+            kotlin.math.abs(matrixValues[Matrix.MSCALE_X] - 1f) < 0.001f &&
+            kotlin.math.abs(matrixValues[Matrix.MSCALE_Y] - 1f) < 0.001f
+    }
 
     companion object {
         /** How many distinct pane shapes to keep lenses for. See lensFor. */
         const val LENS_CACHE_MAX = 96
+
+        /** The pane's dispersion after the user's GlassStyle dispersion scale; zero stays zero. */
+        fun scaledAberration(aberration: Float, dispersionScale: Float): Float =
+            if (dispersionScale <= 0.02f) 0f
+            else (aberration.coerceAtLeast(0f) * dispersionScale).coerceIn(0f, 3f)
 
         /** No rotation or skew: rectangles stay upright. A 90° turn keeps them rectangles, but not upright. */
         fun axisAligned(m: Matrix): Boolean {
             val v = FloatArray(9)
             m.getValues(v)
             return v[Matrix.MSKEW_X] == 0f && v[Matrix.MSKEW_Y] == 0f
-        }
-
-        private fun isUnitScale(m: Matrix): Boolean {
-            val v = FloatArray(9)
-            m.getValues(v)
-            return kotlin.math.abs(v[Matrix.MSCALE_X] - 1f) < 0.001f &&
-                kotlin.math.abs(v[Matrix.MSCALE_Y] - 1f) < 0.001f
         }
 
         /**

@@ -172,7 +172,7 @@ class SheetMotion {
     fun release(y: Float, atMs: Long): Float {
         if (phase != Phase.HELD) return target
         if (!dragging) { resume(atMs); return target }
-        val v = speed.at(atMs)
+        val v = speed.release(y, atMs)
         dy = y - downY
         val h = position(atMs)
         val to = snap(
@@ -208,6 +208,9 @@ class SheetMotion {
         startMs = nowMs
         phase = Phase.SETTLING
     }
+
+    /** Immediately rest at detent [to] (e.g. static drawer already visually open behind a closing app). */
+    fun snapOpen(to: Float) = rest(to)
 
     /** Shut, now: nothing moving, nothing held. */
     fun reset() = rest(0f)

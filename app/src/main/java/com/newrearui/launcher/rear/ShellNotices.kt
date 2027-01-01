@@ -891,7 +891,7 @@ class ShellNotices(
                     val nap = if (was != null || shown < 1f || turning || drag.settling) FRAME_MS else BannerTime.idle(t, hold, IDLE_MS).coerceAtLeast(1L)
                     synchronized(state) {
                         if (thread === Thread.currentThread() && revision == handled) {
-                            state.wait(if (dragging) FRAME_MS else if (feed != null) minOf(nap, 16L) else nap)
+                            state.wait(if (dragging) FRAME_MS else nap)
                         }
                     }
                 }

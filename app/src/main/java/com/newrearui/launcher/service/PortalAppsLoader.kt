@@ -52,7 +52,7 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
         val cfg = ConfigStore(context).load()
         val pinned = cfg.portalApps
         val onlySelected = cfg.portalOnlySelected
-        val infos = shown(pm, pinned, onlySelected)
+        val infos = shown(pm, pinned, onlySelected = false)
         val shown = infos.map { it.first }
         val pinnedSet = pinned.toSet()
         val pinnedCount = infos.takeWhile { it.first in pinnedSet }.size
@@ -85,7 +85,7 @@ class PortalAppsLoader(private val context: Context, private val send: (android.
         }
         if (worker.isShutdown || queued.get()) return
         val ordered = shown.map { labels[it] ?: it }
-        if (send(PortalAppsSnapshot.of(shown, ordered, bytes, pinnedCount).toBundle())) {
+        if (send(PortalAppsSnapshot.of(shown, ordered, bytes, pinnedCount, onlySelected).toBundle())) {
             lastSignature = signature
             sentVersions = versions
             sentLocale = locale

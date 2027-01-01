@@ -7,6 +7,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
@@ -60,7 +61,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 /**
  * The control surface: everything else in the app runs headless (the service,
@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
     internal val uiSetupSteps = mutableStateOf<List<Setup.Step>>(emptyList())
     internal val uiShowLabel = mutableStateOf("Show on the back")
     internal val uiHasNotificationAccess = mutableStateOf(false)
+    internal val uiStatusTick = mutableStateOf(0)
     internal val uiFaceEnrolled = mutableStateOf(false)
     internal val uiFaceCameraAllowed = mutableStateOf(false)
     internal val uiGeocodingPlace = mutableStateOf(false)
@@ -99,6 +100,7 @@ class MainActivity : ComponentActivity() {
     private var currentTab = TAB_GENERAL
     private var panelHidden = false
     private var stopWatchingConfig: (() -> Unit)? = null
+    private var writingConfig = false
     private var geocodeJob: Job? = null
 
     private val portalPreviewApps = PortalPreviewApps<android.graphics.Bitmap>()
@@ -180,13 +182,17 @@ class MainActivity : ComponentActivity() {
         if (hadActivityPermission != uiHasActivityPermission.value) {
             sendBroadcast(Intent(RearPanelService.ACTION_REFRESH_STEPS).setPackage(packageName))
         }
-        syncFromConfig(force = true)
-        stopWatchingConfig = ConfigStore(this).listen {
-            runOnUiThread { syncFromConfig(force = false) }
-        }
-
+        stopWatchingConfig?.invoke()
+        stopWatchingConfig = null
         val resumeCfg = ConfigStore(this).load()
         loadPortalPreview(resumeCfg.portalApps, resumeCfg.portalOnlySelected, again = true)
+        syncFromConfig(force = true, loaded = resumeCfg)
+        stopWatchingConfig = ConfigStore(this).listen {
+            if (writingConfig) return@listen
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) syncFromConfig(force = false)
+            }
+        }
 
         if (graph.bridge.status().granted) graph.bridge.bind()
         refreshStatus()
@@ -204,7 +210,7 @@ class MainActivity : ComponentActivity() {
                 uiUpdateState.value = UpdateCheck.state(this@MainActivity)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 uiUpdateState.value = UpdateCheck.state(this@MainActivity).copy(
                     error = e.message ?: "The release check failed.",
                 )
@@ -223,6 +229,12 @@ class MainActivity : ComponentActivity() {
     private val fakeNotifHandler = Handler(Looper.getMainLooper())
 
     override fun onDestroy() {
+        stopWatchingConfig?.invoke()
+        stopWatchingConfig = null
+        (activeDialog.value as? ActiveDialog.CropArtwork)?.bitmap
+            ?.takeIf { !it.isRecycled }?.recycle()
+        (activeDialog.value as? ActiveDialog.CropBackdrop)?.bitmap
+            ?.takeIf { !it.isRecycled }?.recycle()
         livePreviewHandler.removeCallbacksAndMessages(null)
         fakeNotifHandler.removeCallbacksAndMessages(null)
         geocodeJob?.cancel()
@@ -283,9 +295,14 @@ class MainActivity : ComponentActivity() {
         clearLivePreview()
         val store = ConfigStore(this)
         lateinit var prev: PanelConfig
-        val config = store.update { current ->
-            prev = current
-            withResolvedTheme(edit(current), current)
+        val config = try {
+            writingConfig = true
+            store.update { current ->
+                prev = current
+                withResolvedTheme(edit(current), current)
+            }
+        } finally {
+            writingConfig = false
         }
         if (prev.frontSwipe != config.frontSwipe) {
             graph.bridge.setFrontSwipe(config.frontSwipe)
@@ -299,8 +316,8 @@ class MainActivity : ComponentActivity() {
         refreshPreview()
     }
 
-    private fun syncFromConfig(force: Boolean) {
-        val config = withResolvedTheme(ConfigStore(this).load())
+    private fun syncFromConfig(force: Boolean, loaded: PanelConfig? = null) {
+        val config = withResolvedTheme(loaded ?: ConfigStore(this).load())
         if (force || uiConfigState.value != config) {
             if (force) clearLivePreview()
             uiConfigState.value = config
@@ -366,7 +383,7 @@ class MainActivity : ComponentActivity() {
     private fun refreshPreview() {
         val preview = previewView
         if (preview == null) return
-        val config = uiPreviewConfigState.value ?: loadConfig()
+        val config = uiPreviewConfigState.value ?: uiConfigState.value
         preview.config = config
         preview.state = PanelState.EMPTY
         preview.weather = WeatherPoll.readingFor(config)
@@ -700,6 +717,72 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshStatus() {
         uiShizukuState.value = graph.bridge.status()
+        uiStatusTick.value++
+    }
+
+    internal fun refreshStatusPub() {
+        uiHasNotificationAccess.value = Setup.notificationAccess(this)
+        refreshStatus()
+        buildSetupRows(autoOpen = false)
+    }
+
+    internal fun healStatusPub() {
+        RearPanelService.start(this)
+        refreshStatusPub()
+        var status = uiShizukuState.value
+        if (status.running && status.granted) {
+            graph.bridge.bind()
+            lifecycleScope.launch {
+                delay(900)
+                refreshStatusPub()
+            }
+        }
+        refreshStatusPub()
+        status = uiShizukuState.value
+        val steps = Setup.steps(this, status.granted, status.running)
+        fun step(title: String) = steps.firstOrNull { it.title == title }
+        if (!status.running) {
+            step("Shizuku running")?.let { handleSetupStepClick(it) }
+                ?: toastForStatus("Open Shizuku to start it")
+            refreshStatusPub()
+            return
+        }
+        if (!status.granted) {
+            step("Allow this app in Shizuku")?.let { handleSetupStepClick(it) }
+                ?: graph.bridge.requestPermission(this)
+            refreshStatusPub()
+            return
+        }
+        if (status.rearDisplayId < 0) {
+            toastForStatus("Rear display not found on this phone")
+            return
+        }
+        if (step("No battery restrictions")?.satisfied != true) {
+            step("No battery restrictions")?.let { handleSetupStepClick(it) }
+            refreshStatusPub()
+            return
+        }
+        val config = uiConfigState.value
+        if (!Setup.notificationAccess(this) && (config.showNotifications || config.showMedia)) {
+            discloseNotificationAccessPub()
+            refreshStatusPub()
+            return
+        }
+        if (Setup.xiaomiRearAppInstalled(this) == true) {
+            onShowHideClicked()
+            refreshStatusPub()
+            return
+        }
+        if (uiShowLabel.value == "Setup" || uiShowLabel.value == "Show on the back") {
+            onShowHideClicked()
+            refreshStatusPub()
+            return
+        }
+        if (Setup.panelAllowed(this, status)) {
+            graph.bridge.show(WeatherPoll.payload(PanelState.EMPTY, loadConfig()))
+        }
+        refreshStatusPub()
+        toastForStatus("Everything looks good")
     }
 
     private fun refreshControl(steps: List<Setup.Step>) {
@@ -823,7 +906,7 @@ class MainActivity : ComponentActivity() {
     }
 
     internal fun onPlaceTyped(typed: String) {
-        val current = ConfigStore(this).load()
+        val current = uiConfigState.value
         geocodeJob?.cancel()
         uiGeocodingPlace.value = false
         if (current.weatherUseDevice) return
@@ -949,6 +1032,8 @@ class MainActivity : ComponentActivity() {
 
     internal fun toastPub(message: String) = toast(message)
 
+    internal fun toastForStatus(message: String) = toast(message)
+
     private fun handlePickedFont(uri: Uri?, forWidgets: Boolean) {
         val widgetTarget = pendingImportTargetWidget
         val fitnessTarget = pendingImportForMiFitness
@@ -958,6 +1043,7 @@ class MainActivity : ComponentActivity() {
         fontImportJob?.cancel()
         fontImportJob = lifecycleScope.launch {
             val font = PanelFonts.importOffMain(this@MainActivity, uri)
+            if (isFinishing || isDestroyed) return@launch
             if (font == null) {
                 toast("That file is not a font the panel can use")
                 return@launch
@@ -1017,6 +1103,10 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         imageImportJob = lifecycleScope.launch {
             val path = ArtImport.storeOffMain(this@MainActivity, uri, ArtImport.Slot.ART_PENDING)
+            if (isFinishing || isDestroyed) {
+                if (path != null) ArtImport.clear(this@MainActivity, ArtImport.Slot.ART_PENDING)
+                return@launch
+            }
             if (path == null) { toast("Could not read that image"); return@launch }
             cropArtworkPub(path, pending = true)
         }
@@ -1038,25 +1128,31 @@ class MainActivity : ComponentActivity() {
     internal fun cropArtworkPub(path: String, reuseTransform: Boolean = false, pending: Boolean = false) {
         cropArtworkJob?.cancel()
         cropArtworkJob = lifecycleScope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeBitmapBounded(path) }
-            if (isFinishing || isDestroyed) {
-                bitmap?.recycle()
-                return@launch
+            var decoded: Bitmap? = null
+            var handedOff = false
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    runCatching { decodeBitmapBounded(path) }.getOrNull().also { decoded = it }
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (bitmap == null) {
+                    if (pending) ArtImport.clear(this@MainActivity, ArtImport.Slot.ART_PENDING)
+                    toast("Could not read that image")
+                    return@launch
+                }
+                val existing = ConfigStore(this@MainActivity).load().art
+                activeDialog.value = ActiveDialog.CropArtwork(
+                    path = path,
+                    bitmap = bitmap,
+                    pending = pending,
+                    initialPanX = if (reuseTransform) existing.panX else 0f,
+                    initialPanY = if (reuseTransform) existing.panY else 0f,
+                    initialZoom = if (reuseTransform) existing.zoom else 1f,
+                )
+                handedOff = true
+            } finally {
+                if (!handedOff) decoded?.takeIf { !it.isRecycled }?.recycle()
             }
-            if (bitmap == null) {
-                if (pending) ArtImport.clear(this@MainActivity, ArtImport.Slot.ART_PENDING)
-                toast("Could not read that image")
-                return@launch
-            }
-            val existing = ConfigStore(this@MainActivity).load().art
-            activeDialog.value = ActiveDialog.CropArtwork(
-                path = path,
-                bitmap = bitmap,
-                pending = pending,
-                initialPanX = if (reuseTransform) existing.panX else 0f,
-                initialPanY = if (reuseTransform) existing.panY else 0f,
-                initialZoom = if (reuseTransform) existing.zoom else 1f,
-            )
         }
     }
 
@@ -1070,6 +1166,10 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         imageImportJob = lifecycleScope.launch {
             val path = ArtImport.storeOffMain(this@MainActivity, uri, ArtImport.Slot.BACKGROUND_PENDING)
+            if (isFinishing || isDestroyed) {
+                if (path != null) ArtImport.clear(this@MainActivity, ArtImport.Slot.BACKGROUND_PENDING)
+                return@launch
+            }
             if (path == null) { toast("Could not read that image"); return@launch }
             cropBackdropPub(path, pending = true)
         }
@@ -1078,29 +1178,35 @@ class MainActivity : ComponentActivity() {
     internal fun cropBackdropPub(path: String, reuseTransform: Boolean = false, pending: Boolean = false) {
         cropBackdropJob?.cancel()
         cropBackdropJob = lifecycleScope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeBitmapBounded(path) }
-            if (isFinishing || isDestroyed) {
-                bitmap?.recycle()
-                return@launch
+            var decoded: Bitmap? = null
+            var handedOff = false
+            try {
+                val bitmap = withContext(Dispatchers.IO) {
+                    runCatching { decodeBitmapBounded(path) }.getOrNull().also { decoded = it }
+                }
+                if (isFinishing || isDestroyed) return@launch
+                if (bitmap == null) {
+                    if (pending) ArtImport.clear(this@MainActivity, ArtImport.Slot.BACKGROUND_PENDING)
+                    toast("Could not read that image")
+                    return@launch
+                }
+                val config = ConfigStore(this@MainActivity).load()
+                val existing = config.backdrop
+                activeDialog.value = ActiveDialog.CropBackdrop(
+                    path = path,
+                    bitmap = bitmap,
+                    pending = pending,
+                    initialPanX = if (reuseTransform) existing.panX else 0f,
+                    initialPanY = if (reuseTransform) existing.panY else 0f,
+                    initialZoom = if (reuseTransform) existing.zoom else 1f,
+                    initialOpacity = if (reuseTransform) existing.opacity else 1f,
+                    initialBehind = config.background,
+                    movingParallax = config.parallaxTilt,
+                )
+                handedOff = true
+            } finally {
+                if (!handedOff) decoded?.takeIf { !it.isRecycled }?.recycle()
             }
-            if (bitmap == null) {
-                if (pending) ArtImport.clear(this@MainActivity, ArtImport.Slot.BACKGROUND_PENDING)
-                toast("Could not read that image")
-                return@launch
-            }
-            val config = ConfigStore(this@MainActivity).load()
-            val existing = config.backdrop
-            activeDialog.value = ActiveDialog.CropBackdrop(
-                path = path,
-                bitmap = bitmap,
-                pending = pending,
-                initialPanX = if (reuseTransform) existing.panX else 0f,
-                initialPanY = if (reuseTransform) existing.panY else 0f,
-                initialZoom = if (reuseTransform) existing.zoom else 1f,
-                initialOpacity = if (reuseTransform) existing.opacity else 1f,
-                initialBehind = config.background,
-                movingParallax = config.parallaxTilt,
-            )
         }
     }
 
@@ -1318,6 +1424,7 @@ class MainActivity : ComponentActivity() {
         private const val TAB_PORTAL = 5
         private const val TAB_AOD = 6
         private const val TAB_WIDGETS = 7
+        private const val TAB_STATUS = 8
 
         internal const val PREVIEW_AUTO = 0
         internal const val PREVIEW_CLOCK = 1

@@ -55,6 +55,12 @@ class NoRestrictListTest {
         assertEquals(emptyList<String>(), s.ours)
     }
 
+    @Test fun `a guest the person took off the list meanwhile is not put back`() {
+        val s = NoRestrictList.step("com.a", ours = listOf("com.c"), guest = "com.c")
+        assertEquals(null, s.list)
+        assertEquals(emptyList<String>(), s.ours)
+    }
+
     @Test fun `ours but taken off meanwhile by the person is simply forgotten`() {
         val s = NoRestrictList.step("com.a", ours = listOf("com.c"), guest = null)
         assertEquals(null, s.list)

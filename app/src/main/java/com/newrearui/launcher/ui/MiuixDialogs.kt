@@ -11,6 +11,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -35,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
@@ -71,11 +74,14 @@ import com.newrearui.launcher.rear.RearGeometry
 import com.newrearui.launcher.ui.video.ClipExport
 import com.newrearui.launcher.ui.video.RearSize
 import com.newrearui.launcher.ui.video.TrimBar
+import com.newrearui.launcher.ui.video.TrimRange
 import com.newrearui.launcher.ui.video.VideoCrop
 import com.newrearui.launcher.ui.video.VideoCropView
 import com.newrearui.launcher.ui.video.VideoFiles
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -83,6 +89,9 @@ import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.miuixShape
 import kotlin.math.roundToInt
+
+private fun Float.finiteIn(min: Float, max: Float, fallback: Float): Float =
+    if (isFinite()) coerceIn(min, max) else fallback
 
 /** Active dialog descriptor driven cleanly from [MainActivity] / Compose state. */
 sealed class ActiveDialog {
@@ -155,160 +164,162 @@ fun MiuixDialogHost(activity: MainActivity) {
     val dialog = activity.activeDialog.value ?: return
     val dismiss = { activity.activeDialog.value = null }
 
-    when (dialog) {
-        is ActiveDialog.ColorPicker -> MiuixColorPickerDialog(
-            initial = dialog.initial,
-            usedColours = activity.uiConfigState.value.usedColours(),
-            onDismiss = dismiss,
-            onPick = { picked ->
-                dismiss()
-                dialog.onPick(picked)
-            },
-        )
-        is ActiveDialog.PrivacyNotice -> MiuixPrivacyNoticeDialog(
-            onDismiss = {
-                activity.markPrivacyNoticeSeen()
-                dismiss()
-                dialog.onDone()
-            },
-        )
-        is ActiveDialog.PrivacyDisclosure -> MiuixPrivacyDiscloseDialog(
-            access = dialog.access,
-            lead = dialog.lead,
-            next = dialog.next,
-            onCancel = {
-                dismiss()
-                dialog.onCancel()
-            },
-            onContinue = {
-                dismiss()
-                dialog.onConfirm()
-            },
-        )
-        ActiveDialog.SetupChecklist -> MiuixSetupDialog(
-            activity = activity,
-            steps = activity.uiSetupSteps.value,
-            onDismiss = dismiss,
-        )
-        ActiveDialog.Advanced -> MiuixAdvancedDialog(
-            activity = activity,
-            onDismiss = dismiss,
-            onRequestResetConfirm = {
-                dismiss()
-                activity.activeDialog.value = ActiveDialog.ResetConfirm
-            },
-        )
-        ActiveDialog.ResetConfirm -> MiuixResetConfirmDialog(
-            onCancel = dismiss,
-            onConfirmReset = {
-                dismiss()
-                activity.resetEverythingPub()
-            },
-        )
-        ActiveDialog.GlassSettings -> MiuixGlassSettingsDialog(activity = activity, onDismiss = dismiss)
-        is ActiveDialog.CropBackdrop -> MiuixCropBackdropDialog(
-            activity = activity,
-            spec = dialog,
-            onDismiss = dismiss,
-        )
-        ActiveDialog.Credits -> MiuixCreditsDialog(
-            onOpenUrl = { url ->
-                runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            },
-            onDismiss = dismiss,
-        )
-        ActiveDialog.MediaHelp -> MiuixMediaGuideDialog(onDismiss = dismiss)
-        ActiveDialog.ConfirmRemoveXiaomiApp -> MiuixConfirmDialog(
-            title = "Remove Xiaomi's rear-screen app?",
-            message = "It is hidden for your user, not deleted — it stays on the system partition, " +
-                "and this row restores it with one tap. Without it out of the way HyperOS " +
-                "keeps putting its own screen back over the panel.",
-            confirmText = "Remove",
-            danger = true,
-            onCancel = dismiss,
-            onConfirm = {
-                dismiss()
-                activity.setXiaomiRearAppPub(installed = false)
-            },
-        )
-        ActiveDialog.ConfirmNeverTimeout -> MiuixConfirmDialog(
-            title = "Keep rear screen always on?",
-            message = "Setting the timeout to Never keeps the rear OLED display lit indefinitely until you turn it off or cover it. " +
-                "This can cause heavy battery drainage and permanent screen damage (burn-in).",
-            confirmText = "Enable Never",
-            danger = true,
-            onCancel = dismiss,
-            onConfirm = {
-                dismiss()
-                activity.writeConfig { it.copy(rearTimeoutSeconds = RearTimeout.NEVER) }
-            },
-        )
-        ActiveDialog.ConfigTransfer -> MiuixConfigTransferDialog(
-            activity = activity,
-            onDismiss = dismiss,
-        )
-        is ActiveDialog.AppFilterPicker -> MiuixAppFilterDialog(
-            activity = activity,
-            title = dialog.title,
-            initial = dialog.initial,
-            onDismiss = dismiss,
-            onSave = { picked ->
-                dismiss()
-                dialog.onSave(picked)
-            },
-        )
-        is ActiveDialog.RearReport -> MiuixDialogShell(
-            title = "Rear-display report — copied",
-            onDismiss = dismiss,
-            buttons = {
-                MiuixButton(text = "OK", onClick = dismiss, modifier = Modifier.fillMaxWidth())
-            },
-        ) {
-            Text(
-                text = dialog.text,
-                fontSize = 12.sp,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    key(dialog) {
+        when (dialog) {
+            is ActiveDialog.ColorPicker -> MiuixColorPickerDialog(
+                initial = dialog.initial,
+                usedColours = activity.uiConfigState.value.usedColours(),
+                onDismiss = dismiss,
+                onPick = { picked ->
+                    dismiss()
+                    dialog.onPick(picked)
+                },
             )
-        }
-        is ActiveDialog.ChoicePicker -> MiuixDialogShell(
-            title = dialog.title,
-            onDismiss = dismiss,
-            buttons = {
-                MiuixButton(text = "Cancel", onClick = dismiss, modifier = Modifier.fillMaxWidth())
-            },
-        ) {
-            dialog.options.forEachIndexed { i, option ->
-                BasicComponent(
-                    title = option,
-                    summary = if (i == dialog.selected) "Selected" else null,
-                    onClick = {
-                        dismiss()
-                        if (i != dialog.selected) dialog.onSelect(i)
-                    },
+            is ActiveDialog.PrivacyNotice -> MiuixPrivacyNoticeDialog(
+                onDismiss = {
+                    activity.markPrivacyNoticeSeen()
+                    dismiss()
+                    dialog.onDone()
+                },
+            )
+            is ActiveDialog.PrivacyDisclosure -> MiuixPrivacyDiscloseDialog(
+                access = dialog.access,
+                lead = dialog.lead,
+                next = dialog.next,
+                onCancel = {
+                    dismiss()
+                    dialog.onCancel()
+                },
+                onContinue = {
+                    dismiss()
+                    dialog.onConfirm()
+                },
+            )
+            ActiveDialog.SetupChecklist -> MiuixSetupDialog(
+                activity = activity,
+                steps = activity.uiSetupSteps.value,
+                onDismiss = dismiss,
+            )
+            ActiveDialog.Advanced -> MiuixAdvancedDialog(
+                activity = activity,
+                onDismiss = dismiss,
+                onRequestResetConfirm = {
+                    dismiss()
+                    activity.activeDialog.value = ActiveDialog.ResetConfirm
+                },
+            )
+            ActiveDialog.ResetConfirm -> MiuixResetConfirmDialog(
+                onCancel = dismiss,
+                onConfirmReset = {
+                    dismiss()
+                    activity.resetEverythingPub()
+                },
+            )
+            ActiveDialog.GlassSettings -> MiuixGlassSettingsDialog(activity = activity, onDismiss = dismiss)
+            is ActiveDialog.CropBackdrop -> MiuixCropBackdropDialog(
+                activity = activity,
+                spec = dialog,
+                onDismiss = dismiss,
+            )
+            ActiveDialog.Credits -> MiuixCreditsDialog(
+                onOpenUrl = { url ->
+                    runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                },
+                onDismiss = dismiss,
+            )
+            ActiveDialog.MediaHelp -> MiuixMediaGuideDialog(onDismiss = dismiss)
+            ActiveDialog.ConfirmRemoveXiaomiApp -> MiuixConfirmDialog(
+                title = "Remove Xiaomi's rear-screen app?",
+                message = "It is hidden for your user, not deleted — it stays on the system partition, " +
+                    "and this row restores it with one tap. Without it out of the way HyperOS " +
+                    "keeps putting its own screen back over the panel.",
+                confirmText = "Remove",
+                danger = true,
+                onCancel = dismiss,
+                onConfirm = {
+                    dismiss()
+                    activity.setXiaomiRearAppPub(installed = false)
+                },
+            )
+            ActiveDialog.ConfirmNeverTimeout -> MiuixConfirmDialog(
+                title = "Keep rear screen always on?",
+                message = "Setting the timeout to Never keeps the rear OLED display lit indefinitely until you turn it off or cover it. " +
+                    "This can cause heavy battery drainage and permanent screen damage (burn-in).",
+                confirmText = "Enable Never",
+                danger = true,
+                onCancel = dismiss,
+                onConfirm = {
+                    dismiss()
+                    activity.writeConfig { it.copy(rearTimeoutSeconds = RearTimeout.NEVER) }
+                },
+            )
+            ActiveDialog.ConfigTransfer -> MiuixConfigTransferDialog(
+                activity = activity,
+                onDismiss = dismiss,
+            )
+            is ActiveDialog.AppFilterPicker -> MiuixAppFilterDialog(
+                activity = activity,
+                title = dialog.title,
+                initial = dialog.initial,
+                onDismiss = dismiss,
+                onSave = { picked ->
+                    dismiss()
+                    dialog.onSave(picked)
+                },
+            )
+            is ActiveDialog.RearReport -> MiuixDialogShell(
+                title = "Rear-display report — copied",
+                onDismiss = dismiss,
+                buttons = {
+                    MiuixButton(text = "OK", onClick = dismiss, modifier = Modifier.fillMaxWidth())
+                },
+            ) {
+                Text(
+                    text = dialog.text,
+                    fontSize = 12.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
+            is ActiveDialog.ChoicePicker -> MiuixDialogShell(
+                title = dialog.title,
+                onDismiss = dismiss,
+                buttons = {
+                    MiuixButton(text = "Cancel", onClick = dismiss, modifier = Modifier.fillMaxWidth())
+                },
+            ) {
+                dialog.options.forEachIndexed { i, option ->
+                    BasicComponent(
+                        title = option,
+                        summary = if (i == dialog.selected) "Selected" else null,
+                        onClick = {
+                            dismiss()
+                            if (i != dialog.selected) dialog.onSelect(i)
+                        },
+                    )
+                }
+            }
+            ActiveDialog.AppPicker -> MiuixAppPickerDialog(
+                activity = activity,
+                onDismiss = dismiss,
+            )
+            is ActiveDialog.FontPicker -> MiuixFontPickerDialog(
+                activity = activity,
+                forWidgets = dialog.forWidgets,
+                targetWidget = dialog.targetWidget,
+                forMiFitnessScreen = dialog.forMiFitnessScreen,
+                onDismiss = dismiss,
+            )
+            is ActiveDialog.CropArtwork -> MiuixCropArtworkDialog(
+                activity = activity,
+                spec = dialog,
+                onDismiss = dismiss,
+            )
+            is ActiveDialog.VideoEditor -> MiuixVideoEditorDialog(
+                activity = activity,
+                spec = dialog,
+                onDismiss = dismiss,
+            )
         }
-        ActiveDialog.AppPicker -> MiuixAppPickerDialog(
-            activity = activity,
-            onDismiss = dismiss,
-        )
-        is ActiveDialog.FontPicker -> MiuixFontPickerDialog(
-            activity = activity,
-            forWidgets = dialog.forWidgets,
-            targetWidget = dialog.targetWidget,
-            forMiFitnessScreen = dialog.forMiFitnessScreen,
-            onDismiss = dismiss,
-        )
-        is ActiveDialog.CropArtwork -> MiuixCropArtworkDialog(
-            activity = activity,
-            spec = dialog,
-            onDismiss = dismiss,
-        )
-        is ActiveDialog.VideoEditor -> MiuixVideoEditorDialog(
-            activity = activity,
-            spec = dialog,
-            onDismiss = dismiss,
-        )
     }
 }
 
@@ -928,10 +939,11 @@ private fun MiuixCropBackdropDialog(
     spec: ActiveDialog.CropBackdrop,
     onDismiss: () -> Unit,
 ) {
-    var opacity by remember(spec) { mutableFloatStateOf(spec.initialOpacity.coerceIn(0f, 1f)) }
+    var opacity by remember(spec) { mutableFloatStateOf(spec.initialOpacity.finiteIn(0f, 1f, 1f)) }
     var behind by remember(spec) { mutableIntStateOf(spec.initialBehind) }
     var pickingBehind by remember(spec) { mutableStateOf(false) }
     var committed by remember(spec) { mutableStateOf(false) }
+    var submitting by remember(spec) { mutableStateOf(false) }
     val cropRef = remember(spec) { mutableStateOf<ArtCropView?>(null) }
 
     fun cancelAndClose() {
@@ -965,8 +977,9 @@ private fun MiuixCropBackdropDialog(
                     text = "Use it",
                     primary = true,
                     onClick = {
+                        if (submitting) return@MiuixButton
                         val view = cropRef.value ?: return@MiuixButton
-                        committed = true
+                        submitting = true
                         val finalPath = if (spec.pending) {
                             ArtImport.promote(activity, ArtImport.Slot.BACKGROUND_PENDING, ArtImport.Slot.BACKGROUND)
                                 ?: run {
@@ -977,6 +990,7 @@ private fun MiuixCropBackdropDialog(
                         } else {
                             spec.path
                         }
+                        committed = true
                         activity.writeConfig { cur ->
                             val next = cur.copy(
                                 backdrop = ArtConfig(
@@ -988,7 +1002,14 @@ private fun MiuixCropBackdropDialog(
                                 ),
                                 backdropKind = BackdropKind.IMAGE,
                             )
-                            if (opacity < 1f) next.copy(background = behind) else next
+                            val withOpacity = if (opacity < 1f) next.copy(background = behind) else next
+                            // The fixed background file was replaced in place, so the config alone
+                            // looks unchanged: drop the auto glass colour to seed it from the new art.
+                            if (spec.pending && withOpacity.glassWallpaperAuto) {
+                                withOpacity.copy(glassWallpaperOpaqueColor = null)
+                            } else {
+                                withOpacity
+                            }
                         }
                         Toast.makeText(activity, "Background set", Toast.LENGTH_SHORT).show()
                         onDismiss()
@@ -1119,63 +1140,143 @@ private fun parseHex(raw: String?): Int? {
 
 private fun formatHex(colour: Int): String = String.format("#%06X", colour and 0xFFFFFF)
 
+internal sealed interface SettingsBackupResult {
+    data class Ok(val config: PanelConfig) : SettingsBackupResult
+    data class Error(val message: String) : SettingsBackupResult
+}
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+internal fun parseSettingsBackupJson(
+    raw: String,
+    validFile: (String?) -> Boolean = { path ->
+        !path.isNullOrBlank() && java.io.File(path).let { it.isFile && it.canRead() }
+    },
+): SettingsBackupResult {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return SettingsBackupResult.Error("Paste or choose a settings backup first")
+    val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+        ?: return SettingsBackupResult.Error("That is not a valid settings JSON backup")
+    val descriptor = PanelConfig.serializer().descriptor
+    val knownKeys = (0 until descriptor.elementsCount).mapTo(HashSet()) { descriptor.getElementName(it) }
+    if (obj.isEmpty() || obj.keys.none { it in knownKeys }) {
+        return SettingsBackupResult.Error("That JSON has no TergoUI settings in it")
+    }
+    val rawImported = runCatching { PanelConfig.decode(trimmed) }.getOrNull()
+        ?: return SettingsBackupResult.Error("Could not read that settings backup")
+    fun safeFont(font: com.newrearui.launcher.data.PanelFont?): com.newrearui.launcher.data.PanelFont? =
+        font?.takeIf { f -> f.files.all { validFile(it.path) } }
+    fun safeFrame(frame: com.newrearui.launcher.data.WidgetFrame): com.newrearui.launcher.data.WidgetFrame =
+        frame.copy(font = safeFont(frame.font))
+    val safeBackdrop = rawImported.backdrop.let { b ->
+        if (b.imagePath != null && !validFile(b.imagePath)) b.copy(imagePath = null) else b
+    }
+    val safeArt = rawImported.art.let { a ->
+        if (a.imagePath != null && !validFile(a.imagePath)) ArtConfig() else a
+    }
+    val safeVideo = rawImported.video.let { v ->
+        val clip = v.clipPath?.takeIf(validFile)
+        val rev = if (clip != null) v.reversePath?.takeIf(validFile) else null
+        v.copy(clipPath = clip, reversePath = rev)
+    }
+    val safeWidgets = rawImported.widgets.let { w ->
+        w.copy(
+            font = safeFont(w.font),
+            charging = w.charging.copy(frame = safeFrame(w.charging.frame)),
+            weather = w.weather.copy(frame = safeFrame(w.weather.frame)),
+            clockTimer = w.clockTimer.copy(frame = safeFrame(w.clockTimer.frame)),
+            system = w.system.copy(frame = safeFrame(w.system.frame)),
+            timer = w.timer.copy(frame = safeFrame(w.timer.frame)),
+            note = w.note.copy(frame = safeFrame(w.note.frame)),
+            fitness = w.fitness.copy(frame = safeFrame(w.fitness.frame)),
+        )
+    }
+    val safeKind = when (rawImported.backdropKind) {
+        BackdropKind.IMAGE -> if (safeBackdrop.imagePath != null) BackdropKind.IMAGE else BackdropKind.SHADER
+        BackdropKind.VIDEO -> if (safeVideo.clipPath != null) BackdropKind.VIDEO else BackdropKind.SHADER
+        else -> rawImported.backdropKind
+    }
+    val imported = rawImported.copy(
+        backdrop = safeBackdrop,
+        art = safeArt,
+        video = safeVideo,
+        font = safeFont(rawImported.font),
+        fitnessMainScreenFont = safeFont(rawImported.fitnessMainScreenFont),
+        widgets = safeWidgets,
+        backdropKind = safeKind,
+    ).sanitized()
+    return SettingsBackupResult.Ok(imported)
+}
+
+private fun applySettingsJson(activity: MainActivity, raw: String): String? =
+    when (val res = parseSettingsBackupJson(raw)) {
+        is SettingsBackupResult.Ok -> {
+            activity.writeConfig { res.config }
+            null
+        }
+        is SettingsBackupResult.Error -> res.message
+    }
+
 @Composable
 private fun MiuixConfigTransferDialog(
     activity: MainActivity,
     onDismiss: () -> Unit,
 ) {
     var jsonInput by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val raw = PanelConfig.encode(activity.uiConfigState.value)
+                val saved = withContext(Dispatchers.IO) {
+                    runCatching {
+                        activity.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(raw.toByteArray(Charsets.UTF_8))
+                        } ?: error("no output stream")
+                    }.isSuccess
+                }
+                Toast.makeText(
+                    activity,
+                    if (saved) "Settings backup saved" else "Could not save the backup",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+    val openLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        activity.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (text.isNullOrBlank()) {
+                    Toast.makeText(activity, "Could not read that file", Toast.LENGTH_SHORT).show()
+                } else {
+                    jsonInput = text
+                    Toast.makeText(activity, "Backup loaded — tap Restore", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     MiuixDialogShell(
-        title = "Export / Import settings",
+        title = "Backup & restore settings",
         onDismiss = onDismiss,
         buttons = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MiuixButton(text = "Cancel", onClick = onDismiss, modifier = Modifier.weight(1f))
+                MiuixButton(text = "Close", onClick = onDismiss, modifier = Modifier.weight(1f))
                 MiuixButton(
-                    text = "Import",
+                    text = "Restore",
+                    primary = true,
                     onClick = {
-                        val trimmed = jsonInput.trim()
-                        val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
-                        val knownKeys = runCatching {
-                            (Json.encodeToJsonElement(PanelConfig.serializer(), PanelConfig.DEFAULT) as? JsonObject)?.keys
-                        }.getOrNull()
-                        val valid = obj != null && obj.isNotEmpty() && (knownKeys == null || obj.keys.any { it in knownKeys })
-                        if (!valid) {
-                            Toast.makeText(activity, "Paste a valid JSON settings export first", Toast.LENGTH_SHORT).show()
+                        val error = applySettingsJson(activity, jsonInput)
+                        if (error != null) {
+                            Toast.makeText(activity, error, Toast.LENGTH_SHORT).show()
                         } else {
-                            fun validFile(path: String?) = !path.isNullOrBlank() && java.io.File(path).let { it.isFile && it.canRead() }
-                            val rawImported = PanelConfig.decode(trimmed)
-                            val safeBackdrop = rawImported.backdrop.let { b ->
-                                if (b.imagePath != null && !validFile(b.imagePath)) b.copy(imagePath = null) else b
-                            }
-                            val safeArt = rawImported.art.let { a ->
-                                if (a.imagePath != null && !validFile(a.imagePath)) ArtConfig() else a
-                            }
-                            val safeVideo = rawImported.video.let { v ->
-                                val clip = v.clipPath?.takeIf(::validFile)
-                                val rev = if (clip != null) v.reversePath?.takeIf(::validFile) else null
-                                v.copy(clipPath = clip, reversePath = rev)
-                            }
-                            val safeFont = rawImported.font?.takeIf { f -> f.files.all { validFile(it.path) } }
-                            val safeWidgetFont = rawImported.widgets.font?.takeIf { f -> f.files.all { validFile(it.path) } }
-                            val safeKind = when (rawImported.backdropKind) {
-                                BackdropKind.IMAGE -> if (safeBackdrop.imagePath != null) BackdropKind.IMAGE else BackdropKind.SHADER
-                                BackdropKind.VIDEO -> if (safeVideo.clipPath != null) BackdropKind.VIDEO else BackdropKind.SHADER
-                                else -> rawImported.backdropKind
-                            }
-                            val imported = rawImported.copy(
-                                backdrop = safeBackdrop,
-                                art = safeArt,
-                                video = safeVideo,
-                                font = safeFont,
-                                widgets = rawImported.widgets.copy(font = safeWidgetFont),
-                                backdropKind = safeKind,
-                            ).sanitized()
-                            activity.writeConfig { imported }
-                            Toast.makeText(activity, "Settings imported", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(activity, "Settings restored", Toast.LENGTH_SHORT).show()
                             onDismiss()
                         }
                     },
@@ -1185,24 +1286,56 @@ private fun MiuixConfigTransferDialog(
         },
     ) {
         Text(
-            text = "Copy your current setup to share or back up, or paste an exported JSON below.",
+            text = "Back up your current setup as JSON, or restore from a backup you saved earlier. " +
+                "Photos, videos and fonts are not embedded in the backup and stay on this phone.",
             fontSize = 13.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
+        Text(
+            text = "Backup",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MiuixButton(
+                text = "Copy JSON",
+                onClick = {
+                    val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    val raw = PanelConfig.encode(activity.uiConfigState.value)
+                    cm.setPrimaryClip(ClipData.newPlainText("TergoUI settings", raw))
+                    Toast.makeText(activity, "Copied settings JSON to clipboard", Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.weight(1f),
+            )
+            MiuixButton(
+                text = "Save to file",
+                onClick = {
+                    val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                        .format(java.util.Date())
+                    saveLauncher.launch("tergo-settings-$stamp.json")
+                },
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Text(
+            text = "Restore",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
         MiuixButton(
-            text = "Copy current settings JSON",
-            onClick = {
-                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val raw = PanelConfig.encode(activity.uiConfigState.value)
-                cm.setPrimaryClip(ClipData.newPlainText("TergoUI settings", raw))
-                Toast.makeText(activity, "Copied settings JSON to clipboard", Toast.LENGTH_SHORT).show()
-            },
+            text = "Choose backup file",
+            onClick = { openLauncher.launch(arrayOf("*/*")) },
             modifier = Modifier.fillMaxWidth(),
         )
         TextField(
             value = jsonInput,
             onValueChange = { jsonInput = it },
-            label = "Paste exported JSON",
+            label = "Or paste backup JSON here",
             singleLine = false,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1309,10 +1442,15 @@ private fun MiuixAppFilterDialog(
 
 private fun drawableToImageBitmap(drawable: Drawable, sizePx: Int): ImageBitmap {
     val bmp = Bitmap.createBitmap(sizePx.coerceAtLeast(1), sizePx.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-    val c = AndroidCanvas(bmp)
-    drawable.setBounds(0, 0, c.width, c.height)
-    drawable.draw(c)
-    return bmp.asImageBitmap()
+    try {
+        val c = AndroidCanvas(bmp)
+        drawable.setBounds(0, 0, c.width, c.height)
+        drawable.draw(c)
+        return bmp.asImageBitmap()
+    } catch (t: Throwable) {
+        bmp.recycle()
+        throw t
+    }
 }
 
 @Composable
@@ -1332,7 +1470,15 @@ private fun MiuixAppPickerDialog(
     var apps by remember { mutableStateOf<List<AppPicker.App>?>(null) }
     var editingApp by remember { mutableStateOf<AppPicker.App?>(null) }
     val iconCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val ownedIcons = remember { mutableListOf<ImageBitmap>() }
     val iconPx = with(LocalDensity.current) { 38.dp.roundToPx() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            ownedIcons.forEach { it.asAndroidBitmap().takeIf { bmp -> !bmp.isRecycled }?.recycle() }
+            ownedIcons.clear()
+        }
+    }
 
     LaunchedEffect(Unit) {
         apps = withContext(Dispatchers.IO) { AppPicker.launchable(activity) }
@@ -1422,12 +1568,20 @@ private fun MiuixAppPickerDialog(
 
                         LaunchedEffect(app.pkg) {
                             if (!iconCache.containsKey(app.pkg)) {
-                                iconCache[app.pkg] = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val dr = activity.packageManager.getApplicationIcon(app.pkg)
-                                        drawableToImageBitmap(dr, iconPx)
-                                    }.getOrNull()
+                                var made: ImageBitmap? = null
+                                val loaded = try {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val dr = activity.packageManager.getApplicationIcon(app.pkg)
+                                            drawableToImageBitmap(dr, iconPx)
+                                        }.getOrNull().also { made = it }
+                                    }
+                                } catch (e: CancellationException) {
+                                    made?.asAndroidBitmap()?.takeIf { !it.isRecycled }?.recycle()
+                                    throw e
                                 }
+                                if (loaded != null) ownedIcons += loaded
+                                iconCache[app.pkg] = loaded
                             }
                         }
 
@@ -1538,24 +1692,25 @@ private fun MiuixAppPickerDialog(
                             Switch(
                                 checked = isPinned,
                                 onCheckedChange = { turnOn ->
-                                    val next = PortalApps.pinned(pinned, app.pkg, turnOn)
-                                    if (turnOn && app.pkg !in next) {
-                                        activity.toastPub("Up to ${PortalApps.MAX} apps can be selected")
-                                    } else {
-                                        activity.writeConfig { cur ->
-                                            if (turnOn) {
-                                                cur.copy(portalApps = next)
-                                            } else {
-                                                cur.copy(
-                                                    portalApps = next,
-                                                    portalDpi = cur.portalDpi - app.pkg,
-                                                    portalRotation = cur.portalRotation - app.pkg,
-                                                    portalWidth = cur.portalWidth - app.pkg,
-                                                    portalConfined = cur.portalConfined - app.pkg,
-                                                )
-                                            }
+                                    var refused = false
+                                    activity.writeConfig { cur ->
+                                        val next = PortalApps.pinned(cur.portalApps, app.pkg, turnOn)
+                                        if (turnOn && app.pkg !in next) {
+                                            refused = true
+                                            cur
+                                        } else if (turnOn) {
+                                            cur.copy(portalApps = next)
+                                        } else {
+                                            cur.copy(
+                                                portalApps = next,
+                                                portalDpi = cur.portalDpi - app.pkg,
+                                                portalRotation = cur.portalRotation - app.pkg,
+                                                portalWidth = cur.portalWidth - app.pkg,
+                                                portalConfined = cur.portalConfined - app.pkg,
+                                            )
                                         }
                                     }
+                                    if (refused) activity.toastPub("Up to ${PortalApps.MAX} apps can be selected")
                                 },
                             )
                         }
@@ -1977,6 +2132,7 @@ private fun MiuixCropArtworkDialog(
     onDismiss: () -> Unit,
 ) {
     var committed by remember(spec) { mutableStateOf(false) }
+    var submitting by remember(spec) { mutableStateOf(false) }
     val cropRef = remember(spec) { mutableStateOf<ArtCropView?>(null) }
 
     fun cancelAndClose() {
@@ -2010,8 +2166,9 @@ private fun MiuixCropArtworkDialog(
                     text = "Use it",
                     primary = true,
                     onClick = {
+                        if (submitting) return@MiuixButton
                         val view = cropRef.value ?: return@MiuixButton
-                        committed = true
+                        submitting = true
                         val accepted = if (spec.pending) {
                             ArtImport.promote(activity, ArtImport.Slot.ART_PENDING, ArtImport.Slot.ART)
                                 ?: run {
@@ -2022,6 +2179,7 @@ private fun MiuixCropArtworkDialog(
                         } else {
                             spec.path
                         }
+                        committed = true
                         activity.writeConfig {
                             it.copy(
                                 art = ArtConfig(
@@ -2065,7 +2223,7 @@ private fun MiuixVideoEditorDialog(
     spec: ActiveDialog.VideoEditor,
     onDismiss: () -> Unit,
 ) {
-    var opacity by remember(spec) { mutableFloatStateOf(spec.initial.opacity.coerceIn(0f, 1f)) }
+    var opacity by remember(spec) { mutableFloatStateOf(spec.initial.opacity.finiteIn(0f, 1f, 1f)) }
     var behind by remember(spec) { mutableIntStateOf(spec.initialBehind) }
     var pickingBehind by remember(spec) { mutableStateOf(false) }
     var exporting by remember(spec) { mutableStateOf(false) }
@@ -2075,6 +2233,9 @@ private fun MiuixVideoEditorDialog(
 
     val frameRef = remember(spec) { mutableStateOf<VideoCropView?>(null) }
     val trimRef = remember(spec) { mutableStateOf<TrimBar?>(null) }
+    val initialRange = remember(spec) {
+        TrimRange.initial(spec.initial.trimStartMs, spec.initial.trimEndMs, spec.durationMs)
+    }
     val export = remember(spec) { ClipExport(activity) }
 
     DisposableEffect(spec) {
@@ -2090,7 +2251,10 @@ private fun MiuixVideoEditorDialog(
         title = "Adjust video background",
         cancelable = !exporting,
         onDismiss = {
-            if (exporting) export.cancel()
+            if (exporting) {
+                exporting = false
+                export.cancel()
+            }
             onDismiss()
         },
         buttons = {
@@ -2101,7 +2265,10 @@ private fun MiuixVideoEditorDialog(
                 MiuixButton(
                     text = "Cancel",
                     onClick = {
-                        if (exporting) export.cancel()
+                        if (exporting) {
+                            exporting = false
+                            export.cancel()
+                        }
                         onDismiss()
                     },
                     modifier = Modifier.weight(1f),
@@ -2111,6 +2278,7 @@ private fun MiuixVideoEditorDialog(
                     primary = true,
                     enabled = !exporting && !unplayable,
                     onClick = {
+                        if (exporting) return@MiuixButton
                         val frame = frameRef.value ?: return@MiuixButton
                         val trim = trimRef.value ?: return@MiuixButton
                         val size = frame.videoSize ?: run {
@@ -2137,7 +2305,7 @@ private fun MiuixVideoEditorDialog(
                             submitted.trimStartMs,
                             submitted.trimEndMs,
                             crop,
-                            onProgress = { progressPct = it },
+                            onProgress = { if (!activity.isFinishing && !activity.isDestroyed) progressPct = it },
                             onDone = { clip, reverse, cells ->
                                 exporting = false
                                 if (activity.isFinishing || activity.isDestroyed) {
@@ -2165,7 +2333,7 @@ private fun MiuixVideoEditorDialog(
                             },
                             onError = { why ->
                                 exporting = false
-                                errorMsg = why
+                                if (!activity.isFinishing && !activity.isDestroyed) errorMsg = why
                             },
                         )
                     },
@@ -2185,6 +2353,7 @@ private fun MiuixVideoEditorDialog(
                     ground = behind
                     videoAlpha = opacity
                     setVideo(spec.source, spec.initial.panX, spec.initial.panY, spec.initial.zoom)
+                    loopRange(initialRange.first, initialRange.second)
                     onFailed = {
                         unplayable = true
                         errorMsg = "This video can't be played on this phone"

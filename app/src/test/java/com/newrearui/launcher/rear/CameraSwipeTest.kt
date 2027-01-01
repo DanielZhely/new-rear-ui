@@ -135,6 +135,16 @@ class CameraSwipeTest {
         swipe.clear()
     }
 
+    @Test fun releasePastHalfStartsTheCameraBeforeThePlateFinishesItsSpring() = with(Fixture()) {
+        pull()
+        assertTrue(feed(MotionEvent.ACTION_UP, 830f, 286f, 600L))
+        shadowOf(Looper.getMainLooper()).idleFor(160, TimeUnit.MILLISECONDS)
+        assertEquals(1, launches)
+        finish()
+        assertEquals(1, launches)
+        swipe.clear()
+    }
+
     @Test fun flickCoalescedIntoDownAndUpStillOpensOnce() = with(Fixture()) {
         assertFalse(feed(MotionEvent.ACTION_DOWN, 140f, 286f, 100L))
         assertTrue(feed(MotionEvent.ACTION_UP, 340f, 294f, 160L))

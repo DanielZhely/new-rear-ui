@@ -28,15 +28,20 @@ class BackGuard {
     val on: Boolean get() = process?.isAlive == true
 
     fun set(wanted: Boolean) {
-        if (wanted == on) return
-        if (wanted) take() else drop()
+        if (wanted) {
+            if (!on) take()
+        } else if (process != null) {
+            drop()
+        }
     }
 
     private fun take() {
         if (refused) return
         drop()
+        var started: Process? = null
         try {
             val p = ProcessBuilder("uinput", "-").redirectErrorStream(true).start()
+            started = p
             p.outputStream.apply {
                 write(REGISTER.toByteArray())
                 write('\n'.code)
@@ -48,6 +53,10 @@ class BackGuard {
             process = p
             Log.i(TAG, "portal: double tap left to the app")
         } catch (e: Exception) {
+            started?.let {
+                runCatching { it.outputStream.close() }
+                runCatching { it.destroy() }
+            }
             // No worse than before: HyperOS's double tap goes on sleeping the back.
             refused = true
             Log.w(TAG, "portal: no virtual device for the double tap (${e.message})")

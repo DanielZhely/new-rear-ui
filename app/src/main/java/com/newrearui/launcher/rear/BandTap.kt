@@ -33,13 +33,14 @@ class BandTap(
     private var x = -1
     private var y = -1
 
+    private val tokens = LongArray(3)
+
     /** Feeds one line; true when it ends a tap in the band. */
     fun feed(line: String, nowMs: Long): Boolean {
-        val t = line.trim().split(WHITESPACE).takeLast(3)
-        if (t.size < 3) return false
-        val type = t[0].toIntOrNull(16) ?: return false
-        val code = t[1].toIntOrNull(16) ?: return false
-        val value = t[2].toLongOrNull(16)?.toInt() ?: return false
+        if (!lastHexTriple(line, tokens)) return false
+        val type = tokens[0].toInt()
+        val code = tokens[1].toInt()
+        val value = tokens[2].toInt()
         if (type != EV_ABS) return false
         when (code) {
             ABS_MT_SLOT -> slot = value
@@ -103,7 +104,6 @@ class BandTap(
         private const val ABS_MT_POSITION_X = 0x35
         private const val ABS_MT_POSITION_Y = 0x36
         private const val ABS_MT_TRACKING_ID = 0x39
-        private val WHITESPACE = Regex("""\s+""")
 
         /**
          * The rear touchscreen in `getevent -pl` output: the device whose X axis is longer

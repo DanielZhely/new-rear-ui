@@ -83,7 +83,7 @@ class ControlCenterFinger(private val hit: (Float, Float) -> Int) {
         is RearTouches.Move -> move(e)
         is RearTouches.Up -> {
             val wasPull = mode == Mode.PULL
-            val preReleaseV = if (wasPull) pullSpeed.at(e.atMs) else 0f
+            val preReleaseV = if (wasPull) pullSpeed.release(e.y, e.atMs) else 0f
             val finalMove = if (mode != Mode.NONE && (e.x != lastX || e.y != lastY)) move(e) else emptyList()
             val releaseV = if (wasPull) preReleaseV else if (mode == Mode.PULL) pullSpeed.at(e.atMs) else 0f
             val out = when (mode) {

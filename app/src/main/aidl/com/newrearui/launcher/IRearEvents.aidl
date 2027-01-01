@@ -64,4 +64,7 @@ interface IRearEvents {
     void onFrontShot(in ParcelFileDescriptor file) = 16;
     oneway void onFaceCheck(IRearFaceCheck check, boolean start) = 22;
     oneway void onPortalRotation(String pkg, int turns) = 23;
+    // An app pinned or unpinned on the back's quick-app sidebar: saved in
+    // PanelConfig.portalApps, and the new app list sent back for the sidebar.
+    oneway void onPortalPinned(String pkg, boolean pinned) = 24;
 }

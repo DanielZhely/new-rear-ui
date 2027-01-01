@@ -30,7 +30,7 @@ internal class FaceChallenge(private val enrolled: FloatArray?) {
     private var firstMissAt = 0L
     private var rejectedSequences = 0
 
-    fun reset() {
+    fun reset(keepMisses: Boolean = false) {
         anchor?.fill(0f)
         anchor = null
         samples = 0
@@ -40,14 +40,18 @@ internal class FaceChallenge(private val enrolled: FloatArray?) {
         lastAt = 0
         track = null
         box = null
+        if (!keepMisses) {
+            misses = 0
+            firstMissAt = 0L
+        }
     }
 
     fun frame(
         frame: Bitmap, faces: List<Face>, now: Long, engine: FaceEngine,
         hint: (FaceHint) -> Unit, complete: (FloatArray) -> Unit,
     ) {
-        fun restart(why: FaceHint) {
-            reset()
+        fun restart(why: FaceHint, keepMisses: Boolean = false) {
+            reset(keepMisses)
             hint(why)
         }
         if (enrolled != null && faces.isEmpty() && tooDark(frame)) {
@@ -83,7 +87,7 @@ internal class FaceChallenge(private val enrolled: FloatArray?) {
                 // Allow the lens to settle. Three blurry frames can arrive in a tenth of a second.
                 if (misses++ == 0) firstMissAt = now
                 val failed = misses >= 3 && now - firstMissAt >= 500
-                return restart(if (failed) FaceHint.MISMATCH else FaceHint.STILL)
+                return restart(if (failed) FaceHint.MISMATCH else FaceHint.STILL, keepMisses = true)
             }
             // A confirmed match breaks the run of misses from camera startup.
             misses = 0

@@ -222,8 +222,7 @@ data class ExternalClockAlarm(
 ) {
     fun formatTime(is24h: Boolean): String {
         if (triggerWallMs <= 0L) return "--:--"
-        val fmt = java.text.SimpleDateFormat(if (is24h) "HH:mm" else "h:mm", Locale.getDefault())
-        return fmt.format(java.util.Date(triggerWallMs))
+        return formatAlarmTime(triggerWallMs, is24h)
     }
 
     fun countdownSubtext(nowWallMs: Long): String {
@@ -243,6 +242,23 @@ data class ExternalClockAlarm(
 
     companion object {
         val INACTIVE = ExternalClockAlarm()
+        private var fmtLocale: Locale? = null
+        private var fmtTz: String? = null
+        private var fmt24: java.text.SimpleDateFormat? = null
+        private var fmt12: java.text.SimpleDateFormat? = null
+
+        private fun formatAlarmTime(wallMs: Long, is24h: Boolean): String {
+            val loc = Locale.getDefault()
+            val tz = java.util.TimeZone.getDefault().id
+            if (fmtLocale != loc || fmtTz != tz) {
+                fmtLocale = loc
+                fmtTz = tz
+                fmt24 = java.text.SimpleDateFormat("HH:mm", loc)
+                fmt12 = java.text.SimpleDateFormat("h:mm", loc)
+            }
+            return (if (is24h) fmt24 else fmt12)!!.format(java.util.Date(wallMs))
+        }
+
         private val CLOCK_ALARM_PACKAGES = setOf(
             "com.android.deskclock",
             "com.google.android.deskclock",
@@ -783,6 +799,7 @@ class WidgetTimerRuntime {
     var completedSessions: Int = 0
         private set
     private var lastMinutes: Int = 25
+    private val endCal = java.util.Calendar.getInstance()
     private var storedRemainingMs: Long = 25 * 60_000L
     private var startedAtMs: Long = 0L
 
@@ -843,9 +860,9 @@ class WidgetTimerRuntime {
             if (rem <= 0L) return "Done"
             if (rem < total) return "Paused"
         }
-        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowWallMs + rem }
-        val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
-        val m = cal.get(java.util.Calendar.MINUTE)
+        endCal.timeInMillis = nowWallMs + rem
+        val h = endCal.get(java.util.Calendar.HOUR_OF_DAY)
+        val m = endCal.get(java.util.Calendar.MINUTE)
         return if (is24h) String.format(Locale.US, "Ends %02d:%02d", h, m)
         else {
             val h12 = ((h + 11) % 12) + 1
@@ -873,6 +890,9 @@ class WidgetTimerRuntime {
         }
     }
 }
+
+private class CachedAsset<T : Any>(val value: T?)
+private class SkyGradientPlan(val colors: IntArray, val positions: FloatArray)
 
 /** Reads device telemetry (with short cache TTL so 120Hz animations allocate nothing) and paints all 5 widgets. */
 class RearWidgetsRenderer(private val context: Context) {
@@ -1307,7 +1327,7 @@ class RearWidgetsRenderer(private val context: Context) {
             val gen = alarmCacheGen.get()
             lastAlarmPollMs = nowMono
             runCatching {
-                snapshotWorker.execute {
+                snapshotExecutor().execute {
                     try {
                         val (ms, pkg) = readAlarmClock(System.currentTimeMillis())
                         if (alarmCacheGen.get() == gen) {
@@ -1400,9 +1420,13 @@ class RearWidgetsRenderer(private val context: Context) {
     private var lastSkyH = Float.NaN
     private var lastSkyShader: LinearGradient? = null
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val skyBitmapCache = HashMap<Int, android.graphics.Bitmap?>()
-    private val timerAssetCache = HashMap<String, android.graphics.Bitmap?>()
-    private val alarmAssetCache = HashMap<String, android.graphics.Bitmap?>()
+    private val skyBitmapCache = HashMap<Int, CachedAsset<android.graphics.Bitmap>>()
+    private val timerAssetCache = HashMap<String, CachedAsset<android.graphics.Bitmap>>()
+    private val alarmAssetCache = HashMap<String, CachedAsset<android.graphics.Bitmap>>()
+    private val skyCalendar: java.util.Calendar = java.util.Calendar.getInstance()
+    private val skyGradientPlans = HashMap<Int, SkyGradientPlan>()
+    private val skyScaledColors = IntArray(5)
+    private val skyStars = arrayOfNulls<android.graphics.Bitmap>(3)
     private val dstRect = RectF()
     private var activeFace: PanelType.Face? = null
     private var activeFallbackTypeface: Typeface? = null
@@ -1410,34 +1434,41 @@ class RearWidgetsRenderer(private val context: Context) {
     private var cachedToday: LocalDate = LocalDate.now()
     private var cachedTodayMs: Long = 0L
 
-    private fun timerAsset(name: String): android.graphics.Bitmap? =
-        timerAssetCache.getOrPut(name) {
-            runCatching {
-                context.assets.open("xiaomi_timer/$name").use { stream ->
-                    android.graphics.BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()
-        }
+    private fun timerAsset(name: String): android.graphics.Bitmap? {
+        timerAssetCache[name]?.let { return it.value }
+        val decoded = runCatching {
+            context.assets.open("xiaomi_timer/$name").use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream)
+            }
+        }.getOrNull()
+        timerAssetCache[name] = CachedAsset<android.graphics.Bitmap>(decoded)
+        return decoded
+    }
 
-    private fun alarmAsset(name: String): android.graphics.Bitmap? =
-        alarmAssetCache.getOrPut(name) {
-            runCatching {
-                context.assets.open("xiaomi_alarm/$name").use { stream ->
-                    android.graphics.BitmapFactory.decodeStream(stream)
-                }
-            }.getOrNull()
-        }
+    private fun alarmAsset(name: String): android.graphics.Bitmap? {
+        alarmAssetCache[name]?.let { return it.value }
+        val decoded = runCatching {
+            context.assets.open("xiaomi_alarm/$name").use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream)
+            }
+        }.getOrNull()
+        alarmAssetCache[name] = CachedAsset<android.graphics.Bitmap>(decoded)
+        return decoded
+    }
 
-    private fun skyBitmap(resId: Int): android.graphics.Bitmap? =
-        skyBitmapCache.getOrPut(resId) {
-            runCatching { android.graphics.BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
-        }
+    private fun skyBitmap(resId: Int): android.graphics.Bitmap? {
+        skyBitmapCache[resId]?.let { return it.value }
+        val decoded = runCatching { android.graphics.BitmapFactory.decodeResource(context.resources, resId) }.getOrNull()
+        skyBitmapCache[resId] = CachedAsset<android.graphics.Bitmap>(decoded)
+        return decoded
+    }
 
     private fun todayCached(@Suppress("UNUSED_PARAMETER") nowMs: Long): LocalDate {
-        val tickMs = SystemClock.elapsedRealtime()
-        if (tickMs - cachedTodayMs !in 0L..60_000L) {
-            cachedTodayMs = tickMs
-            cachedToday = LocalDate.now()
+        val wall = System.currentTimeMillis()
+        if (cachedTodayMs == 0L || wall < cachedTodayMs || wall - cachedTodayMs > 1_000L) {
+            cachedTodayMs = wall
+            val today = LocalDate.now()
+            if (today != cachedToday) cachedToday = today
         }
         return cachedToday
     }
@@ -1472,10 +1503,12 @@ class RearWidgetsRenderer(private val context: Context) {
         }.getOrElse { xiaomiWeatherRegular }
     }
     private val fallbackTypefaceCache = HashMap<Pair<Typeface?, Boolean>, Typeface>(8)
-    private fun cachedFallbackTypeface(fallback: Typeface?, bold: Boolean): Typeface =
-        fallbackTypefaceCache.getOrPut(fallback to bold) {
+    private fun cachedFallbackTypeface(fallback: Typeface?, bold: Boolean): Typeface {
+        if (fallbackTypefaceCache.size > 32) fallbackTypefaceCache.clear()
+        return fallbackTypefaceCache.getOrPut(fallback to bold) {
             Typeface.create(fallback, if (bold) Typeface.BOLD else Typeface.NORMAL)
         }
+    }
 
     private fun applyFont(face: PanelType.Face?, fallback: Typeface?, bold: Boolean) {
         if (forceWeatherMiSans) {
@@ -1514,13 +1547,16 @@ class RearWidgetsRenderer(private val context: Context) {
     private val pulseMatrix = android.graphics.Matrix()
     private val weatherFmtDate = java.util.Date()
     private var weatherFmtLocale: Locale? = null
+    private var weatherFmtTz: String? = null
     private var weatherFmt24: java.text.SimpleDateFormat? = null
     private var weatherFmt12: java.text.SimpleDateFormat? = null
 
     private fun weatherClockString(is24h: Boolean): String {
         val loc = Locale.getDefault()
-        if (weatherFmtLocale != loc) {
+        val tz = java.util.TimeZone.getDefault().id
+        if (weatherFmtLocale != loc || weatherFmtTz != tz) {
             weatherFmtLocale = loc
+            weatherFmtTz = tz
             weatherFmt24 = java.text.SimpleDateFormat("HH:mm", loc)
             weatherFmt12 = java.text.SimpleDateFormat("h:mm", loc)
         }
@@ -1565,12 +1601,35 @@ class RearWidgetsRenderer(private val context: Context) {
     @Volatile private var cachedSys = SystemSnapshot(6.2f, 16f, 39, 184f, 512f, 64, 51_840_000L, 9.8f, 8, 2.6f, 120, "16")
     private val chargeRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
     private val sysRefreshing = java.util.concurrent.atomic.AtomicBoolean(false)
-    private val snapshotWorker by lazy {
-        java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-            Thread(r, "rear-widget-snap").apply { isDaemon = true }
+    private val snapshotWorkerLock = Any()
+    @Volatile private var snapshotWorker: java.util.concurrent.ExecutorService? = null
+
+    private fun snapshotExecutor(): java.util.concurrent.ExecutorService {
+        snapshotWorker?.let { return it }
+        synchronized(snapshotWorkerLock) {
+            snapshotWorker?.let { return it }
+            val created = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "rear-widget-snap").apply { isDaemon = true }
+            }
+            snapshotWorker = created
+            return created
         }
     }
-    private val xiaomiWeatherCache = HashMap<Int, Drawable?>()
+
+    /** Shuts down the snapshot worker; a later snapshot request recreates it after reattach. */
+    fun release() {
+        val worker = synchronized(snapshotWorkerLock) {
+            val current = snapshotWorker
+            snapshotWorker = null
+            current
+        }
+        worker?.shutdownNow()
+        alarmRefreshing.set(false)
+        chargeRefreshing.set(false)
+        sysRefreshing.set(false)
+    }
+
+    private val xiaomiWeatherCache = HashMap<Int, CachedAsset<Drawable>>()
 
     private fun xiaomiWeatherDrawable(sample: WeatherReading): Drawable? {
         val resId = when (sample.condition) {
@@ -1585,9 +1644,10 @@ class RearWidgetsRenderer(private val context: Context) {
             Condition.SNOW -> R.drawable.xiaomi_weather_light_snow
             Condition.THUNDER -> R.drawable.xiaomi_weather_thunder_storm
         }
-        return xiaomiWeatherCache.getOrPut(resId) {
-            runCatching { ContextCompat.getDrawable(context, resId)?.mutate() }.getOrNull()
-        }
+        xiaomiWeatherCache[resId]?.let { return it.value }
+        val drawable = runCatching { ContextCompat.getDrawable(context, resId)?.mutate() }.getOrNull()
+        xiaomiWeatherCache[resId] = CachedAsset<Drawable>(drawable)
+        return drawable
     }
 
     fun chargingSnapshot(@Suppress("UNUSED_PARAMETER") nowMs: Long = SystemClock.elapsedRealtime()): ChargingSnapshot {
@@ -1600,7 +1660,7 @@ class RearWidgetsRenderer(private val context: Context) {
         if (tickMs - lastChargeSampleMs > 900L && chargeRefreshing.compareAndSet(false, true)) {
             lastChargeSampleMs = tickMs
             runCatching {
-                snapshotWorker.execute {
+                snapshotExecutor().execute {
                     try {
                         cachedCharge = readChargingSnapshot()
                     } finally {
@@ -1622,7 +1682,7 @@ class RearWidgetsRenderer(private val context: Context) {
         if (tickMs - lastSysSampleMs > 1900L && sysRefreshing.compareAndSet(false, true)) {
             lastSysSampleMs = tickMs
             runCatching {
-                snapshotWorker.execute {
+                snapshotExecutor().execute {
                     try {
                         cachedSys = readSystemSnapshot()
                     } finally {
@@ -1726,14 +1786,16 @@ class RearWidgetsRenderer(private val context: Context) {
         fadeToBlack: Float,
         nowMs: Long,
     ) {
-        val cal = java.util.Calendar.getInstance()
-        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
-        val minute = cal.get(java.util.Calendar.MINUTE)
+        skyCalendar.timeInMillis = System.currentTimeMillis()
+        val hour = skyCalendar.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = skyCalendar.get(java.util.Calendar.MINUTE)
         val cond = reading?.condition ?: if (hour in 6..19) Condition.CLEAR_DAY else Condition.CLEAR_NIGHT
         val isDay = reading?.isDay ?: (cond != Condition.CLEAR_NIGHT && hour in 6..19)
         val slot = xiaomiTimeSlot(hour, minute, isDay)
 
-        val (colors5, poses5) = xiaomiSkyGradient(cond, isDay, slot)
+        val plan = xiaomiSkyGradient(cond, isDay, slot)
+        val colors5 = plan.colors
+        val poses5 = plan.positions
         val skyFade = (1f - fadeToBlack).coerceIn(0f, 1f)
         val fadeByte = (skyFade * 255f).roundToInt().coerceIn(0, 255)
         val skyKey = (cond.ordinal.toLong() shl 24) or ((if (isDay) 1L else 0L) shl 20) or
@@ -1745,10 +1807,10 @@ class RearWidgetsRenderer(private val context: Context) {
             lastSkyKey = skyKey
             lastSkyY = top
             lastSkyH = height
-            val scaled = IntArray(5) { idx -> scaleRgb(colors5[idx], skyFade) }
+            for (idx in 0 until 5) skyScaledColors[idx] = scaleRgb(colors5[idx], skyFade)
             lastSkyShader = LinearGradient(
                 left, top, left, top + height,
-                scaled, poses5, Shader.TileMode.CLAMP,
+                skyScaledColors, poses5, Shader.TileMode.CLAMP,
             )
         }
         bgSkyPaint.shader = lastSkyShader
@@ -1796,14 +1858,12 @@ class RearWidgetsRenderer(private val context: Context) {
         // 3. Stock Xiaomi lower atmospheric textures (star1..3, rain, snow, + thunder flash).
         when (cond) {
             Condition.CLEAR_NIGHT -> {
-                val stars = arrayOf(
-                    skyBitmap(R.drawable.xiaomi_sky_star_1),
-                    skyBitmap(R.drawable.xiaomi_sky_star_2),
-                    skyBitmap(R.drawable.xiaomi_sky_star_3),
-                )
+                skyStars[0] = skyBitmap(R.drawable.xiaomi_sky_star_1)
+                skyStars[1] = skyBitmap(R.drawable.xiaomi_sky_star_2)
+                skyStars[2] = skyBitmap(R.drawable.xiaomi_sky_star_3)
                 val baseUnit = minOf(width, height) / 150f
                 for (i in 0 until 26) {
-                    val bmp = stars[i % 3] ?: continue
+                    val bmp = skyStars[i % 3] ?: continue
                     val sx = left + width * (((i * 73 + 17) % 97) / 97f)
                     val sy = top + height * 0.78f * (((i * 41 + 11) % 89) / 89f)
                     val sz = (0.22f + ((i * 29) % 50) / 100f) * 24f * baseUnit.coerceIn(0.6f, 2.2f)
@@ -1909,40 +1969,60 @@ class RearWidgetsRenderer(private val context: Context) {
     }
 
     /** Exact 5-stop Xiaomi HyperOS sky gradient colors & anchor positions from manifest.xml. */
-    private fun xiaomiSkyGradient(cond: Condition, isDay: Boolean, slot: Int): Pair<IntArray, FloatArray> {
-        return when (cond) {
+    private fun xiaomiSkyGradient(cond: Condition, isDay: Boolean, slot: Int): SkyGradientPlan {
+        val s = slot.coerceIn(0, 15)
+        val key = (cond.ordinal shl 6) or ((if (isDay) 1 else 0) shl 5) or s
+        skyGradientPlans[key]?.let { return it }
+        val plan = when (cond) {
             Condition.CLEAR_DAY, Condition.CLEAR_NIGHT, Condition.PARTLY -> {
-                val s = if (cond == Condition.CLEAR_NIGHT) 0 else slot.coerceIn(0, 15)
-                intArrayOf(
-                    XIAOMI_CLEAR_TOP[s],
-                    XIAOMI_CLEAR_MID1[s],
-                    XIAOMI_CLEAR_MID2[s],
-                    XIAOMI_CLEAR_MID3[s],
-                    XIAOMI_CLEAR_BOT[s],
-                ) to floatArrayOf(0f, XIAOMI_CLEAR_P1[s], XIAOMI_CLEAR_P2[s], XIAOMI_CLEAR_P3[s], 1f)
+                val clearSlot = if (cond == Condition.CLEAR_NIGHT) 0 else s
+                SkyGradientPlan(
+                    intArrayOf(
+                        XIAOMI_CLEAR_TOP[clearSlot],
+                        XIAOMI_CLEAR_MID1[clearSlot],
+                        XIAOMI_CLEAR_MID2[clearSlot],
+                        XIAOMI_CLEAR_MID3[clearSlot],
+                        XIAOMI_CLEAR_BOT[clearSlot],
+                    ),
+                    floatArrayOf(0f, XIAOMI_CLEAR_P1[clearSlot], XIAOMI_CLEAR_P2[clearSlot], XIAOMI_CLEAR_P3[clearSlot], 1f),
+                )
             }
             Condition.OVERCAST -> if (isDay) {
-                intArrayOf(0xFF3E5382.toInt(), 0xFF475E8B.toInt(), 0xFF576D95.toInt(), 0xFF657899.toInt(), 0xFF7D8794.toInt()) to
-                    floatArrayOf(0f, 0.3201f, 0.5901f, 0.8001f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF3E5382.toInt(), 0xFF475E8B.toInt(), 0xFF576D95.toInt(), 0xFF657899.toInt(), 0xFF7D8794.toInt()),
+                    floatArrayOf(0f, 0.3201f, 0.5901f, 0.8001f, 1f),
+                )
             } else {
-                intArrayOf(0xFF0A0D1F.toInt(), 0xFF111428.toInt(), 0xFF181D38.toInt(), 0xFF21284A.toInt(), 0xFF373E60.toInt()) to
-                    floatArrayOf(0f, 0.2101f, 0.4201f, 0.6301f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF0A0D1F.toInt(), 0xFF111428.toInt(), 0xFF181D38.toInt(), 0xFF21284A.toInt(), 0xFF373E60.toInt()),
+                    floatArrayOf(0f, 0.2101f, 0.4201f, 0.6301f, 1f),
+                )
             }
             Condition.FOG, Condition.DRIZZLE, Condition.RAIN, Condition.SHOWERS, Condition.THUNDER -> if (isDay && cond != Condition.THUNDER) {
-                intArrayOf(0xFF496285.toInt(), 0xFF546D89.toInt(), 0xFF60788D.toInt(), 0xFF6E8591.toInt(), 0xFF809596.toInt()) to
-                    floatArrayOf(0f, 0.2301f, 0.4601f, 0.7101f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF496285.toInt(), 0xFF546D89.toInt(), 0xFF60788D.toInt(), 0xFF6E8591.toInt(), 0xFF809596.toInt()),
+                    floatArrayOf(0f, 0.2301f, 0.4601f, 0.7101f, 1f),
+                )
             } else {
-                intArrayOf(0xFF0A0D1F.toInt(), 0xFF111428.toInt(), 0xFF181D38.toInt(), 0xFF21284A.toInt(), 0xFF373E60.toInt()) to
-                    floatArrayOf(0f, 0.2101f, 0.4201f, 0.6301f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF0A0D1F.toInt(), 0xFF111428.toInt(), 0xFF181D38.toInt(), 0xFF21284A.toInt(), 0xFF373E60.toInt()),
+                    floatArrayOf(0f, 0.2101f, 0.4201f, 0.6301f, 1f),
+                )
             }
             Condition.SNOW -> if (isDay) {
-                intArrayOf(0xFF415296.toInt(), 0xFF5968AA.toInt(), 0xFF6D7CBF.toInt(), 0xFF99A0D2.toInt(), 0xFFC4C2E6.toInt()) to
-                    floatArrayOf(0f, 0.1901f, 0.4001f, 0.6901f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF415296.toInt(), 0xFF5968AA.toInt(), 0xFF6D7CBF.toInt(), 0xFF99A0D2.toInt(), 0xFFC4C2E6.toInt()),
+                    floatArrayOf(0f, 0.1901f, 0.4001f, 0.6901f, 1f),
+                )
             } else {
-                intArrayOf(0xFF252B42.toInt(), 0xFF2B3049.toInt(), 0xFF353A53.toInt(), 0xFF40455B.toInt(), 0xFF545260.toInt()) to
-                    floatArrayOf(0f, 0.3201f, 0.5901f, 0.8001f, 1f)
+                SkyGradientPlan(
+                    intArrayOf(0xFF252B42.toInt(), 0xFF2B3049.toInt(), 0xFF353A53.toInt(), 0xFF40455B.toInt(), 0xFF545260.toInt()),
+                    floatArrayOf(0f, 0.3201f, 0.5901f, 0.8001f, 1f),
+                )
             }
         }
+        skyGradientPlans[key] = plan
+        return plan
     }
 
     companion object {
@@ -2155,7 +2235,7 @@ class RearWidgetsRenderer(private val context: Context) {
                             topInset = topInset,
                             bottomInset = bottomInset,
                             fitnessCfg = config.effectiveWidgets.fitness,
-                            drawBackground = false,
+                            drawBackground = true,
                             contentAlpha = contentAlpha,
                         )
                         canvas.restore()
@@ -2197,7 +2277,7 @@ class RearWidgetsRenderer(private val context: Context) {
             }
         }
 
-        val slots = WidgetLayout.resolveFullscreenSlots(config.effectiveWidgets, charge.plugged, externalTimerActive = extActive)
+        val slots = WidgetLayout.resolveFullscreenSlots(config.effectiveWidgets, charge.plugged, leftInset, topInset, bottomInset, externalTimerActive = extActive)
         if (extBackdropOn && visible.contains(WidgetId.CLOCK_TIMER)) {
             val timerBox = slots.firstOrNull { it.id == WidgetId.CLOCK_TIMER }
             if (timerBox != null) {
@@ -2671,7 +2751,7 @@ class RearWidgetsRenderer(private val context: Context) {
         }
 
         val isFullscreenBackdropCard = fullscreen && (
-            (config.effectiveWidgets.fullscreenCarousel && box.id == WidgetId.FITNESS) ||
+            box.id == WidgetId.FITNESS ||
                 (box.id == WidgetId.WEATHER && config.effectiveWidgets.fullscreenWeatherBg)
             )
         if (!isFullscreenBackdropCard) {
@@ -2814,11 +2894,11 @@ class RearWidgetsRenderer(private val context: Context) {
                             config = config.copy(fitnessColorPreset = config.effectiveWidgets.fitness.colorPreset),
                             typeface = widgetTypeface,
                             cornerRadius = (frame.cornerRadius / fit).coerceAtLeast(16f),
-                            alpha = alpha,
+                            alpha = if (fullscreen) pageAlpha.coerceIn(0f, 1f) else alpha,
                             fadeToBlack = aodBlend,
                             is24h = !config.twelveHour(isPhone24h()),
                             fitnessCfg = config.effectiveWidgets.fitness,
-                            drawBackground = !fullscreen,
+                            drawBackground = true,
                         )
                         canvas.restore()
                     }
@@ -4363,12 +4443,17 @@ class RearWidgetsRenderer(private val context: Context) {
     }
 
     private fun ellipsize(text: String, maxWidth: Float): String {
+        if (text.length > 160) return ellipsize(text.take(160), maxWidth)
         if (textPaint.measureText(text) <= maxWidth) return text
         val ellipW = textPaint.measureText("…")
         val target = (maxWidth - ellipW).coerceAtLeast(0f)
-        var end = text.length
-        while (end > 1 && textPaint.measureText(text, 0, end) > target) end--
-        return text.substring(0, end).trimEnd() + "…"
+        var lo = 0
+        var hi = text.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            if (textPaint.measureText(text, 0, mid) <= target) lo = mid else hi = mid - 1
+        }
+        return text.substring(0, lo).trimEnd() + "…"
     }
 
     private var matYouTimerBgColor = 0
@@ -4515,16 +4600,23 @@ class RearWidgetsRenderer(private val context: Context) {
         bitmapPaint.alpha = 255
     }
 
+    private var lastTimerDigitsSecs = Long.MIN_VALUE
+    private var lastTimerDigitsText = ""
+
     private fun formatTimerDigits(totalSecs: Long): String {
         val clamped = totalSecs.coerceAtLeast(0L)
+        if (clamped == lastTimerDigitsSecs) return lastTimerDigitsText
         val hrs = clamped / 3600L
         val mins = (clamped % 3600L) / 60L
         val secs = clamped % 60L
-        return if (hrs > 0L) {
+        val text = if (hrs > 0L) {
             String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
         } else {
             String.format(Locale.US, "%02d:%02d", mins, secs)
         }
+        lastTimerDigitsSecs = clamped
+        lastTimerDigitsText = text
+        return text
     }
 
     private fun blendArgb(fromColor: Int, toColor: Int, fraction: Float): Int {
@@ -4591,7 +4683,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val isMinimal = cfg.layout == ClockTimerWidgetConfig.LAYOUT_MINIMAL || h < 76f
         val isCompact = cfg.layout == ClockTimerWidgetConfig.LAYOUT_COMPACT && !isMinimal
 
-        val setterHeaderSz = (16f * scale).coerceIn(11f, minOf(30f, h * 0.14f))
+        val setterHeaderSz = (16f * scale).coerceIn(11f, minOf(30f, h * 0.14f).coerceAtLeast(11f))
         val setterHeaderH = if (cfg.showTitle || cfg.showIcon || (cfg.showStatus && isCompact)) {
             maxOf(if (cfg.showIcon) (setterHeaderSz * 1.18f).coerceIn(13f, 34f) else 0f, setterHeaderSz * 1.1f) + 6f * scale
         } else 0f
@@ -4628,7 +4720,7 @@ class RearWidgetsRenderer(private val context: Context) {
         textPaint.fontFeatureSettings = null
 
         val setterStatusStr = if (cfg.showStatus && !isCompact) cfg.statusText.ifBlank { "Ready" } else ""
-        val setterStatusSz = if (setterStatusStr.isNotBlank()) (13.5f * scale).coerceIn(10f, setterMidH * 0.22f) else 0f
+        val setterStatusSz = if (setterStatusStr.isNotBlank()) (13.5f * scale).coerceIn(10f, (setterMidH * 0.22f).coerceAtLeast(10f)) else 0f
         val setterVGap = (4f * scale).coerceIn(2f, 10f)
         val setterMainRowH = maxOf(setterTimeSz, adjBtnSz, inlineStartSz)
         val setterRowCy = if (setterStatusStr.isNotBlank()) setterMidCy - (setterStatusSz + setterVGap) * 0.4f else setterMidCy
@@ -4650,7 +4742,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val activeIconSz = (20f * s).coerceIn(13f, 48f)
         val activeHeaderH = maxOf(activeIconSz, activeLabelSz * 1.15f)
 
-        val activeBtnSz = (64f * s).coerceIn(34f, minOf(w * 0.29f, h * 0.27f, 132f))
+        val activeBtnSz = (64f * s).coerceIn(34f, minOf(w * 0.29f, h * 0.27f, 132f).coerceAtLeast(34f))
         val awakeBtnCy = b - 6f * s - activeBtnSz * 0.5f
         val awakeBtnTop = awakeBtnCy - activeBtnSz * 0.5f
         val activeBtnCy = awakeBtnCy + (1f - ctrlE) * 18f * s
@@ -5192,7 +5284,7 @@ class RearWidgetsRenderer(private val context: Context) {
         val controlsAlpha = (alpha * ctrlE).coerceIn(0f, 1f)
         val isMatYou = theme == PanelTheme.MATERIAL_YOU
 
-        val btnSize = (64f * s).coerceIn(34f, minOf(w * 0.29f, h * 0.27f, 132f))
+        val btnSize = (64f * s).coerceIn(34f, minOf(w * 0.29f, h * 0.27f, 132f).coerceAtLeast(34f))
         val awakeBtnCy = b - 6f * s - btnSize * 0.5f
         val awakeBtnTop = awakeBtnCy - btnSize * 0.5f
         val btnCy = awakeBtnCy + (1f - ctrlE) * 18f * s

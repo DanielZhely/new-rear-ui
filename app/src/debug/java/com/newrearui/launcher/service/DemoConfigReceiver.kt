@@ -25,13 +25,15 @@ import kotlinx.serialization.json.jsonObject
 class DemoConfigReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val patch = intent.getStringExtra("json") ?: return
-        val store = ConfigStore(context)
-        val base = Json.parseToJsonElement(PanelConfig.encode(store.load())).jsonObject
-        val next = PanelConfig.decode(merge(base, Json.parseToJsonElement(patch).jsonObject).toString())
-        store.save(next)
-        val graph = Graph.of(context)
-        graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, next))
-        Log.i("NewRearUiDemo", "config patched: $patch")
+        runCatching {
+            val store = ConfigStore(context)
+            val base = Json.parseToJsonElement(PanelConfig.encode(store.load())).jsonObject
+            val next = PanelConfig.decode(merge(base, Json.parseToJsonElement(patch).jsonObject).toString())
+            store.save(next)
+            val graph = Graph.of(context)
+            graph.bridge.update(WeatherPoll.payload(graph.repository.state.value, next))
+            Log.i("NewRearUiDemo", "config patched: $patch")
+        }.onFailure { Log.w("NewRearUiDemo", "bad config patch ignored: ${it.message}") }
     }
 
     private fun merge(a: JsonObject, b: JsonObject): JsonObject = JsonObject(

@@ -11,7 +11,6 @@ object VolumeKeyParser {
     private const val CODE_VOLUME_DOWN = 0x0072
     private const val CODE_VOLUME_UP = 0x0073
 
-    private val WHITESPACE = Regex("\\s+")
     private val ADD_DEVICE = Regex("""^add device \d+:\s*(\S+)""")
 
     /** Returns every input device path in `getevent -pl` that reports KEY_VOLUMEUP or KEY_VOLUMEDOWN. */
@@ -47,11 +46,11 @@ object VolumeKeyParser {
      * - `0` for release / unrelated events.
      */
     fun parseDirection(line: String): Int {
-        val tokens = line.trim().split(WHITESPACE).takeLast(3)
-        if (tokens.size < 3) return 0
-        val type = tokens[0].toIntOrNull(16) ?: return 0
-        val code = tokens[1].toIntOrNull(16) ?: return 0
-        val value = tokens[2].toLongOrNull(16)?.toInt() ?: return 0
+        val tokens = LongArray(3)
+        if (!lastHexTriple(line, tokens)) return 0
+        val type = tokens[0].toInt()
+        val code = tokens[1].toInt()
+        val value = tokens[2].toInt()
         if (type != EV_KEY || (value != 1 && value != 2)) return 0
         return when (code) {
             CODE_VOLUME_UP -> 1

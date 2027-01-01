@@ -84,6 +84,13 @@ object StatePayload {
         }
     }.toString()
 
+    /** True when [json] is an object carrying its own config, not a state-only stub. */
+    fun carriesConfig(json: String): Boolean = try {
+        (Json.parseToJsonElement(json) as? JsonObject)?.containsKey("config") == true
+    } catch (_: Exception) {
+        false
+    }
+
     fun decode(json: String): PanelPayload = try {
         val root = Json.parseToJsonElement(json) as? JsonObject ?: return PanelPayload(PanelState.EMPTY)
         val weather = (root["weather"] as? JsonObject)?.let { w ->

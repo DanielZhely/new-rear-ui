@@ -112,6 +112,9 @@ class ShellOverlay(
         /** Optional dim progress override (0..1); negative means use [frame]. */
         fun dimProgress(): Float = -1f
 
+        /** Optional blur progress override (0..1); negative means use [frame]. */
+        fun blurProgress(): Float = -1f
+
         /**
          * One run's painting, made on its render thread when it starts (a run's paints and
          * painters are its own, so an overlapping run shares nothing mutable).
@@ -168,6 +171,10 @@ class ShellOverlay(
     /** Once per process: the firmware gives no way to make the sheet a trusted overlay. */
     @Volatile private var untrustedLogged = false
 
+    /** True once the current run has posted at least one frame to SurfaceFlinger. */
+    @Volatile var firstFrameDrawn = false
+        private set
+
     /**
      * The sheet and its blocker are on the rear: true from a [begin] that returned true
      * until [end], false at once if the render loop dies (its layers are then gone).
@@ -215,6 +222,7 @@ class ShellOverlay(
                 t.setVisibility(blocker, true).setVisibility(sheet, true).apply()
             }
             val r = Run(++gen, blocker, sheet, blockerSurface, surface)
+            firstFrameDrawn = false
             registerActiveLayers(blocker, sheet)
             run = r
             thread = Thread({ render(r) }, layer).apply { isDaemon = true; start() }
@@ -248,6 +256,7 @@ class ShellOverlay(
         val r = run
         run = null
         gen++
+        firstFrameDrawn = false
         if (r != null) synchronized(r) {
             r.live = false
             hide(r.blocker, r.sheet)
@@ -271,9 +280,9 @@ class ShellOverlay(
         try {
             runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
             // These shell surfaces have no Window whose preferredRefreshRate can vote.
-            // Keep the rear shell locked at 60 Hz at all times.
+            // Ask the rear for its full 120 Hz while anything of ours moves.
             runCatching {
-                r.surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ALWAYS)
+                r.surface.setFrameRate(120f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ALWAYS)
             }.onFailure { Log.w(TAG, "$what: refresh-rate request unavailable: ${it.message}") }
             loop(r)
         } catch (_: InterruptedException) {
@@ -339,14 +348,14 @@ class ShellOverlay(
                         hardware = false; continue
                     }
                 } else surface.lockCanvas(null)
-                var p = 0f
+                val p = content.frame().coerceIn(0f, 1f)
+                val dp = content.dimProgress().let { if (it < 0f) p else it.coerceIn(0f, 1f) }
+                val bp = content.blurProgress().let { if (it < 0f) p else it.coerceIn(0f, 1f) }
                 try {
                     canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                     // Panel units from here on, stretched to the rear (see the class comment).
                     canvas.scale(rear.fitX, rear.fitY)
                     synchronized(DRAW) {
-                        p = content.frame().coerceIn(0f, 1f)
-                        val dp = content.dimProgress().let { if (it < 0f) p else it.coerceIn(0f, 1f) }
                         // Over the whole layer: SurfaceFlinger blurs under it, and the dim is the sheet's ground.
                         dim.color = dimColor(dp)
                         canvas.drawRect(full, dim)
@@ -356,8 +365,9 @@ class ShellOverlay(
                     surface.unlockCanvasAndPost(canvas)
                 }
                 // With the frame it goes with, and only when it moves.
-                val radius = Math.round(blurMax * p)
+                val radius = Math.round(blurMax * bp)
                 if (blurs && radius != blurred && blur(r, radius)) blurred = radius
+                if (gen == r.gen) firstFrameDrawn = true
                 drawn = v
                 synchronized(progressLock) { if (gen == r.gen) onProgress?.invoke(p) }
             }
@@ -448,38 +458,44 @@ class ShellOverlay(
         capture: () -> CapturedBackdrop?,
         wake: () -> Unit,
         isBusy: () -> Boolean = { false },
+        private val refreshMs: Long = BackdropCadence.REFRESH_MS,
     ) {
-        private val guard = Any()
+        private val guard = java.lang.Object()
         @Volatile private var closed = false
         @Volatile private var ready = false
         internal val hasPendingFrame: Boolean get() = ready
         private var hasCaptured = false
+        private var capturedAt = 0L
         private var next: CapturedBackdrop? = null
         var current: CapturedBackdrop? = null
             private set
 
         private val worker = Thread({
             try {
-                while (!closed) {
-                    val start = (System.nanoTime() / 1_000_000L)
-                    if (!ready && !(hasCaptured && isBusy())) {
-                        val frame = runCatching { capture() }.getOrNull()
-                        if (frame == null) {
-                            // A transient miss must not remove glass that already has a source.
-                            Thread.sleep(100)
-                        } else {
-                            hasCaptured = true
-                            synchronized(guard) {
-                                if (closed) { frame.dispose(); return@Thread }
-                                next = frame
-                                ready = true
-                            }
-                            wake()
+                while (true) {
+                    synchronized(guard) {
+                        while (true) {
+                            if (closed) return@Thread
+                            val now = BackdropCadence.nowMs()
+                            val busy = hasCaptured && isBusy()
+                            if (BackdropCadence.due(hasCaptured, capturedAt, now, ready, busy, refreshMs)) break
+                            guard.wait(BackdropCadence.waitMs(hasCaptured, capturedAt, now, ready, busy, refreshMs))
                         }
                     }
-                    // Capture at 60 Hz continuously so animated shaders/videos under glass stay smooth.
-                    val interval = if (hasCaptured) BACKDROP_FRAME_MS else 100L
-                    Thread.sleep((interval - ((System.nanoTime() / 1_000_000L) - start)).coerceAtLeast(1L))
+                    val frame = runCatching { capture() }.getOrNull()
+                    if (frame == null) {
+                        // A transient miss must not remove glass that already has a source.
+                        Thread.sleep(BackdropCadence.RETRY_MS)
+                        continue
+                    }
+                    synchronized(guard) {
+                        if (closed) { frame.dispose(); return@Thread }
+                        next = frame
+                        ready = true
+                        hasCaptured = true
+                        capturedAt = BackdropCadence.nowMs()
+                    }
+                    wake()
                 }
             } catch (_: InterruptedException) { }
         }, "rear-live-glass").apply { isDaemon = true; start() }
@@ -491,6 +507,7 @@ class ShellOverlay(
                 current = next
                 next = null
                 ready = false
+                guard.notifyAll()
             }
             old?.dispose()
             return true
@@ -502,6 +519,7 @@ class ShellOverlay(
                 ready = false
                 next?.dispose()
                 next = null
+                guard.notifyAll()
             }
             worker.interrupt()
             runCatching { worker.join(200L) }
@@ -525,6 +543,7 @@ class ShellOverlay(
         fun dispose() {
             sharp.discardDisplayList()
             blurred.discardDisplayList()
+            if (!bitmap.isRecycled) bitmap.recycle()
         }
     }
 
@@ -569,7 +588,11 @@ class ShellOverlay(
             refreshLuminance: Boolean = true,
             cachedLuminance: FloatArray? = null,
         ): CapturedBackdrop? {
-            val shot = runCatching { RearCapture.capture(Panel.DISPLAY_ID, leaveOut.filterNotNull(), frameScale = 0.5f) }
+            val shot = runCatching {
+                ShellLayer.lease(leaveOut) { live ->
+                    RearCapture.capture(Panel.DISPLAY_ID, live, frameScale = 0.5f)
+                }
+            }
                 .onFailure { Log.w(TAG, "shell backdrop: capture failed: ${it.message}") }
                 .getOrNull() ?: run {
                 Log.w(TAG, "shell backdrop: capture returned null")
@@ -587,41 +610,52 @@ class ShellOverlay(
                 Log.w(TAG, "shell backdrop: wrapHardwareBuffer returned null")
                 return null
             }
-            val sharp = RenderNode("shell-backdrop")
-            sharp.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-            val c = sharp.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+            var sharpNode: RenderNode? = null
+            var blurredNode: RenderNode? = null
+            var blurInnerNode: RenderNode? = null
             try {
-                c.drawBitmap(bmp, null, RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat()), backdropPaint)
-            } finally {
-                sharp.endRecording()
-            }
-            val blurred = RenderNode("shell-backdrop-blur")
-            blurred.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-            if (makeBlurred) {
-                val blurInner = RenderNode("shell-backdrop-blur-inner")
-                blurInner.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
-                val bi = blurInner.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-                try { bi.drawRenderNode(sharp) } finally { blurInner.endRecording() }
-                blurInner.setRenderEffect(
-                    backdropBlur,
-                )
-                val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                val sharp = RenderNode("shell-backdrop").also { sharpNode = it }
+                sharp.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                val c = sharp.beginRecording(Panel.WIDTH, Panel.HEIGHT)
                 try {
-                    bc.drawRenderNode(blurInner)
+                    c.drawBitmap(bmp, null, RectF(0f, 0f, Panel.WIDTH.toFloat(), Panel.HEIGHT.toFloat()), backdropPaint)
                 } finally {
-                    blurred.endRecording()
+                    sharp.endRecording()
                 }
-            } else {
-                val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
-                try { bc.drawRenderNode(sharp) } finally { blurred.endRecording() }
+                val blurred = RenderNode("shell-backdrop-blur").also { blurredNode = it }
+                blurred.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                if (makeBlurred) {
+                    val blurInner = RenderNode("shell-backdrop-blur-inner").also { blurInnerNode = it }
+                    blurInner.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
+                    val bi = blurInner.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                    try { bi.drawRenderNode(sharp) } finally { blurInner.endRecording() }
+                    blurInner.setRenderEffect(
+                        backdropBlur,
+                    )
+                    val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                    try {
+                        bc.drawRenderNode(blurInner)
+                    } finally {
+                        blurred.endRecording()
+                    }
+                } else {
+                    val bc = blurred.beginRecording(Panel.WIDTH, Panel.HEIGHT)
+                    try { bc.drawRenderNode(sharp) } finally { blurred.endRecording() }
+                }
+                val cells = if (refreshLuminance || cachedLuminance == null) {
+                    sampleLuminance(bmp, 0f)
+                } else {
+                    cachedLuminance
+                }
+                val mean = if (cells.isNotEmpty()) cells.average().toFloat() else 0.5f
+                return CapturedBackdrop(bmp, sharp, blurred, cells, mean)
+            } catch (error: Throwable) {
+                runCatching { sharpNode?.discardDisplayList() }
+                runCatching { blurredNode?.discardDisplayList() }
+                runCatching { blurInnerNode?.discardDisplayList() }
+                if (!bmp.isRecycled) bmp.recycle()
+                throw error
             }
-            val cells = if (refreshLuminance || cachedLuminance == null) {
-                sampleLuminance(bmp, 0f)
-            } else {
-                cachedLuminance
-            }
-            val mean = if (cells.isNotEmpty()) cells.average().toFloat() else 0.5f
-            return CapturedBackdrop(bmp, sharp, blurred, cells, mean)
         }
 
         private fun sampleLuminance(hwBmp: Bitmap, dim: Float): FloatArray {
@@ -649,7 +683,6 @@ class ShellOverlay(
             return out
         }
         private const val FRAME_MS = 8L
-        private const val BACKDROP_FRAME_MS = 16L
         private const val BACKDROP_LUMINANCE_STRIDE = 6
         /** A frame that took longer than this was late at 60 a second. */
         private const val SLOW_MS = 17L
@@ -702,13 +735,31 @@ class ShellOverlay(
             blur: Int,
             radius: Float,
             topRight: Float,
+        ): Boolean = blurRegionCorners(
+            tx, layer, crop.left.toFloat(), crop.top.toFloat(), crop.right.toFloat(), crop.bottom.toFloat(),
+            blur, radius, topRight, radius, radius,
+        )
+
+        /** Live layer-local blur in a rounded region with its own four corner radii. */
+        internal fun blurRegionCorners(
+            tx: SurfaceControl.Transaction,
+            layer: SurfaceControl,
+            left: Float,
+            top: Float,
+            right: Float,
+            bottom: Float,
+            blur: Int,
+            topLeft: Float,
+            topRight: Float,
+            bottomRight: Float,
+            bottomLeft: Float,
         ): Boolean {
             val call = blurRegions ?: return false
             // Android's blur region format is radius, alpha, bounds, then four corner radii.
             val regions = if (blur <= 0) emptyArray<FloatArray>() else arrayOf(
                 floatArrayOf(
-                    blur.toFloat(), 1f, crop.left.toFloat(), crop.top.toFloat(),
-                    crop.right.toFloat(), crop.bottom.toFloat(), radius, topRight, radius, radius,
+                    blur.toFloat(), 1f, left, top, right, bottom,
+                    topLeft, topRight, bottomRight, bottomLeft,
                 ),
             )
             return runCatching { call.invoke(tx, layer, regions) }.isSuccess
@@ -744,5 +795,56 @@ class ShellOverlay(
 
         /** The call threw once: no more tries in this process. */
         @Volatile private var blurBroken = false
+    }
+}
+
+/**
+ * When a shell overlay's live backdrop is recaptured. A capture is a synchronous screenshot of
+ * the whole display through the window manager and SurfaceFlinger, tens of milliseconds of
+ * system work and a hardware buffer each time, so it runs once when the overlay opens and then
+ * only on a slow idle refresh — never at the display's frame rate and never while the overlay
+ * is animating. At 60 a second (gamma5) it saturated the compositor and window manager (the
+ * whole phone stuttered) and made glass flicker as its backdrop and tint changed every frame.
+ */
+internal object BackdropCadence {
+    /** How often an idle overlay refreshes its captured backdrop. */
+    const val REFRESH_MS = 1_000L
+    /** Wait before retrying after a failed capture. */
+    const val RETRY_MS = 100L
+    /** Longest the worker sleeps before re-checking whether it is busy or a frame was consumed. */
+    const val POLL_MS = 100L
+
+    fun nowMs(): Long = System.nanoTime() / 1_000_000L
+
+    /**
+     * Whether a capture is due at [nowMs]: the first one at once, then one per [refreshMs]
+     * while idle. Never while a frame is still pending or the overlay is animating.
+     */
+    fun due(
+        hasCaptured: Boolean,
+        capturedAtMs: Long,
+        nowMs: Long,
+        ready: Boolean,
+        busy: Boolean,
+        refreshMs: Long = REFRESH_MS,
+    ): Boolean {
+        if (ready) return false
+        if (!hasCaptured) return !busy
+        return !busy && nowMs - capturedAtMs >= refreshMs
+    }
+
+    /** How long the worker may wait before [due] can turn true, capped at [pollMs]. */
+    fun waitMs(
+        hasCaptured: Boolean,
+        capturedAtMs: Long,
+        nowMs: Long,
+        ready: Boolean,
+        busy: Boolean,
+        refreshMs: Long = REFRESH_MS,
+        pollMs: Long = POLL_MS,
+    ): Long {
+        if (ready || busy) return pollMs
+        if (!hasCaptured) return 0L
+        return (capturedAtMs + refreshMs - nowMs).coerceIn(1L, pollMs)
     }
 }

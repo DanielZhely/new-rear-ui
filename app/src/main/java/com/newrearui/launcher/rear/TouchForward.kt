@@ -72,6 +72,7 @@ class TouchForward(
         var y = 0f
     }
 
+    private val tokens = LongArray(3)
     private val slots = Array(SLOTS) { Slot() }
     private val pointers = ArrayList<Slot>()
     private val ids = java.util.BitSet()
@@ -89,11 +90,10 @@ class TouchForward(
 
     /** What this line completes: nothing but on a SYN_REPORT. [open] is asked there, once a frame. */
     fun feed(line: String, nowMs: Long, open: () -> Boolean): List<Out> {
-        val t = line.trim().split(WHITESPACE).takeLast(3)
-        if (t.size < 3) return emptyList()
-        val type = t[0].toIntOrNull(16) ?: return emptyList()
-        val code = t[1].toIntOrNull(16) ?: return emptyList()
-        val value = t[2].toLongOrNull(16)?.toInt() ?: return emptyList()
+        if (!lastHexTriple(line, tokens)) return emptyList()
+        val type = tokens[0].toInt()
+        val code = tokens[1].toInt()
+        val value = tokens[2].toInt()
         if (type == EV_SYN && code == SYN_REPORT) return frame(nowMs, open())
         if (type != EV_ABS) return emptyList()
         if (code == ABS_MT_SLOT) { if (value in slots.indices) slot = value; return emptyList() }
@@ -261,6 +261,5 @@ class TouchForward(
         private const val ABS_MT_POSITION_X = 0x35
         private const val ABS_MT_POSITION_Y = 0x36
         private const val ABS_MT_TRACKING_ID = 0x39
-        private val WHITESPACE = Regex("""\s+""")
     }
 }

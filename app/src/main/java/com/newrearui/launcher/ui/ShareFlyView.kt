@@ -104,9 +104,11 @@ class ShareFlyView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (w == oldw) return
         // The compiled card dimensions follow the front window width.
-        face = null
-        faceBare = null
         waveContent = null
+        face?.takeIf { !it.isRecycled }?.recycle()
+        face = null
+        faceBare?.takeIf { !it.isRecycled }?.recycle()
+        faceBare = null
     }
 
     /** The sparks: each its way out, its speed, its size, how long it lasts and which colour, made once. */
@@ -964,6 +966,8 @@ class ShareFlyView(context: Context) : View(context) {
 
     fun release() {
         armed = false
+        onDone = null
+        onTurn = null
         waveContent = null
         wave = null
         picture = null

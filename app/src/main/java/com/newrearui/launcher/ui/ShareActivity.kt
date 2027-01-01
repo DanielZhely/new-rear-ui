@@ -1,6 +1,7 @@
 package com.newrearui.launcher.ui
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -37,6 +38,8 @@ class ShareActivity : Activity() {
         if (uris.isEmpty() && words.isEmpty()) { finish(); return }
         // Off the main thread: a large picture takes a moment to read. The streams' permission
         // lasts as long as this activity, so it is kept until they are read.
+        val app = applicationContext
+        val sharedFromPkg = if (words.isNotEmpty()) sharedFrom() else ""
         Thread {
             val tell = ArrayList<Intent>()
             var preview: Bitmap? = null
@@ -45,16 +48,16 @@ class ShareActivity : Activity() {
                 val key = SharedPhotos.newKey(stamp)
                 // THE APP THE WORDS CAME OUT OF heads their card, its icon and its name, as an
                 // app heads its live card (the owner, 2026-11-19); none known, this app does.
-                val from = sharedFrom()
+                val from = sharedFromPkg
                 val fromName = from.takeIf { it.isNotEmpty() }?.let { p ->
-                    runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() }.getOrNull()
-                } ?: runCatching { applicationInfo.loadLabel(packageManager).toString() }.getOrDefault("TergoUI")
+                    runCatching { app.packageManager.getApplicationLabel(app.packageManager.getApplicationInfo(p, 0)).toString() }.getOrNull()
+                } ?: runCatching { app.applicationInfo.loadLabel(app.packageManager).toString() }.getOrDefault("TergoUI")
                 fromPkg = from
                 fromLabel = fromName
-                SharedPhotos.add(this, SharedPhotos.Photo(key, "", SharedPhotos.TEXT_COLOR, text = words, from = from, fromName = fromName))
-                tell += Intent(RearActivity.ACTION_SNAP).setPackage(packageName)
+                SharedPhotos.add(app, SharedPhotos.Photo(key, "", SharedPhotos.TEXT_COLOR, text = words, from = from, fromName = fromName))
+                tell += Intent(RearActivity.ACTION_SNAP).setPackage(app.packageName)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, key)
-                    .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, packageName)
+                    .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, app.packageName)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_TEXT, words)
                     .putExtra(RearActivity.EXTRA_NOTIFICATION_APP, fromName)
                     .putExtra(RearActivity.EXTRA_SNAP_ICON_PKG, from)
@@ -62,7 +65,7 @@ class ShareActivity : Activity() {
             }
             .onFailure { Log.w(TAG, "share text: ${it.message}") }
             // The last of several is the one on top, so they are read in their own order.
-            for (uri in uris) runCatching { take(uri, stamp++) }.onFailure { Log.w(TAG, "share: ${it.message}") }.getOrNull()?.let { (told, bmp) ->
+            for (uri in uris) runCatching { take(app, uri, stamp++) }.onFailure { Log.w(TAG, "share: ${it.message}") }.getOrNull()?.let { (told, bmp) ->
                 tell += told
                 preview?.takeIf { it !== bmp }?.recycle()
                 preview = bmp
@@ -70,6 +73,10 @@ class ShareActivity : Activity() {
             runOnUiThread {
                 if (isFinishing || isDestroyed) {
                     preview?.recycle()
+                    if (tell.isNotEmpty()) {
+                        pendingTell = tell
+                        dispatchTellNow()
+                    }
                     return@runOnUiThread
                 }
                 if (tell.isEmpty()) {
@@ -124,11 +131,12 @@ class ShareActivity : Activity() {
     private fun dispatchTellNow() {
         val list = pendingTell
         if (list.isEmpty() || !tellDispatched.compareAndSet(false, true)) return
+        val app = applicationContext
         Thread {
-            val bridge = runCatching { Graph.of(this).bridge }.getOrNull()
+            val bridge = runCatching { Graph.of(app).bridge }.getOrNull()
             val pocketed = bridge?.isPocketed() == true
             val wasDark = if (bridge != null && !pocketed) runCatching { bridge.wake("something shared") }.getOrDefault(false) else false
-            for (i in list) sendBroadcast(i.putExtra(RearActivity.EXTRA_SNAP_SHOW_NOW, !pocketed).putExtra(RearActivity.EXTRA_SNAP_WAS_DARK, wasDark))
+            for (i in list) app.sendBroadcast(i.putExtra(RearActivity.EXTRA_SNAP_SHOW_NOW, !pocketed).putExtra(RearActivity.EXTRA_SNAP_WAS_DARK, wasDark))
         }.start()
     }
 
@@ -154,12 +162,12 @@ class ShareActivity : Activity() {
     }
 
     /** [uri]'s picture copied and listed: what the back is to be told, and the picture for the card that flies. */
-    private fun take(uri: Uri, stamp: Long): Pair<Intent, Bitmap>? {
-        val loaded = SharedImageImport.read(this, uri, stamp) ?: return null
+    private fun take(app: Context, uri: Uri, stamp: Long): Pair<Intent, Bitmap>? {
+        val loaded = SharedImageImport.read(app, uri, stamp) ?: return null
         val photo = loaded.photo
-        return Intent(RearActivity.ACTION_SNAP).setPackage(packageName)
+        return Intent(RearActivity.ACTION_SNAP).setPackage(app.packageName)
             .putExtra(RearActivity.EXTRA_NOTIFICATION_KEY, photo.key)
-            .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, packageName)
+            .putExtra(RearActivity.EXTRA_NOTIFICATION_PKG, app.packageName)
             .putExtra(RearActivity.EXTRA_SNAP_PHOTO, photo.path)
             .putExtra(RearActivity.EXTRA_SNAP_COLOR, photo.color) to loaded.bitmap
     }

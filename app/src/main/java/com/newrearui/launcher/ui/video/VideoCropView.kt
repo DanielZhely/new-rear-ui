@@ -9,6 +9,8 @@ import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
@@ -37,6 +39,16 @@ class VideoCropView(context: Context) : FrameLayout(context) {
 
     /** Said when the video cannot be played here, so the editor can say so and refuse to cut it. */
     var onFailed: (() -> Unit)? = null
+        set(value) {
+            field = value
+            if (value != null && failedPending) {
+                failedPending = false
+                value()
+            }
+        }
+    private var failedPending = false
+    @Volatile private var metadataRequest = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /** The rear display's own shape, so the clip made at its pixels fills it exactly. */
     private val aspect = RearSize.pixels(context).let { (w, h) -> w.toFloat() / h }
@@ -137,18 +149,31 @@ class VideoCropView(context: Context) : FrameLayout(context) {
         gesture.panX = panX
         gesture.panY = panY
         gesture.zoom = zoom
-        val r = MediaMetadataRetriever()
-        try {
-            r.setDataSource(context, uri)
-            val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: 0
-            val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: 0
-            val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
-            if (w > 0 && h > 0) videoSize = VideoCrop.displaySize(w, h, rot)
-        } catch (_: Exception) {
-            videoSize = null
-        } finally {
-            r.release()
-        }
+        videoSize = null
+        failedPending = false
+        val request = ++metadataRequest
+        val appContext = context.applicationContext
+        Thread {
+            val size = try {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(appContext, uri)
+                    val w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: 0
+                    val h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: 0
+                    val rot = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toInt() ?: 0
+                    if (w > 0 && h > 0) VideoCrop.displaySize(w, h, rot) else null
+                } finally {
+                    r.release()
+                }
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                if (request != metadataRequest) return@post
+                videoSize = size
+                place()
+            }
+        }.apply { isDaemon = true }.start()
         startPlayer()
     }
 
@@ -157,6 +182,7 @@ class VideoCropView(context: Context) : FrameLayout(context) {
         val u = uri ?: return
         if (player != null) return
         prepared = false
+        failedPending = false
         var candidate: MediaPlayer? = null
         player = try {
             MediaPlayer().also { candidate = it }.apply {
@@ -246,7 +272,8 @@ class VideoCropView(context: Context) : FrameLayout(context) {
         runCatching { player?.release() }
         player = null
         prepared = false
-        onFailed?.invoke()
+        val callback = onFailed
+        if (callback != null) callback() else failedPending = true
     }
 
     /** The TextureView stretches the video to its bounds; the matrix puts it where ArtPlacement says. */

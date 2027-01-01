@@ -98,7 +98,7 @@ class Lrc(val lines: List<Line>) {
         fun parse(text: String): Lrc {
             val out = ArrayList<Line>()
             for (raw in text.lineSequence()) {
-                val line = raw.trim().removePrefix("\uFEFF")
+                val line = raw.removePrefix("\uFEFF").trim()
                 if (line.isEmpty()) continue
                 val m = LEADING.find(line) ?: continue
                 val body = m.groupValues[2].trim()

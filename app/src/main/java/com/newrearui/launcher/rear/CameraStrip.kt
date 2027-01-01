@@ -102,6 +102,7 @@ class CameraStrip(
             stripBackground = enabled
             if (!enabled) keyboardTop = null
             styleVersion++
+            wakeWorker()
         }
     }
 
@@ -115,6 +116,11 @@ class CameraStrip(
     @Volatile private var sheet = 0f
     /** The rear is dark: nothing sampled. */
     @Volatile var dark = false
+        set(value) {
+            if (field == value) return
+            field = value
+            wakeWorker()
+        }
     /** The running thread's layer, for a capture to leave out; null while there is none. */
     @Volatile var currentLayer: SurfaceControl? = null
         private set
@@ -147,7 +153,12 @@ class CameraStrip(
     private fun wakeWorker() = java.util.concurrent.locks.LockSupport.unpark(thread)
 
     /** Around [app] from the next frame (GuestShape.appOnRear), or the whole area for null. Any thread. */
-    fun follow(app: GuestShape.Bounds?) { this.app = app }
+    fun follow(app: GuestShape.Bounds?) {
+        if (this.app != app) {
+            this.app = app
+            wakeWorker()
+        }
+    }
 
     /** Something on the rear may have changed (a touch, a new guest): sample quickly again (StripColor.Pace). Any thread. */
     fun poke() { poked = true; pokedAt = now() }
@@ -264,19 +275,9 @@ class CameraStrip(
                     nextVolume = now
                     visEase.at(0f, now, immediate = true)
                 }
-                // A poke brings the next sample forward to a quick one.
-                if (poked) { poked = false; pace.poke(); nextSample = minOf(nextSample, now + StripColor.FAST_MS) }
+                // Keep the camera area pure static black (no flashing color sampling).
+                if (poked) { poked = false; pace.poke() }
                 if (volumePoked) { volumePoked = false; nextVolume = now }
-                if (showStripBg && now >= nextSample && wanted() && sheet <= 0f) {
-                    val began = System.nanoTime()
-                    val was = target
-                    sample()?.let { target = it }
-                    val took = (System.nanoTime() - began) / 1_000
-                    // A few measured, then one now and then: the capture's cost, for the rate.
-                    if (samples < 3 || samples % 120 == 0) Log.i(TAG, "camera strip: sampled in $took µs")
-                    samples++
-                    nextSample = now() + pace.next(changed = target != was)
-                }
                 if (showStripBg && now >= nextKeyboard && wanted() && sheet <= 0f) {
                     val read = keyboard()
                     val was = keyboardTop
@@ -313,16 +314,18 @@ class CameraStrip(
                     }
                     nextVolume = now + VOLUME_POLL_MS
                 }
-                val color = if (showStripBg) ease.at(target, now) else BLACK
+                // Keep the camera area pure static black (no flashing color-sampled tint).
+                val color = BLACK
                 val vol = volEase.at(volumeTarget, now, immediate = draggingNow)
                 val wantVolVisible = !dark && (draggingNow || now < volShownUntil)
                 val volVis = visEase.at(if (wantVolVisible) 1f else 0f, now, immediate = draggingNow && wantVolVisible)
-                val pctText = CameraStripVolume.formatPercent(if (draggingNow) volumeTarget else vol)
+                val volShown = volVis > 0.002f
+                val pctText = if (volShown) CameraStripVolume.formatPercent(if (draggingNow) volumeTarget else vol) else ""
                 val appBounds = if (showStripBg) (app ?: GuestShape.appArea(rear)) else GuestShape.Bounds(rear.cutoutPx, 0, rear.widthPx, rear.heightPx)
                 val around = if (showStripBg) StripColor.around(rear, appBounds, keyboardTop) else emptyList()
                 val lensRight = if (showStripBg) minOf(rear.cutoutPx, appBounds.left) else rear.cutoutPx
                 val curStyle = styleVersion
-                val volChanged = volVis > 0.002f && (abs(vol - drawnVol) > 0.001f || pctText != drawnPercent || curStyle != drawnStyle)
+                val volChanged = volShown && (abs(vol - drawnVol) > 0.001f || pctText != drawnPercent || curStyle != drawnStyle)
                 val visChanged = abs(volVis - drawnVis) > 0.002f || (volVis <= 0.002f && drawnVis > 0.002f)
                 val bgChanged = showStripBg != drawnStripBg || (showStripBg && (color != drawn || around != drawnAround))
                 val needDraw = bgChanged || volChanged || visChanged
@@ -418,16 +421,19 @@ class CameraStrip(
                     alpha = targetAlpha
                     visibleLayer = wantLayerVisible
                 }
-                // Frames while it fades, color-eases, or volume-eases; otherwise sleep until the next poll.
-                val busy = level < 1f || (showStripBg && !ease.settled(now)) || !volEase.settled(now) || !visEase.settled(now) || volumePoked || draggingNow
+                // Frames while it fades or volume-eases; otherwise sleep until the next poll.
+                val busy = level < 1f || !volEase.settled(now) || !visEase.settled(now) || volumePoked || draggingNow
                 val nextHide = if (volShownUntil > now) volShownUntil else Long.MAX_VALUE
                 // Deadlines of suspended samples stay in the past. Using them here woke
                 // the worker every millisecond for the entire time the drawer was open.
-                val backgroundDue = if (showStripBg && sheet <= 0f) minOf(nextSample, nextKeyboard) else Long.MAX_VALUE
+                val backgroundDue = if (showStripBg && sheet <= 0f) nextKeyboard else Long.MAX_VALUE
                 val volumeDue = if (!dark) maxOf(nextVolume, ignorePollUntil) else Long.MAX_VALUE
                 val nextPoll = minOf(backgroundDue, volumeDue, nextHide)
                 if (busy) Thread.sleep(FRAME_MS)
-                else java.util.concurrent.locks.LockSupport.parkNanos(minOf(IDLE_MS, maxOf(nextPoll - now(), 1L)) * 1_000_000L)
+                else {
+                    val idle = if (dark) DARK_IDLE_MS else IDLE_MS
+                    java.util.concurrent.locks.LockSupport.parkNanos(minOf(idle, maxOf(nextPoll - now(), 1L)) * 1_000_000L)
+                }
             }
         } catch (_: InterruptedException) {
         } catch (e: ShellLayer.Untrusted) {
@@ -451,6 +457,8 @@ class CameraStrip(
         private const val VIS_EASE_MS = 100L
         /** Never asleep longer than this, so a hide or a show is seen within it. */
         private const val IDLE_MS = 90L
+        /** Dark: nothing to sample or draw, and [dark]'s setter wakes the thread when it lifts. */
+        private const val DARK_IDLE_MS = 1_000L
         private const val RETRY_NS = 30_000_000_000L
         /** Keyboard reads this often for [KEYBOARD_QUICK_FOR_MS] after a touch; [KEYBOARD_SLOW_MS] otherwise. */
         private const val KEYBOARD_QUICK_MS = 80L

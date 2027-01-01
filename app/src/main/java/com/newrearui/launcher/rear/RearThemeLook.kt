@@ -38,6 +38,16 @@ object RearThemeLook {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > 16
     }
 
+    /**
+     * Identity of the file at [path] as it is on disk now. Fixed filenames (panel-background.png)
+     * are overwritten in place when the user picks a new wallpaper, so a path alone is not a key.
+     */
+    internal fun fileStamp(path: String?): String {
+        if (path.isNullOrEmpty()) return ""
+        val f = java.io.File(path)
+        return if (f.exists()) "${f.lastModified()}:${f.length()}" else "missing"
+    }
+
     /** True when any visual wallpaper field differs between [a] and [b]. */
     fun hasWallpaperChanged(a: PanelConfig, b: PanelConfig): Boolean =
         a.effectiveBackdrop != b.effectiveBackdrop ||
@@ -79,8 +89,9 @@ object RearThemeLook {
     }
 
     private fun extractBitmapSeed(path: String, isVideo: Boolean): Int? {
+        val key = "$path|${fileStamp(path)}"
         synchronized(wallpaperSeedCache) {
-            wallpaperSeedCache[path]?.let { return it }
+            wallpaperSeedCache[key]?.let { return it }
         }
         val bmp = runCatching {
             if (isVideo) {
@@ -118,7 +129,7 @@ object RearThemeLook {
             } else {
                 0xFFFFFFFF.toInt()
             }
-            synchronized(wallpaperSeedCache) { wallpaperSeedCache[path] = extracted }
+            synchronized(wallpaperSeedCache) { wallpaperSeedCache[key] = extracted }
             extracted
         } finally {
             bmp.recycle()
@@ -513,6 +524,8 @@ object RearThemeLook {
         paint.shader = savedShader
     }
 
+    private val modernPath = ThreadLocal.withInitial { Path() }
+
     fun drawModernCard(
         canvas: Canvas,
         rect: RectF,
@@ -522,7 +535,9 @@ object RearThemeLook {
         paint: Paint,
         alpha: Float = 1f,
     ) {
-        val path = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+        val path = modernPath.get()!!
+        path.rewind()
+        path.addRoundRect(rect, radius, radius, Path.Direction.CW)
         drawModernCard(canvas, path, fill, border, paint, alpha)
     }
 }

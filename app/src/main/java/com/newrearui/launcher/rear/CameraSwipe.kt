@@ -29,6 +29,11 @@ internal object CameraMotion {
     const val PREVIEW_SCALE = .9f
     const val STIFFNESS = 322.273f
     const val DAMPING = .94f
+    /** Opening the camera settles faster than a cancel: the plate is already on its way. */
+    const val OPEN_STIFFNESS = 1400f
+    const val OPEN_DAMPING = .94f
+    /** Start the camera this close to the end of the opening spring: the plate is at full size by the time it appears. */
+    const val LAUNCH_LEAD_PX = 36f
     const val BLUR_DP = 24f
 
     fun inRegion(x: Float, y: Float, width: Int, height: Int, density: Float): Boolean {
@@ -121,7 +126,13 @@ internal class CameraSwipe(
 
     fun touch(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (launching) return true
+        if (launching) {
+            // A new finger on the panel means the camera is not covering it (the launch was
+            // refused, or it closed before this gesture): drop the spent launch and let the
+            // swipe start over instead of swallowing every touch until the fail-safe fires.
+            if (action != MotionEvent.ACTION_DOWN) return true
+            clear()
+        }
         if (action == MotionEvent.ACTION_DOWN) {
             if (settling && opening) return true
             clear()
@@ -212,12 +223,15 @@ internal class CameraSwipe(
         settling = true
         val now = SystemClock.uptimeMillis()
         spring.snap(progress, now)
+        spring.stiffness = if (open) CameraMotion.OPEN_STIFFNESS else CameraMotion.STIFFNESS
+        spring.dampingRatio = if (open) CameraMotion.OPEN_DAMPING else CameraMotion.DAMPING
         spring.retarget(if (open) 1f else 0f, now, addVelocity = velocity)
         opening = open
         home.postOnAnimation(frame)
     }
 
     private var opening = false
+    private var launched = false
     private val frame = object : Runnable {
         override fun run() {
             if (!settling || !allowed() || !home.isAttachedToWindow) {
@@ -226,6 +240,9 @@ internal class CameraSwipe(
             }
             val target = if (opening) 1f else 0f
             val next = spring.step(SystemClock.uptimeMillis()).coerceIn(0f, 1f)
+            if (opening && !launched && (target - next) * home.width <= CameraMotion.LAUNCH_LEAD_PX) {
+                launchOnce()
+            }
             if (abs(target - next) * home.width <= 1f) {
                 settling = false
                 if (!opening) {
@@ -242,10 +259,16 @@ internal class CameraSwipe(
         }
     }
 
+    private fun launchOnce() {
+        if (launched) return
+        launched = true
+        home.postDelayed(failSafe, 2000L)
+        launch()
+    }
+
     private val openCamera = Runnable {
         if (launching && allowed() && home.isAttachedToWindow) {
-            home.postDelayed(failSafe, 2000L)
-            launch()
+            launchOnce()
         } else clear()
     }
 
@@ -309,23 +332,32 @@ internal class CameraSwipe(
     }
 
     fun withBackground(done: (Bitmap?) -> Unit) {
-        done(background)
+        val bg = background
         background = null
+        try {
+            done(bg)
+        } finally {
+            bg?.recycle()
+        }
     }
 
     fun pause() {
-        if (!launching) clear()
+        // The panel is leaving the foreground (the camera came up over it, or the display
+        // went away): the plate belongs to the panel window and must not linger on return.
+        clear()
     }
 
     fun clear() {
         frameRequest++
+        background?.recycle()
         background = null
+        blurPicture?.recycle()
         blurPicture = null
         releaseTracker()
+        home.removeCallbacks(frame)
+        home.removeCallbacks(failSafe)
+        home.removeCallbacks(openCamera)
         if (attached) {
-            home.removeCallbacks(frame)
-            home.removeCallbacks(failSafe)
-            home.removeCallbacks(openCamera)
             host.overlay.remove(this)
             plate = null
         }
@@ -333,6 +365,7 @@ internal class CameraSwipe(
         owns = false
         settling = false
         launching = false
+        launched = false
         dragging = false
         overHalf = false
         progress = 0f

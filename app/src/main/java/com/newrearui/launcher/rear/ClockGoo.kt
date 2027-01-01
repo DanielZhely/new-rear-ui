@@ -56,6 +56,7 @@ class ClockGoo {
     private var glassInk = 0
     private var glassTint = -1f
     private val under = android.graphics.Matrix()
+    private val canvasMatrix = android.graphics.Matrix()
 
     /**
      * The goo at [t] (0 the digital face, 1 the analog), [width] by [height] in the canvas's
@@ -75,7 +76,10 @@ class ClockGoo {
         val recorder = canvas as? RecordingCanvas ?: return false
         face(digitalNode, 1f - t, width, height, ink, digital)
         face(analogNode, t, width, height, ink, analog)
-        val lens = if (ground != null && ground.hasDisplayList() && canvas.matrix.invert(under)) glassFor(ink, tint) else null
+        val lens = if (ground != null && ground.hasDisplayList()) {
+            canvas.getMatrix(canvasMatrix)
+            if (canvasMatrix.invert(under)) glassFor(ink, tint) else null
+        } else null
         node.setPosition(0, 0, width, height)
         val c = node.beginRecording()
         try {

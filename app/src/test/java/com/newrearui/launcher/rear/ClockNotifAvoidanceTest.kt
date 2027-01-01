@@ -55,6 +55,16 @@ class ClockNotifAvoidanceTest {
     }
 
     @Test
+    fun halfPixelNarrowCandidateDoesNotThrow() {
+        val area = ClockNotifAvoidance.Box(0f, 0f, 1000f, 1000f)
+        val notif = ClockNotifAvoidance.Box(0f, 0f, 400f, 1000f)
+        val clock = ClockNotifAvoidance.Box(350f, 200f, 950.4f, 300f)
+        val t = ClockNotifAvoidance.resolve(clock, notif, area)
+        assertEquals(1f, t.scale, 0.0001f)
+        assertEquals(50f, t.dx, 0.05f)
+    }
+
+    @Test
     fun aroundCamerasContractsWhenWideClockCannotFitToRight() {
         // Wide 560px clock overlapping camera badges (x=0..390 -> only 500px left to x=890).
         val wideClock = ClockNotifAvoidance.Box(315f, 150f, 875f, 410f)

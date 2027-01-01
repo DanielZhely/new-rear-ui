@@ -30,16 +30,35 @@ internal fun FloatArray.normalized(): FloatArray {
 /** SFace takes 112 × 112 RGB planes in [0,255]. The model does its own normalization. */
 internal class FaceEngine(context: Context) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
-    private val session = OrtSession.SessionOptions().use { options ->
-        options.setIntraOpNumThreads(2)
-        options.setInterOpNumThreads(1)
-        options.setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
-        val model = context.assets.open("face_recognition_sface_2021dec_int8.onnx").use { it.readBytes() }
-        env.createSession(model, options)
+    private val session: OrtSession
+    val passive: PassiveFaceCheck
+    private val crop: Bitmap
+
+    init {
+        var createdSession: OrtSession? = null
+        var createdPassive: PassiveFaceCheck? = null
+        var createdCrop: Bitmap? = null
+        try {
+            createdSession = OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(2)
+                options.setInterOpNumThreads(1)
+                options.setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR)
+                val model = context.assets.open("face_recognition_sface_2021dec_int8.onnx").use { it.readBytes() }
+                env.createSession(model, options)
+            }
+            createdPassive = PassiveFaceCheck(context)
+            createdCrop = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
+        } catch (e: Throwable) {
+            runCatching { createdSession?.close() }
+            runCatching { createdPassive?.close() }
+            runCatching { createdCrop?.recycle() }
+            throw e
+        }
+        session = createdSession!!
+        passive = createdPassive!!
+        crop = createdCrop!!
     }
 
-    val passive = PassiveFaceCheck(context)
-    private val crop = Bitmap.createBitmap(SIDE, SIDE, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(crop)
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val pixels = IntArray(AREA)

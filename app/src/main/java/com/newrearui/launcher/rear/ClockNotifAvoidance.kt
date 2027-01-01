@@ -72,8 +72,8 @@ object ClockNotifAvoidance {
         var bestMoveDist = Float.POSITIVE_INFINITY
         for (cand in candidates) {
             if (cand.width + 0.5f >= cw && cand.height + 0.5f >= ch) {
-                val targetCx = cx.coerceIn(cand.left + cw * 0.5f, cand.right - cw * 0.5f)
-                val targetCy = cy.coerceIn(cand.top + ch * 0.5f, cand.bottom - ch * 0.5f)
+                val targetCx = cx.coerceIn(cand.left + cw * 0.5f, (cand.right - cw * 0.5f).coerceAtLeast(cand.left + cw * 0.5f))
+                val targetCy = cy.coerceIn(cand.top + ch * 0.5f, (cand.bottom - ch * 0.5f).coerceAtLeast(cand.top + ch * 0.5f))
                 val dx = targetCx - cx
                 val dy = targetCy - cy
                 val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()

@@ -1,12 +1,18 @@
 package com.newrearui.launcher.service
 
 import android.content.Intent
+import android.hardware.display.DisplayManager
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
-import com.newrearui.launcher.data.ConfigStore
+import android.view.Display
+import com.newrearui.launcher.Panel
 import com.newrearui.launcher.rear.RearActivity
+
+/** Whether a delayed notice still needs another wake after the settle delay. */
+internal fun noticeNeedsAnotherWake(displayOn: Boolean?, dozing: Boolean): Boolean =
+    displayOn != true || dozing
 
 /**
  * Passes other apps' notifications to the rear panel.
@@ -51,6 +57,7 @@ class NotificationRelay : NotificationListenerService() {
         if (com.newrearui.launcher.BuildConfig.DEBUG && !debugRegistered) {
             androidx.core.content.ContextCompat.registerReceiver(
                 this, debugUnbind, android.content.IntentFilter(DEBUG_UNBIND),
+                android.Manifest.permission.DUMP, null,
                 androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
             )
             debugRegistered = true
@@ -166,14 +173,12 @@ class NotificationRelay : NotificationListenerService() {
                 syncFromFront(seedSeen = false)
                 return
             }
-            if (!ConfigStore(this@NotificationRelay).load().matchFrontNotifications) return
-            when (intent.action) {
-                // Swiped away on the back: cleared on the front.
-                RearActivity.ACTION_DISMISS_NOTIFICATION ->
-                    intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_KEY)?.takeIf { it.isNotEmpty() }?.let { key ->
-                        runCatching { cancelNotification(key.substringBefore('\u0000')) }.onFailure { Log.w(TAG, "dismiss failed: ${it.message}") }
-                        BackNotices.removed(this@NotificationRelay, key)
-                    }
+            if (intent.action != RearActivity.ACTION_DISMISS_NOTIFICATION) return
+            if (!BackNotices.cachedConfig(this@NotificationRelay).matchFrontNotifications) return
+            // Swiped away on the back: cleared on the front.
+            intent.getStringExtra(RearActivity.EXTRA_NOTIFICATION_KEY)?.takeIf { it.isNotEmpty() }?.let { key ->
+                runCatching { cancelNotification(key.substringBefore('\u0000')) }.onFailure { Log.w(TAG, "dismiss failed: ${it.message}") }
+                BackNotices.removed(this@NotificationRelay, key)
             }
         }
     }
@@ -214,7 +219,7 @@ class NotificationRelay : NotificationListenerService() {
         }
         syncExternalClockTimer(all)
         syncExternalClockAlarm(all)
-        if (!ConfigStore(this).load().matchFrontNotifications) return
+        if (!BackNotices.cachedConfig(this).matchFrontNotifications) return
         BackNotices.keep(this, keys.toSet())
         sendBroadcast(
             Intent(RearActivity.ACTION_NOTIFICATIONS_ACTIVE).setPackage(packageName)
@@ -241,7 +246,7 @@ class NotificationRelay : NotificationListenerService() {
         synchronized(recentPosts) {
             recentPosts.keys.removeAll { it.startsWith(sbn.key + '\u0000') }
         }
-        if (!ConfigStore(this).load().matchFrontNotifications) return
+        if (!BackNotices.cachedConfig(this).matchFrontNotifications) return
         BackNotices.removed(this, sbn.key)
         sendBroadcast(
             Intent(RearActivity.ACTION_NOTIFICATION_REMOVED).setPackage(packageName)
@@ -263,7 +268,6 @@ class NotificationRelay : NotificationListenerService() {
             maybeUpdateExternalTimer(sbn)
             maybeUpdateExternalAlarm(sbn)
         }
-        val config = ConfigStore(this).load()
 
         // Ours would be a loop: the poll service's own ongoing notification is posted
         // continuously, and relaying it would put the panel's own readings back onto the
@@ -312,10 +316,11 @@ class NotificationRelay : NotificationListenerService() {
             seenBefore = seenBefore,
         )
         if (verdict == NotificationAlert.Verdict.DROP) return
-        if (sbn.packageName in config.mutedNotificationPackages) return
         val title = extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString()
         if (title.isNullOrBlank() && text.isNullOrBlank()) return
+        val config = BackNotices.cachedConfig(this)
+        if (sbn.packageName in config.mutedNotificationPackages) return
 
         // The body only when it was asked for separately (and not per-app masked).
         val hideBody = !com.newrearui.launcher.data.NoticePrivacy.allowsBody(config, sbn.packageName)
@@ -369,20 +374,51 @@ class NotificationRelay : NotificationListenerService() {
         val batch = pendingPosts.getOrPut(sbn.key) { PendingBatch() }
         batch.count++
         val bridge = runCatching { Graph.of(this).bridge }.getOrNull()
-        val gen = relayGeneration
+        wakeAndDeliver(app, sbn, title, body, next, batch, bridge, relayGeneration, 0)
+    }
+
+    private fun rearNeedsWake(bridge: com.newrearui.launcher.rear.ShizukuBridge?): Boolean {
+        val displayOn = runCatching {
+            getSystemService(DisplayManager::class.java)?.getDisplay(Panel.DISPLAY_ID)?.state == Display.STATE_ON
+        }.getOrNull()
+        return noticeNeedsAnotherWake(displayOn, bridge?.isDozing() == true)
+    }
+
+    /**
+     * Light the panel first, then tell it, waiting for the display to actually be lit.
+     * A wake sent while HyperOS's power-off timeout is still pending is a no-op while
+     * the display is STATE_ON, and the timeout can fire during the settle delay. If the
+     * panel is dark by then, wake it again and wait another settle before relaying.
+     */
+    private fun wakeAndDeliver(
+        app: String,
+        sbn: StatusBarNotification,
+        title: String?,
+        body: String?,
+        next: Pair<String, String>?,
+        batch: PendingBatch,
+        bridge: com.newrearui.launcher.rear.ShizukuBridge?,
+        gen: Int,
+        attempt: Int,
+    ) {
         executeRelay {
             if (gen != relayGeneration || relayDestroyed) return@executeRelay
             val woke = runCatching { bridge?.wake("a notification") == true }.getOrDefault(false)
             mainHandler.post {
                 if (gen != relayGeneration || relayDestroyed) return@post
+                if (pendingPosts[sbn.key] !== batch) return@post
                 if (woke) {
                     sendBroadcast(Intent(RearActivity.ACTION_LOCK).setPackage(packageName))
                 }
                 mainHandler.postDelayed({
                     if (gen != relayGeneration || relayDestroyed) return@postDelayed
                     if (pendingPosts[sbn.key] !== batch) return@postDelayed
+                    if (attempt < MAX_WAKE_RETRIES && rearNeedsWake(bridge)) {
+                        wakeAndDeliver(app, sbn, title, body, next, batch, bridge, gen, attempt + 1)
+                        return@postDelayed
+                    }
                     if (--batch.count == 0) pendingPosts.remove(sbn.key)
-                    relay(app, sbn, title, body, next, ConfigStore(this).load())
+                    relay(app, sbn, title, body, next, BackNotices.cachedConfig(this))
                 }, WAKE_SETTLE_MS)
             }
         }
@@ -578,9 +614,12 @@ class NotificationRelay : NotificationListenerService() {
         mainHandler.postDelayed({ syncExternalClockAlarm() }, 350L)
     }
 
-    private fun syncExternalClockAlarm(all: List<StatusBarNotification> = frontSnapshot().orEmpty()) {
-        val sub = all.firstOrNull { parseSubScreenAlarm(it) != null }
-        val front = all.firstOrNull { parseFrontClockAlarm(it) != null }
+    private fun syncExternalClockAlarm(all: List<StatusBarNotification>? = null) {
+        // A null snapshot is an unavailable listener, not an empty shade. Publishing
+        // INACTIVE for it wiped a ringing alarm off the panel until the next resync.
+        val list = all ?: frontSnapshot() ?: return
+        val sub = list.firstOrNull { parseSubScreenAlarm(it) != null }
+        val front = list.firstOrNull { parseFrontClockAlarm(it) != null }
         externalAlarmSubKey = sub?.key
         externalAlarmFrontKey = front?.key
         val parsed = sub?.let(::parseSubScreenAlarm) ?: front?.let(::parseFrontClockAlarm)
@@ -612,6 +651,7 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     private fun parseSubScreenAlarm(sbn: StatusBarNotification): com.newrearui.launcher.rear.ExternalClockAlarm? {
+        if (sbn.packageName !in CLOCK_PACKAGES) return null
         val n = sbn.notification
         if (!n.extras.getBoolean("isOnlyShowOnSubScreen", false)) return null
         val rawParam = n.extras.getString("miui.rear.param") ?: return null
@@ -732,9 +772,11 @@ class NotificationRelay : NotificationListenerService() {
         )
     }
 
-    private fun syncExternalClockTimer(all: List<StatusBarNotification> = frontSnapshot().orEmpty()) {
-        val sub = all.firstOrNull { parseSubScreenTimer(it) != null }
-        val front = all.firstOrNull { parseFrontClockTimer(it, null) != null }
+    private fun syncExternalClockTimer(all: List<StatusBarNotification>? = null) {
+        // See syncExternalClockAlarm: an unavailable snapshot must not clear the timer.
+        val list = all ?: frontSnapshot() ?: return
+        val sub = list.firstOrNull { parseSubScreenTimer(it) != null }
+        val front = list.firstOrNull { parseFrontClockTimer(it, null) != null }
         externalTimerSubKey = sub?.key
         externalTimerFrontKey = front?.key
         val parsed = sub?.let(::parseSubScreenTimer) ?: front?.let { parseFrontClockTimer(it, lastExternalTimer) }
@@ -766,6 +808,7 @@ class NotificationRelay : NotificationListenerService() {
     }
 
     private fun parseSubScreenTimer(sbn: StatusBarNotification): com.newrearui.launcher.rear.ExternalClockTimer? {
+        if (sbn.packageName !in CLOCK_PACKAGES) return null
         val n = sbn.notification
         if (!n.extras.getBoolean("isOnlyShowOnSubScreen", false)) return null
         val rawParam = n.extras.getString("miui.rear.param") ?: return null
@@ -906,6 +949,9 @@ class NotificationRelay : NotificationListenerService() {
          * moment the keyevent is sent. Below noticing, comfortably past the settle.
          */
         const val WAKE_SETTLE_MS = 200L
+
+        /** One extra wake when the settle delay lands after a pending power-off timeout. */
+        const val MAX_WAKE_RETRIES = 1
 
         const val TAG = "NewRearUiNotif"
 

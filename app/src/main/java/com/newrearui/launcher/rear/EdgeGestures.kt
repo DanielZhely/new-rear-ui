@@ -89,6 +89,8 @@ class EdgeGestures(
 
     /** Whether the sheet is up, for fingers that land from now on. Set by the caller. */
     var sheet = false
+    /** Whether an app is actively opening over the sheet: use hair-trigger [EDGE_SLOP] for upward interrupt grabs. */
+    @Volatile var launching = false
     /** Whether top-edge pulls are swapped (false = left Notifications / right Control Center). Any thread. */
     @Volatile var swapTopPulls = false
 
@@ -178,6 +180,12 @@ class EdgeGestures(
         if (committed) return listOf(if (roaming) Action.RoamMove(e.x, e.y) else if (sideways) Action.SlideMove(e.x) else Action.PullMove(e.y))
         val dx = abs(e.x - downX)
         val dy = abs(e.y - downY)
+        // While an app is opening, grab upward interrupt swipes with hair-trigger EDGE_SLOP (5px) just like HyperOS.
+        if (launching && downY - e.y >= EDGE_SLOP && downY - e.y >= dx * 0.6f) {
+            committed = true
+            sideways = false
+            return listOf(Action.PullStart(e.y, onSheet = true))
+        }
         if (maxOf(dx, dy) < SLOP) return emptyList()
         committed = true
         if (roams(downX, downY)) { roaming = true; return listOf(Action.RoamStart(e.x, e.y)) }

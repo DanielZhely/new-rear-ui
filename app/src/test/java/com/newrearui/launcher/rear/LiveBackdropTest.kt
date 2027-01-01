@@ -2,6 +2,7 @@ package com.newrearui.launcher.rear
 
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -24,7 +25,7 @@ class LiveBackdropTest {
         val feed = ShellOverlay.LiveBackdrop({
             allowCapture.acquire()
             frames[calls.getAndIncrement()]
-        }, { delivered.release() })
+        }, { delivered.release() }, refreshMs = 20L)
         try {
             assertFalse(feed.advance())
             allowCapture.release()
@@ -62,7 +63,7 @@ class LiveBackdropTest {
                 }
                 else -> null
             }
-        }, { delivered.release() })
+        }, { delivered.release() }, refreshMs = 20L)
         try {
             assertTrue(delivered.tryAcquire(2, TimeUnit.SECONDS))
             assertTrue(feed.advance())
@@ -79,23 +80,61 @@ class LiveBackdropTest {
         }
     }
 
-    @Test fun backdropCaptureRunsAtSmoothSixtyFpsCadence() {
+    @Test fun backdropCaptureIsPacedByTheIdleRefreshNotSixtyFramesASecond() {
         val wakes = Semaphore(0)
         val times = java.util.Collections.synchronizedList(mutableListOf<Long>())
-        val frames = List(3) { backdrop() }
-        val calls = AtomicInteger()
         val feed = ShellOverlay.LiveBackdrop({
-            val i = calls.getAndIncrement()
-            if (i < frames.size) { times += System.nanoTime(); frames[i] } else null
-        }, { wakes.release() })
+            times += System.nanoTime()
+            backdrop()
+        }, { wakes.release() }, refreshMs = 120L)
         try {
             assertTrue(wakes.tryAcquire(2, TimeUnit.SECONDS))
-            feed.advance()
+            assertTrue(feed.advance())
             assertTrue(wakes.tryAcquire(2, TimeUnit.SECONDS))
-            feed.advance()
+            assertTrue(feed.advance())
             assertTrue(wakes.tryAcquire(2, TimeUnit.SECONDS))
-            assertTrue(TimeUnit.NANOSECONDS.toMillis(times[2] - times[0]) <= 150)
-        } finally { feed.close() }
+            val ms = TimeUnit.NANOSECONDS.toMillis(times[2] - times[0])
+            assertTrue("captures must wait for the idle refresh, not run at the frame rate (was $ms ms)", ms >= 200)
+        } finally {
+            feed.close()
+        }
     }
 
+    @Test fun backdropCapturePausesWhileTheOverlayAnimatesAndResumesWhenItSettles() {
+        val wakes = Semaphore(0)
+        val busy = AtomicBoolean(true)
+        val calls = AtomicInteger()
+        val feed = ShellOverlay.LiveBackdrop({
+            calls.incrementAndGet()
+            backdrop()
+        }, { wakes.release() }, isBusy = { busy.get() }, refreshMs = 20L)
+        try {
+            // The first frame is captured even while animating, so glass has a source at once.
+            assertTrue(wakes.tryAcquire(2, TimeUnit.SECONDS))
+            assertTrue(feed.advance())
+            assertFalse("no capture while the overlay animates", wakes.tryAcquire(250, TimeUnit.MILLISECONDS))
+            assertEquals(1, calls.get())
+            busy.set(false)
+            assertTrue("capture resumes when the overlay settles", wakes.tryAcquire(2, TimeUnit.SECONDS))
+            assertTrue(feed.advance())
+            assertEquals(2, calls.get())
+        } finally {
+            feed.close()
+        }
+    }
+
+    @Test fun defaultCadenceIsOncePerSecondAndNeverWhileBusyOrPending() {
+        assertEquals(1_000L, BackdropCadence.REFRESH_MS)
+        assertTrue(BackdropCadence.due(false, 0L, 0L, ready = false, busy = false))
+        assertFalse(BackdropCadence.due(false, 0L, 0L, ready = false, busy = true))
+        assertFalse(BackdropCadence.due(true, 1_000L, 1_999L, ready = false, busy = false))
+        assertTrue(BackdropCadence.due(true, 1_000L, 2_000L, ready = false, busy = false))
+        assertFalse(BackdropCadence.due(true, 1_000L, 2_500L, ready = true, busy = false))
+        assertFalse(BackdropCadence.due(true, 1_000L, 2_500L, ready = false, busy = true))
+        assertEquals(0L, BackdropCadence.waitMs(false, 0L, 0L, ready = false, busy = false))
+        assertEquals(50L, BackdropCadence.waitMs(true, 1_000L, 1_950L, ready = false, busy = false))
+        assertEquals(BackdropCadence.POLL_MS, BackdropCadence.waitMs(true, 1_000L, 1_000L, ready = false, busy = false))
+        assertEquals(BackdropCadence.POLL_MS, BackdropCadence.waitMs(true, 1_000L, 2_500L, ready = true, busy = false))
+        assertEquals(BackdropCadence.POLL_MS, BackdropCadence.waitMs(true, 1_000L, 2_500L, ready = false, busy = true))
+    }
 }

@@ -58,6 +58,8 @@ class RearDialView(context: Context) : View(context) {
             if (mainScreenChanged &&
                 old.copy(activeMainScreen = value.activeMainScreen) == value
             ) {
+                // The video pauses on a non-clock main screen; that decision reads this config.
+                syncVideo()
                 invalidate()
                 return
             }
@@ -151,6 +153,34 @@ class RearDialView(context: Context) : View(context) {
     private var selectorDownX = 0f
     private var selectorDownY = 0f
     private var selectorLongPressArmed = false
+    private var selectorTagSession = -1
+    private var selectorTagMinute = -1L
+    private var selectorTagConfig: PanelConfig? = null
+    private var selectorTagWeather: com.newrearui.launcher.data.WeatherReading? = null
+    private var selectorTagInteractive = false
+    private var selectorTag = ""
+    private val selectorCardPreview: (Canvas, String) -> Unit = { c, id ->
+        drawMainScreenContent(c, id, recordTouchBounds = false)
+    }
+
+    private fun selectorCacheTag(weather: com.newrearui.launcher.data.WeatherReading?, minute: Long): String {
+        if (selectorTagSession != selectorSessionId || selectorTagMinute != minute ||
+            selectorTagConfig !== config || selectorTagWeather !== weather ||
+            selectorTagInteractive != interactive
+        ) {
+            selectorTagSession = selectorSessionId
+            selectorTagMinute = minute
+            selectorTagConfig = config
+            selectorTagWeather = weather
+            selectorTagInteractive = interactive
+            selectorTag = if (interactive) {
+                "rear|$selectorSessionId|$minute|${config.hashCode()}|${weather?.hashCode()}"
+            } else {
+                "$minute|${config.hashCode()}|${weather?.hashCode()}"
+            }
+        }
+        return selectorTag
+    }
     private val selectorLongPress = Runnable {
         if (!selectorLongPressArmed || aod || locked || ambient || controlCenterProgress() > 0.05f ||
             snap.open || !pager.restingAt(clockPage)
@@ -579,11 +609,7 @@ class RearDialView(context: Context) : View(context) {
         val scroll = currentSelectorFloat(frameNowMs)
         // Fresh snapshot per selector session and whenever minute, config, or weather changes.
         val minuteBucket = System.currentTimeMillis() / 60_000L
-        val cacheTag = if (interactive) {
-            "rear|$selectorSessionId|$minuteBucket|${config.hashCode()}|${shownWeather()?.hashCode()}"
-        } else {
-            "$minuteBucket|${config.hashCode()}|${shownWeather()?.hashCode()}"
-        }
+        val cacheTag = selectorCacheTag(shownWeather(), minuteBucket)
         mainScreensRenderer.drawSelectorOverlay(
             canvas = canvas,
             screens = screens,
@@ -594,9 +620,8 @@ class RearDialView(context: Context) : View(context) {
             cardHeightPx = height.coerceAtLeast(1),
             typeface = extrasDate.typeface ?: label.typeface,
             cornerRadius = cornerRadius(),
-        ) { c, id ->
-            drawMainScreenContent(c, id, recordTouchBounds = false)
-        }
+            drawCardPreview = selectorCardPreview,
+        )
     }
     private var widgetsNoticing = 0f
     private var widgetsDx = 0f
@@ -1931,8 +1956,11 @@ class RearDialView(context: Context) : View(context) {
     private fun iconFor(pkg: String): android.graphics.drawable.Drawable? = icons[pkg] ?: run {
         if (icons.size >= 48) icons.clear()
         runCatching {
-            if ('/' in pkg) context.packageManager.getActivityIcon(android.content.ComponentName.unflattenFromString(pkg)!!)
-            else context.packageManager.getApplicationIcon(pkg)
+            if ('/' in pkg) {
+                android.content.ComponentName.unflattenFromString(pkg)?.let {
+                    context.packageManager.getActivityIcon(it)
+                }
+            } else context.packageManager.getApplicationIcon(pkg)
         }.getOrNull().also { icons[pkg] = it }
     }
 
@@ -2566,10 +2594,48 @@ class RearDialView(context: Context) : View(context) {
             ANALOG_ROW_BASELINE + ROW_CARD_PAD_Y + DIAL_GAP, markRegion().top - DIAL_CLEARANCE,
         )
 
+    private var longDateFmt: java.text.SimpleDateFormat? = null
+    private var longDateLocale: java.util.Locale? = null
+
     /** The date as the clock page spells it: Sunday, Nov 9, 2026. */
-    private fun longDate(now: java.util.Calendar): String =
-        java.text.SimpleDateFormat("EEEE, MMM d", java.util.Locale.getDefault()).format(now.time) +
-            ", " + now.get(java.util.Calendar.YEAR)
+    private fun longDate(now: java.util.Calendar): String {
+        val locale = java.util.Locale.getDefault()
+        var fmt = longDateFmt
+        if (fmt == null || longDateLocale != locale) {
+            fmt = java.text.SimpleDateFormat("EEEE, MMM d", locale)
+            longDateFmt = fmt
+            longDateLocale = locale
+        }
+        fmt.timeZone = now.timeZone
+        return fmt.format(now.time) + ", " + now.get(java.util.Calendar.YEAR)
+    }
+
+    private var frameCalendar: java.util.Calendar? = null
+    private var frameCalendarForMs = Long.MIN_VALUE
+    private var frameCalendarTzCheckAt = 0L
+    private var frameCalendarTzId: String? = null
+    private val extraClockText = StringBuilder(5)
+    private val extraDateText = StringBuilder(8)
+    private val extraBatteryText = StringBuilder(5)
+
+    /** Reused calendar for draw paths: set to now once per frame, zone rechecked once a second. */
+    private fun nowCalendar(): java.util.Calendar {
+        val frameMs = frameNowMs
+        if (frameMs != 0L && frameCalendarForMs == frameMs) return frameCalendar!!
+        val cal = frameCalendar ?: java.util.Calendar.getInstance().also { frameCalendar = it }
+        val now = System.currentTimeMillis()
+        if (now - frameCalendarTzCheckAt > 1_000L) {
+            frameCalendarTzCheckAt = now
+            val tz = java.util.TimeZone.getDefault()
+            if (frameCalendarTzId != tz.id) {
+                frameCalendarTzId = tz.id
+                cal.timeZone = tz
+            }
+        }
+        cal.timeInMillis = now
+        frameCalendarForMs = if (frameMs != 0L) frameMs else Long.MIN_VALUE
+        return cal
+    }
 
     /**
      * Clock date and battery for both faces.
@@ -2836,6 +2902,8 @@ class RearDialView(context: Context) : View(context) {
      * that time, to look at a face without waiting for it; empty, the real time. Read at most once
      * a second.
      */
+    private val clockOverridePattern = Regex("""(\d{1,2}):(\d{2}):(\d{2})""")
+
     private fun clockOverride(): IntArray? {
         if (!com.newrearui.launcher.BuildConfig.DEBUG) return null
         val now = SystemClock.uptimeMillis()
@@ -2845,7 +2913,7 @@ class RearDialView(context: Context) : View(context) {
                 Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
                     .invoke(null, "debug.newrearui.clocktime") as? String
             }.getOrNull().orEmpty()
-            clockOverrideValue = Regex("""(\d{1,2}):(\d{2}):(\d{2})""").matchEntire(raw.trim())
+            clockOverrideValue = clockOverridePattern.matchEntire(raw.trim())
                 ?.destructured?.let { (h, m, s) -> intArrayOf(h.toInt(), m.toInt(), s.toInt()) }
         }
         return clockOverrideValue
@@ -3011,7 +3079,7 @@ class RearDialView(context: Context) : View(context) {
         if (usingCustomMainScreenAod()) return
         if (!aod && aodUntil == 0L) return
         if (!aodBandOut()) return
-        val a = (255 * AOD_VEIL_ALPHA * aodFade(frameNowMs)).toInt()
+        val a = (255 * AOD_VEIL_ALPHA * backdropFade(frameNowMs)).toInt()
         if (a <= 0) return
         veilPaint.color = a shl 24
         canvas.drawRect(aodClockBand(), veilPaint)
@@ -3507,7 +3575,7 @@ class RearDialView(context: Context) : View(context) {
     fun photoView(key: String, view: SharedPhotos.View) { snap.view(key, view) }
 
     /** MAGIC SNAP: what is shared to the back, on a panel of its own above the clock page (SnapPanel). */
-    private val snap: SnapPanel by lazy {
+    private val snapDelegate = lazy {
         SnapPanel(object : SnapPanel.Host {
             override fun picture(path: String) = pictureOf(path)
             override fun icon(pkg: String) = iconFor(pkg)
@@ -3541,6 +3609,7 @@ class RearDialView(context: Context) : View(context) {
             }
         })
     }
+    private val snap: SnapPanel by snapDelegate
     /** Two quick touches on a picture of Rear Moments: its to look closer with, not the back's sleep. */
     fun snapDoubleTap(x: Float, y: Float): Boolean = snap.doubleTap(x, y, SystemClock.uptimeMillis())
     private fun snapOn(): Boolean = !aod && !locked && !ambient && snap.hasItems
@@ -3717,16 +3786,27 @@ class RearDialView(context: Context) : View(context) {
     var onUrgent: ((wasDark: Boolean) -> Unit)? = null
     val urgentShowing: Boolean get() = widgetsRenderer.isAnyRinging(config)
 
+    private var pictureFailedPath: String? = null
+    private var pictureFailedAt = 0L
+
     private fun pictureOf(path: String): android.graphics.Bitmap? {
         if (path.isEmpty()) return null
         val file = java.io.File(path)
         val stamp = file.lastModified()
         livePictures[path]?.let { if (it.first == stamp) return it.second }
+        val now = SystemClock.uptimeMillis()
+        if (path == pictureFailedPath && now - pictureFailedAt < 250L) return livePictures[path]?.second
         val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(path) }.getOrNull()
         // CAUGHT HALF WRITTEN, IT IS STILL THE ONE BEFORE: a file read while it was being written
         // again gave nothing, and the arrow went for a few frames and came back before it changed
         // (the owner, 2026-11-12). The one already shown stays, and the file is read again.
-        if (bmp == null) livePictures[path]?.second?.let { animating = true; return it }
+        if (bmp == null) {
+            pictureFailedPath = path
+            pictureFailedAt = now
+            livePictures[path]?.second?.let { animating = true; return it }
+            return null
+        }
+        pictureFailedPath = null
         livePictures[path] = stamp to bmp
         return bmp
     }
@@ -3888,7 +3968,7 @@ class RearDialView(context: Context) : View(context) {
         if (noticeDrawnMs != frameNowMs) { clockStartsValid = false; dialStartValid = false }
         val carry = carryValid && carryE < 0.999f
         val e2 = if (carry) ((e - carryE) / (1f - carryE)).coerceIn(0f, 1f) else 1f
-        val now = java.util.Calendar.getInstance()
+        val now = nowCalendar()
         clockOverride()?.let { (h, m, _) -> now.set(java.util.Calendar.HOUR_OF_DAY, h); now.set(java.util.Calendar.MINUTE, m) }
         val time = ClockFigures.of(
             now.get(java.util.Calendar.HOUR_OF_DAY), now.get(java.util.Calendar.MINUTE), 0,
@@ -4017,6 +4097,7 @@ class RearDialView(context: Context) : View(context) {
             }
             syncVideo(fresh = value)
             syncTilt()
+            syncGravity()
         }
 
     /**
@@ -4114,12 +4195,7 @@ class RearDialView(context: Context) : View(context) {
         //
         // Absent on some devices, in which case the surface stays level — still a sound
         // picture of a liquid, just a still one.
-        val sensors = context.getSystemService(android.hardware.SensorManager::class.java)
-        val gravity = sensors?.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
-        if (gravity != null) {
-            sensors.registerListener(
-                gravityListener, gravity, android.hardware.SensorManager.SENSOR_DELAY_UI)
-        }
+        syncGravity()
     }
 
     private val powerReceiver = object : android.content.BroadcastReceiver() {
@@ -4138,7 +4214,7 @@ class RearDialView(context: Context) : View(context) {
             gravityY = e.values[1]
             // Only while there is something to move. This fires several times a second
             // for the life of the panel, and a redraw is not free.
-            if (chargeAt != 0L) invalidate()
+            if (chargeAt != 0L || ccOpen || ccAt != 0L) invalidate()
         }
         override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
     }
@@ -4170,6 +4246,8 @@ class RearDialView(context: Context) : View(context) {
     private fun gravityPanelY(): Float = gravityY
 
     override fun onDetachedFromWindow() {
+        if (snapDelegate.isInitialized()) snap.release()
+        widgetsRenderer.release()
         mediaBackdrop.clear()
         mediaIcon.clear()
         video.sleep()
@@ -4187,6 +4265,7 @@ class RearDialView(context: Context) : View(context) {
             context.getSystemService(android.hardware.SensorManager::class.java)
                 ?.unregisterListener(gravityListener)
         }
+        gravityListening = false
         pendingOver.clear()
         pendingRings.clear()
         pendingButtons.clear()
@@ -4275,6 +4354,7 @@ class RearDialView(context: Context) : View(context) {
             focusAndWakeRingingWidget(wasRinging = false, slotKey = WidgetId.CLOCK_TIMER.name)
         }
         drawPicture(canvas)
+        syncGravity()
         if (!recordingPreviewBlur) {
             scheduleNext()
             onPreviewFrameDrawn?.invoke()
@@ -4419,6 +4499,11 @@ class RearDialView(context: Context) : View(context) {
         glassPainter.beginFrame(Panel.WIDTH, Panel.HEIGHT, fitX, if (lab != null) fitX else fitY)
         glassPainter.configure(animatedGlassStyle("_global", config.glassStyle))
         lab?.let { drawLab(canvas, it); return }
+        frameNowMs = SystemClock.uptimeMillis()
+        drawPictureContent(canvas)
+    }
+
+    private fun drawPictureContent(canvas: Canvas) {
         // THE CONTROL CENTRE, over the panel blurred behind it. The panel is recorded into
         // a node of its own and drawn through a blur that deepens as the centre comes down;
         // a canvas that cannot hold a node (a software one) gets the centre without the blur.
@@ -5497,11 +5582,11 @@ class RearDialView(context: Context) : View(context) {
         val into = node.beginRecording()
         try {
             if (glassPainter.rootSpace(source)) {
-                val m = android.graphics.Matrix()
+                val m = magnifierMatrix
                 canvas.getMatrix(m)
                 val sx = fitX; val sy = if (lab != null) fitX else fitY
                 if (sx != 1f || sy != 1f) m.postScale(1f / sx, 1f / sy)
-                val mapped = android.graphics.RectF()
+                val mapped = magnifierRect
                 m.mapRect(mapped, rect)
                 into.translate(-mapped.left, -mapped.top)
             } else {
@@ -5536,6 +5621,8 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private val magnifierCache = HashMap<Long, android.graphics.RenderEffect>()
+    private val magnifierMatrix = android.graphics.Matrix()
+    private val magnifierRect = android.graphics.RectF()
 
     /**
      * Draw something into a node of its own, and hand the node back to be lensed.
@@ -5719,12 +5806,13 @@ class RearDialView(context: Context) : View(context) {
             }
             return
         }
-        val m = canvas.getMatrix()
+        val m = deferMatrix
+        canvas.getMatrix(m)
         m.mapRect(pendingRect, discRect)
         // THE CLIP TRAVELS WITH IT TOO. The readout's media row turns on a drum and is
         // clipped to the band it has emerged into; drawn later and unclipped, a disc
         // stood clear of a row that was still half under its own edge.
-        val bounds = android.graphics.Rect()
+        val bounds = deferClipBounds
         val clip = android.graphics.RectF()
         if (canvas.getClipBounds(bounds)) {
             clip.set(bounds)
@@ -5773,6 +5861,10 @@ class RearDialView(context: Context) : View(context) {
      */
     private val pendingButtons = ArrayList<PendingButton>(8)
     private val pendingRect = android.graphics.RectF()
+    private val deferMatrix = android.graphics.Matrix()
+    private val deferClipBounds = android.graphics.Rect()
+    private val fadeBoundsRect = android.graphics.RectF()
+    private val closeAtPoint = PointF()
 
     /** Lay the glass over every button noted during the scene. */
     private fun drawPendingButtons(canvas: Canvas) {
@@ -5835,14 +5927,15 @@ class RearDialView(context: Context) : View(context) {
     private fun deferRing(canvas: Canvas, cx: Float, cy: Float, radius: Float, thickness: Float) {
         if (!config.isGlassEnabledFor(com.newrearui.launcher.data.GlassElementKey.MEDIA_RINGS, config.glassOnMedia) || !recordingScene) return
         if (radius < 1f || thickness < 0.5f) return
-        val m = canvas.getMatrix()
+        val m = deferMatrix
+        canvas.getMatrix(m)
         ringPoint[0] = cx
         ringPoint[1] = cy
         m.mapPoints(ringPoint)
         // The radius travels through the same matrix. Only translation and a uniform
         // scale are ever in play here, so one axis answers for both.
         val scale = m.mapRadius(1f)
-        val bounds = android.graphics.Rect()
+        val bounds = deferClipBounds
         val clip = android.graphics.RectF()
         if (canvas.getClipBounds(bounds)) {
             clip.set(bounds)
@@ -5910,7 +6003,8 @@ class RearDialView(context: Context) : View(context) {
     private val ringShapes = ArrayList<FloatArray>(4)
     private fun noteRingShape(canvas: Canvas, cx: Float, cy: Float, radius: Float, band: Float) {
         if (radius < 1f || ringShapes.size >= 8) return
-        val m = canvas.getMatrix()
+        val m = deferMatrix
+        canvas.getMatrix(m)
         ringPoint[0] = cx; ringPoint[1] = cy
         m.mapPoints(ringPoint)
         val k = m.mapRadius(1f)
@@ -6027,6 +6121,8 @@ class RearDialView(context: Context) : View(context) {
     private val barRect = android.graphics.RectF()
     private val trackRect = android.graphics.RectF()
     private val shapePath = android.graphics.Path()
+    private val curvedPath = android.graphics.Path()
+    private val rippleFrontPath = android.graphics.Path()
 
     private fun drawFrame(canvas: Canvas, overlays: Boolean) {
         // Absolute time, not a per-frame delta. A duration-based tween needs to know
@@ -6052,8 +6148,10 @@ class RearDialView(context: Context) : View(context) {
         // had to be ignored until the first finished.
         val v = ambientSweep(rippleNow)
         val hidden = v >= 0.999f
-        val front = if (v > 0.001f && v < 0.999f) android.graphics.Path().apply {
-            addCircle(rippleCx, rippleCy, rippleReach() * v, android.graphics.Path.Direction.CW)
+        val front = if (v > 0.001f && v < 0.999f) {
+            rippleFrontPath.rewind()
+            rippleFrontPath.addCircle(rippleCx, rippleCy, rippleReach() * v, android.graphics.Path.Direction.CW)
+            rippleFrontPath
         } else null
 
         // Opaque, and the colour is the user's.
@@ -6515,6 +6613,7 @@ class RearDialView(context: Context) : View(context) {
                         drawWeatheredGround(base)
                     }
                 } finally { baseNode.endRecording() }
+                baseNode.setRenderEffect(null)
                 vinylNode.setPosition(0, 0, Panel.WIDTH, Panel.HEIGHT)
                 val disc = vinylNode.beginRecording(Panel.WIDTH, Panel.HEIGHT)
                 try {
@@ -6532,6 +6631,7 @@ class RearDialView(context: Context) : View(context) {
                 } finally {
                     groundNode.endRecording()
                 }
+                groundNode.setRenderEffect(null)
                 if (groundApart) behind.drawRenderNode(vinylNode) else behind.drawRenderNode(groundNode)
             } else if (!hidden) {
                 if (widgetsBlurP > .001f) {
@@ -6545,7 +6645,6 @@ class RearDialView(context: Context) : View(context) {
             }
         }
 
-        val positions = listOf(geometry.personal, geometry.work)
         // The rings do not slide and they do not fade. They SWEEP: as the page turns,
         // each one travels from what it reports about metrics to what it reports about the
         // music — the top one to the playback position, the bottom one to the volume.
@@ -6651,34 +6750,32 @@ class RearDialView(context: Context) : View(context) {
             } else {
                 ease("media:volume", rawVolume, VOLUME_EASE_MS, linear = true)
             }
-        val mediaFractions = listOf(progressFraction, volumeFraction)
         // How held each dial looks. Eased, so taking hold and letting go are movements
         // rather than a state the ring is suddenly found in.
         // Only the playback dial. The volume applies LIVE — you hear the result, which is
         // feedback enough — so greying it would be saying "not committed yet" about a
         // change that already happened. The grip belongs to the control that only
         // previews, and that is the position.
-        val mediaEngaged = listOf(engagement(Drag.SCRUB), 0f)
+        val scrubEngaged = engagement(Drag.SCRUB)
         // Where the volume goes back to when unmuted. Eased on the same clock as the
         // arc it sits under, so engaging mute is one movement — the reading falls to
         // zero and the ghost of it stays where it was — rather than two.
         val ghostRaw = if (muted()) mutedFrom else 0f
-        val mediaGhost = listOf(
-            0f,
+        val ghostFraction =
             // Pinned to the finger while it is the thing being dragged, eased otherwise —
             // the same rule the live arc follows, and for the same reason: easing a value
             // that is being moved by hand only puts it behind the hand.
             if (drag == Drag.VOLUME && muted()) snapEase("media:mutedfrom", ghostRaw)
-            else ease("media:mutedfrom", ghostRaw, VOLUME_EASE_MS, linear = true),
-        )
+            else ease("media:mutedfrom", ghostRaw, VOLUME_EASE_MS, linear = true)
 
-        if (Panel.SHOW_CAMERA_RINGS && !hidden) positions.forEachIndexed { at, geo ->
+        if (Panel.SHOW_CAMERA_RINGS && !hidden) for (at in 0..1) {
             val isVolume = at == 1
+            val geo = if (isVolume) geometry.work else geometry.personal
             drawRing(
                 canvas, geo,
                 breath = breath,
                 blend = paging,
-                mediaFraction = mediaFractions.getOrElse(at) { 0f },
+                mediaFraction = if (isVolume) volumeFraction else progressFraction,
                 mediaColor = if (isVolume) volumeRingTint else playbackRingTint,
                 mediaStart =
                     if (isVolume) MediaPage.VOLUME_ARC_START
@@ -6686,12 +6783,12 @@ class RearDialView(context: Context) : View(context) {
                 mediaSweep =
                     if (isVolume) MediaPage.VOLUME_ARC_SWEEP
                     else MediaPage.PLAYBACK_ARC_SWEEP,
-                engaged = mediaEngaged.getOrElse(at) { 0f },
+                engaged = if (isVolume) 0f else scrubEngaged,
                 // Only while the page is actually the media page: a volume gesture is
                 // impossible anywhere else, and a ring that swelled on the readout would
                 // be answering a touch that never happened.
                 thumbHeld = if (isVolume) engagement(Drag.VOLUME) * paging else 0f,
-                ghostFraction = mediaGhost.getOrElse(at) { 0f },
+                ghostFraction = if (isVolume) ghostFraction else 0f,
             )
         }
 
@@ -6773,11 +6870,13 @@ class RearDialView(context: Context) : View(context) {
                             // drawn after both pages
                         } else if (closeInfoAlpha > 0.004f && present > 0.004f) {
                             val a = present * closeInfoAlpha
-                            fading(canvas, android.graphics.RectF(
+                            fadeBoundsRect.set(
                                 RING_BAY_X - CLOSE_R - FADE_PAD, closeCy - CLOSE_R - FADE_PAD,
                                 RING_BAY_X + CLOSE_R + FADE_PAD, closeCy + CLOSE_R + FADE_PAD,
-                            ), a) {
-                                drawClose(canvas, dx, pageDy, PointF(RING_BAY_X, closeCy), alpha = a, tint = config.closeInfoTint, key = "close:info")
+                            )
+                            closeAtPoint.set(RING_BAY_X, closeCy)
+                            fading(canvas, fadeBoundsRect, a) {
+                                drawClose(canvas, dx, pageDy, closeAtPoint, alpha = a, tint = config.closeInfoTint, key = "close:info")
                             }
                         } else closeButton = null
                     }
@@ -6960,6 +7059,7 @@ class RearDialView(context: Context) : View(context) {
         chargeLevel = percent / 100f
         chargeAt = SystemClock.elapsedRealtime()
         chargeCell.reset()
+        syncGravity()
         invalidate()
     }
 
@@ -7397,8 +7497,9 @@ class RearDialView(context: Context) : View(context) {
                 val plain = aodFade(frameNowMs)
                 if (plain < 0.996f) {
                     val pad = arc.strokeWidth * 2f
-                    fading(canvas, android.graphics.RectF(scratch.left - pad, scratch.top - pad,
-                        scratch.right + pad, scratch.bottom + pad), 1f - plain) {
+                    fadeBoundsRect.set(scratch.left - pad, scratch.top - pad,
+                        scratch.right + pad, scratch.bottom + pad)
+                    fading(canvas, fadeBoundsRect, 1f - plain) {
                         drawGlassRing(canvas, scratch, startAngle, fullSweep, fraction, arc, thumbHeld, present = visible)
                     }
                 }
@@ -7620,6 +7721,8 @@ class RearDialView(context: Context) : View(context) {
      * 35-unit centres actually did.
      */
     private var mediaStrip: android.graphics.RectF? = null
+    private val mediaStripBox = android.graphics.RectF()
+    private val scrubBarBox = android.graphics.RectF()
     /** The page [mediaStrip]'s buttons are on: the readout's row, or the media page's transport. */
     private var mediaStripPage = PAGE_READOUT
     /**
@@ -7667,7 +7770,8 @@ class RearDialView(context: Context) : View(context) {
     private var dxNow = 0f
     private var dyNow = 0f
 
-    private var mediaCentres: List<Float> = emptyList()
+    private val mediaCentres = FloatArray(3)
+    private var mediaCentreCount = 0
 
     /** In drawing order, matching [mediaCentres]. */
     private val mediaCommands = listOf(
@@ -7774,8 +7878,13 @@ class RearDialView(context: Context) : View(context) {
         // reading, 2026-11-11: "ghost media controls over the weather widget").
         if (!pager.restingAt(mediaStripPage)) return null
         if (!near(strip, x, y)) return null
-        val i = mediaCentres.indices.minByOrNull { kotlin.math.abs(mediaCentres[it] - x) }
-            ?: return null
+        if (mediaCentreCount == 0) return null
+        var i = 0
+        var best = kotlin.math.abs(mediaCentres[0] - x)
+        for (k in 1 until mediaCentreCount) {
+            val d = kotlin.math.abs(mediaCentres[k] - x)
+            if (d < best) { best = d; i = k }
+        }
         return mediaCommands[i]
     }
 
@@ -8373,10 +8482,13 @@ class RearDialView(context: Context) : View(context) {
      * air under it as it has above it at the top right — the glass card's rect on GLASS,
      * the icons' and baselines' extent on ORIGINAL.
      */
-    private fun closeFadeBounds() = android.graphics.RectF(
-        CLOSE_CX - CLOSE_R - FADE_PAD, CLOSE_CY - CLOSE_R - FADE_PAD,
-        CLOSE_CX + CLOSE_R + FADE_PAD, CLOSE_CY + CLOSE_R + FADE_PAD,
-    )
+    private fun closeFadeBounds(): android.graphics.RectF {
+        fadeBoundsRect.set(
+            CLOSE_CX - CLOSE_R - FADE_PAD, CLOSE_CY - CLOSE_R - FADE_PAD,
+            CLOSE_CX + CLOSE_R + FADE_PAD, CLOSE_CY + CLOSE_R + FADE_PAD,
+        )
+        return fadeBoundsRect
+    }
 
     /** Move the shared close control between its readout and clock positions. */
     private fun drawSharedClose(canvas: Canvas, dx: Float, dy: Float, unlocked: Float, readoutDy: Float) {
@@ -8394,12 +8506,14 @@ class RearDialView(context: Context) : View(context) {
             val toX = RING_BAY_X
             val toY = Panel.HEIGHT - CORNER_MARGIN - CLOSE_R
             val e = Tween.easeInOut(t)
-            val at = PointF(fromX + (toX - fromX) * e, fromY + (toY - fromY) * e)
+            val at = closeAtPoint
+            at.set(fromX + (toX - fromX) * e, fromY + (toY - fromY) * e)
             val ink = RampColor.lerp(colorFor("close", config.closeColor), colorFor("close:info", config.closeInfoTint), t)
-            fading(canvas, android.graphics.RectF(
+            fadeBoundsRect.set(
                 at.x - CLOSE_R - FADE_PAD, at.y - CLOSE_R - FADE_PAD,
                 at.x + CLOSE_R + FADE_PAD, at.y + CLOSE_R + FADE_PAD,
-            ), alpha) {
+            )
+            fading(canvas, fadeBoundsRect, alpha) {
                 drawClose(canvas, dx, dy, at, alpha = alpha, ink = ink)
             }
         } else closeButton = null
@@ -8505,10 +8619,15 @@ class RearDialView(context: Context) : View(context) {
         val closeCy = at?.y ?: (if (firstCardTop > 0f) firstCardTop / 2f else CLOSE_CY)
         // Drift subtracted, for the same reason the camera's is: touches arrive in the
         // view's coordinates, which the burn-in translate never moves.
-        closeButton = android.graphics.RectF(
-            closeCx - hit + dx, closeCy - hit + dy,
-            closeCx + hit + dx, closeCy + hit + dy,
-        )
+        val closeBox = closeButton
+        if (closeBox != null) {
+            closeBox.set(closeCx - hit + dx, closeCy - hit + dy, closeCx + hit + dx, closeCy + hit + dy)
+        } else {
+            closeButton = android.graphics.RectF(
+                closeCx - hit + dx, closeCy - hit + dy,
+                closeCx + hit + dx, closeCy + hit + dy,
+            )
+        }
 
         // SIZED BY ITS WIDTH, not its height. The controller is a wide glyph in one theme
         // and a square one in the other — 22 by 13 traced, 1:1 on Material's grid — so
@@ -9895,13 +10014,18 @@ class RearDialView(context: Context) : View(context) {
             // difference between something arriving and something inflating.
             val cardTop = miniTop - r - (1f - m) * CASCADE_H
             val miniBottom = cardTop + r + CASCADE_H
-            val mini = android.graphics.Path().apply {
-                addRoundRect(
-                    miniLeft, cardTop, Panel.WIDTH.toFloat(), miniBottom,
-                    floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, r, r),
-                    android.graphics.Path.Direction.CW,
-                )
-            }
+            val mini = noticeMiniShape
+            mini.rewind()
+            val miniRadii = noticeCornerRadii
+            miniRadii[0] = 0f; miniRadii[1] = 0f
+            miniRadii[2] = 0f; miniRadii[3] = 0f
+            miniRadii[4] = 0f; miniRadii[5] = 0f
+            miniRadii[6] = r; miniRadii[7] = r
+            mini.addRoundRect(
+                miniLeft, cardTop, Panel.WIDTH.toFloat(), miniBottom,
+                miniRadii,
+                android.graphics.Path.Direction.CW,
+            )
             canvas.save()
             canvas.clipRect(miniLeft, cardTop, Panel.WIDTH.toFloat(), miniTop + CASCADE_H * m)
             canvas.clipPath(mini)
@@ -9963,13 +10087,18 @@ class RearDialView(context: Context) : View(context) {
         // covered this edge — but it is stepped in by MINI_INSET_LEFT, which clears the
         // curve, so the corner remains an exposed outside corner of the assembly and
         // wants rounding exactly as much as it did alone.
-        val card = android.graphics.Path().apply {
-            addRoundRect(
-                NOTICE_LEFT, top, Panel.WIDTH.toFloat(), top + NOTICE_H,
-                floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, r, r),
-                android.graphics.Path.Direction.CW,
-            )
-        }
+        val card = noticeShape
+        card.rewind()
+        val cardRadii = noticeCornerRadii
+        cardRadii[0] = 0f; cardRadii[1] = 0f
+        cardRadii[2] = 0f; cardRadii[3] = 0f
+        cardRadii[4] = 0f; cardRadii[5] = 0f
+        cardRadii[6] = r; cardRadii[7] = r
+        card.addRoundRect(
+            NOTICE_LEFT, top, Panel.WIDTH.toFloat(), top + NOTICE_H,
+            cardRadii,
+            android.graphics.Path.Direction.CW,
+        )
         canvas.save()
         canvas.clipPath(card)
         noticePaint.style = Paint.Style.FILL
@@ -10026,7 +10155,8 @@ class RearDialView(context: Context) : View(context) {
         if (m > 0.001f) {
             val miniH = CASCADE_H - GLASS_MINI_SHRINK
             val miniTop = cardBottom + GLASS_NOTICE_GAP - (1f - m) * (miniH + GLASS_NOTICE_GAP)
-            val mini = android.graphics.RectF(
+            val mini = glassNoticeMini
+            mini.set(
                 NOTICE_LEFT + GLASS_MINI_INSET, miniTop,
                 right - GLASS_MINI_INSET, miniTop + miniH,
             )
@@ -10069,12 +10199,17 @@ class RearDialView(context: Context) : View(context) {
         // one reads as a card that has been dropped there. Given screen-minus-inset the
         // two arcs share a centre exactly, so the card's edge runs parallel to the
         // display's the whole way round at a constant margin — see GlassCard.
-        val card = android.graphics.RectF(NOTICE_LEFT, cardTop, right, cardBottom)
+        val card = glassNoticeCard
+        card.set(NOTICE_LEFT, cardTop, right, cardBottom)
         val tr = GlassCard.innerRadius(cornerRadius(), margin, r)
         noticeShape.rewind()
+        glassNoticeRadii[0] = r; glassNoticeRadii[1] = r
+        glassNoticeRadii[2] = tr; glassNoticeRadii[3] = tr
+        glassNoticeRadii[4] = r; glassNoticeRadii[5] = r
+        glassNoticeRadii[6] = r; glassNoticeRadii[7] = r
         noticeShape.addRoundRect(
             card,
-            floatArrayOf(r, r, tr, tr, r, r, r, r),
+            glassNoticeRadii,
             android.graphics.Path.Direction.CW,
         )
         // REACTIVE, like the mini one directly above it. This was the bare tint, which
@@ -10095,7 +10230,7 @@ class RearDialView(context: Context) : View(context) {
         } else if (!drawGlassPane(
                 canvas, card, r, reactive(glassNoticeTint(), card),
                 shape = noticeShape, held = true,
-                radii = floatArrayOf(r, tr, r, r),
+                radii = glassCardRadii.also { it[0] = r; it[1] = tr; it[2] = r; it[3] = r },
             )
         ) {
             noticePaint.style = Paint.Style.FILL
@@ -10279,15 +10414,23 @@ class RearDialView(context: Context) : View(context) {
         if ((!config.theme.isGlass && !config.theme.isModernFlat) || alpha <= 0.004f) return
         if (config.theme.isModernFlat) {
             val resolvedRadius = if (radius == CARD_RADIUS) RearThemeLook.noticeRadius(config.theme) else radius
-            val path = android.graphics.Path()
+            val path = cardModernShape
+            path.rewind()
             if (screenCorner) {
                 val tr = GlassCard.innerRadius(cornerRadius(), Panel.WIDTH - rect.right, resolvedRadius)
-                path.addRoundRect(
-                    rect,
-                    if (bottom) floatArrayOf(resolvedRadius, resolvedRadius, resolvedRadius, resolvedRadius, tr, tr, resolvedRadius, resolvedRadius)
-                    else floatArrayOf(resolvedRadius, resolvedRadius, tr, tr, resolvedRadius, resolvedRadius, resolvedRadius, resolvedRadius),
-                    android.graphics.Path.Direction.CW,
-                )
+                val pr = cardCornerRadii
+                if (bottom) {
+                    pr[0] = resolvedRadius; pr[1] = resolvedRadius
+                    pr[2] = resolvedRadius; pr[3] = resolvedRadius
+                    pr[4] = tr; pr[5] = tr
+                    pr[6] = resolvedRadius; pr[7] = resolvedRadius
+                } else {
+                    pr[0] = resolvedRadius; pr[1] = resolvedRadius
+                    pr[2] = tr; pr[3] = tr
+                    pr[4] = resolvedRadius; pr[5] = resolvedRadius
+                    pr[6] = resolvedRadius; pr[7] = resolvedRadius
+                }
+                path.addRoundRect(rect, pr, android.graphics.Path.Direction.CW)
             } else {
                 path.addRoundRect(rect, resolvedRadius, resolvedRadius, android.graphics.Path.Direction.CW)
             }
@@ -10309,12 +10452,29 @@ class RearDialView(context: Context) : View(context) {
         var radii: FloatArray? = null
         if (screenCorner) {
             val tr = GlassCard.innerRadius(cornerRadius(), Panel.WIDTH - rect.right, radius)
-            radii = if (bottom) floatArrayOf(radius, radius, tr, radius) else floatArrayOf(radius, tr, radius, radius)
+            val rr = cardRadii
+            if (bottom) {
+                rr[0] = radius; rr[1] = radius; rr[2] = tr; rr[3] = radius
+            } else {
+                rr[0] = radius; rr[1] = tr; rr[2] = radius; rr[3] = radius
+            }
+            radii = rr
+            val pr = cardCornerRadii
+            if (bottom) {
+                pr[0] = radius; pr[1] = radius
+                pr[2] = radius; pr[3] = radius
+                pr[4] = tr; pr[5] = tr
+                pr[6] = radius; pr[7] = radius
+            } else {
+                pr[0] = radius; pr[1] = radius
+                pr[2] = tr; pr[3] = tr
+                pr[4] = radius; pr[5] = radius
+                pr[6] = radius; pr[7] = radius
+            }
             cardShape.rewind()
             cardShape.addRoundRect(
                 rect,
-                if (bottom) floatArrayOf(radius, radius, radius, radius, tr, tr, radius, radius)
-                else floatArrayOf(radius, radius, tr, tr, radius, radius, radius, radius),
+                pr,
                 android.graphics.Path.Direction.CW,
             )
             shape = cardShape
@@ -10326,6 +10486,9 @@ class RearDialView(context: Context) : View(context) {
     }
 
     private val cardShape = android.graphics.Path()
+    private val cardModernShape = android.graphics.Path()
+    private val cardCornerRadii = FloatArray(8)
+    private val cardRadii = FloatArray(4)
 
     /** Whether the corner block has anything to say at all. */
     private fun anyExtra(): Boolean =
@@ -10415,79 +10578,107 @@ class RearDialView(context: Context) : View(context) {
         // Battery, clock, date from the top at the top right; the same three from the
         // bottom when the row hangs in the bottom-right corner, so the battery sits
         // nearest the corner either way.
-        val rows = mutableListOf<() -> Unit>()
-        if (config.showBattery) rows += {
-                val readoutBatteryInk = if (config.theme == com.newrearui.launcher.data.PanelTheme.MATERIAL_YOU && config.batteryColor == null) {
-                    config.materialYouColors.primary
-                } else {
-                    config.batteryTint
-                }
-                extras.color = colorFor("battery", readoutBatteryInk)
-                // Read from the sticky ACTION_BATTERY_CHANGED broadcast rather than
-                // registering a receiver: this view is destroyed and recreated constantly,
-                // and a receiver would have to be unregistered on a lifecycle this view does
-                // not own. A sticky read is a snapshot with nothing to leak.
-                val level = batteryPercent()
-                if (level >= 0) {
-                    val inside = !config.batteryPercentExternal
-                    val iconW = batteryGlyphWidth(EXTRA_ICON_H, inside)
-                    val iconX = if (boxed) iconLeft else CONTENT_RIGHT - iconW
-                    val iconY = baseline - EXTRA_ICON_H + 2f
-                    if (!inside) {
-                        extras.textAlign = align
-                        canvas.drawText("$level%", if (boxed) textLeft else iconX - 8f, baseline, extras)
-                    }
-                    drawBatteryGlyph(canvas, iconX, iconY, EXTRA_ICON_H, level)
-                }
-                // DOWN A LINE, like the two below it. The battery had no advance for as long
-                // as it was drawn last, where there was nothing after it to push out of the
-                // way. Reading order put it first — battery, hour, date — and a row that does
-                // not move the baseline is a row the next one is drawn on top of.
+        val now = nowCalendar()
+        if (bottomRight) {
+            if (config.showDate) {
+                drawExtraDate(canvas, now, baseline, align, textLeft, boxed, squareIconX)
+                baseline += EXTRA_LINE_H
+            }
+            if (config.showClock) {
+                drawExtraClock(canvas, now, baseline, align, textLeft, boxed, squareIconX)
+                baseline += EXTRA_LINE_H
+            }
+            if (config.showBattery) {
+                drawExtraBattery(canvas, baseline, align, textLeft, boxed, iconLeft)
+            }
+        } else {
+            if (config.showBattery) {
+                drawExtraBattery(canvas, baseline, align, textLeft, boxed, iconLeft)
+                baseline += EXTRA_LINE_H
+            }
+            if (config.showClock) {
+                drawExtraClock(canvas, now, baseline, align, textLeft, boxed, squareIconX)
+                baseline += EXTRA_LINE_H
+            }
+            if (config.showDate) {
+                drawExtraDate(canvas, now, baseline, align, textLeft, boxed, squareIconX)
+            }
         }
-        if (config.showClock) rows += {
-                // Each extra takes its own colour, eased separately. They shared one until
-                // the panel had three of them, at which point "the extras colour" stopped
-                // describing anything — a clock and a battery are different readings and
-                // there is no reason they should agree.
-                extras.color = colorFor("clock", config.clockTint)
-                val now = java.util.Calendar.getInstance()
-                val text = String.format(
-                    "%02d:%02d",
-                    now.get(java.util.Calendar.HOUR_OF_DAY),
-                    now.get(java.util.Calendar.MINUTE),
-                )
-                // Icon on the RIGHT, text to its left. Both icons then share one edge at
-                // CONTENT_RIGHT, so the two lines end on a common vertical rather than each
-                // ending wherever its own text happens to stop.
-                drawIcon(canvas, PanelIcons.CLOCK, squareIconX,
-                    baseline - EXTRA_ICON_H + 2f, EXTRA_ICON_H)
+    }
+
+    private fun drawExtraBattery(
+        canvas: Canvas, baseline: Float, align: Paint.Align, textLeft: Float, boxed: Boolean, iconLeft: Float,
+    ) {
+        val readoutBatteryInk = if (config.theme == com.newrearui.launcher.data.PanelTheme.MATERIAL_YOU && config.batteryColor == null) {
+            config.materialYouColors.primary
+        } else {
+            config.batteryTint
+        }
+        extras.color = colorFor("battery", readoutBatteryInk)
+        // Read from the sticky ACTION_BATTERY_CHANGED broadcast rather than
+        // registering a receiver: this view is destroyed and recreated constantly,
+        // and a receiver would have to be unregistered on a lifecycle this view does
+        // not own. A sticky read is a snapshot with nothing to leak.
+        val level = batteryPercent()
+        if (level >= 0) {
+            val inside = !config.batteryPercentExternal
+            val iconW = batteryGlyphWidth(EXTRA_ICON_H, inside)
+            val iconX = if (boxed) iconLeft else CONTENT_RIGHT - iconW
+            val iconY = baseline - EXTRA_ICON_H + 2f
+            if (!inside) {
                 extras.textAlign = align
-                canvas.drawText(text, if (boxed) textLeft else CONTENT_RIGHT - EXTRA_ICON_H - 8f, baseline, extras)
+                extraBatteryText.setLength(0)
+                extraBatteryText.append(level).append('%')
+                canvas.drawText(extraBatteryText, 0, extraBatteryText.length, if (boxed) textLeft else iconX - 8f, baseline, extras)
+            }
+            drawBatteryGlyph(canvas, iconX, iconY, EXTRA_ICON_H, level)
         }
-        if (config.showDate) rows += {
-                val now = java.util.Calendar.getInstance()
-                // Day of the week, then the day of the month. Not the month name: on a panel
-                // read at a glance, "which day is it" is the question, and the month is the
-                // one part of a date nobody needs reminding of.
-                val text = String.format(
-                    "%s %02d",
-                    DAYS[now.get(java.util.Calendar.DAY_OF_WEEK) - 1],
-                    now.get(java.util.Calendar.DAY_OF_MONTH),
-                )
-                extras.color = colorFor("date", config.dateTint)
-                // Icon on the right like its neighbours. It carries no information "TUE 20"
-                // does not — but a column of three rows where one lacks the mark the other
-                // two share reads as a rendering fault, and the alignment is worth more here
-                // than the argument against ornament.
-                drawIcon(canvas, PanelIcons.CALENDAR, squareIconX,
-                    baseline - EXTRA_ICON_H + 2f, EXTRA_ICON_H)
-                extras.textAlign = align
-                canvas.drawText(text, if (boxed) textLeft else CONTENT_RIGHT - EXTRA_ICON_H - 8f, baseline, extras)
-        }
-        for (row in if (bottomRight) rows.asReversed() else rows) {
-            row()
-            baseline += EXTRA_LINE_H
-        }
+    }
+
+    private fun drawExtraClock(
+        canvas: Canvas, now: java.util.Calendar, baseline: Float, align: Paint.Align,
+        textLeft: Float, boxed: Boolean, squareIconX: Float,
+    ) {
+        // Each extra takes its own colour, eased separately. They shared one until
+        // the panel had three of them, at which point "the extras colour" stopped
+        // describing anything — a clock and a battery are different readings and
+        // there is no reason they should agree.
+        extras.color = colorFor("clock", config.clockTint)
+        val h = now.get(java.util.Calendar.HOUR_OF_DAY)
+        val m = now.get(java.util.Calendar.MINUTE)
+        extraClockText.setLength(0)
+        if (h < 10) extraClockText.append('0')
+        extraClockText.append(h).append(':')
+        if (m < 10) extraClockText.append('0')
+        extraClockText.append(m)
+        // Icon on the RIGHT, text to its left. Both icons then share one edge at
+        // CONTENT_RIGHT, so the two lines end on a common vertical rather than each
+        // ending wherever its own text happens to stop.
+        drawIcon(canvas, PanelIcons.CLOCK, squareIconX, baseline - EXTRA_ICON_H + 2f, EXTRA_ICON_H)
+        extras.textAlign = align
+        canvas.drawText(extraClockText, 0, extraClockText.length, if (boxed) textLeft else CONTENT_RIGHT - EXTRA_ICON_H - 8f, baseline, extras)
+    }
+
+    private fun drawExtraDate(
+        canvas: Canvas, now: java.util.Calendar, baseline: Float, align: Paint.Align,
+        textLeft: Float, boxed: Boolean, squareIconX: Float,
+    ) {
+        // Day of the week, then the day of the month. Not the month name: on a panel
+        // read at a glance, "which day is it" is the question, and the month is the
+        // one part of a date nobody needs reminding of.
+        val day = now.get(java.util.Calendar.DAY_OF_MONTH)
+        extraDateText.setLength(0)
+        extraDateText.append(DAYS[now.get(java.util.Calendar.DAY_OF_WEEK) - 1]).append(' ')
+        if (day < 10) extraDateText.append('0')
+        extraDateText.append(day)
+        extras.color = colorFor("date", config.dateTint)
+        // Icon on the right like its neighbours. It carries no information "TUE 20"
+        // does not — but a column of three rows where one lacks the mark the other
+        // two share reads as a rendering fault, and the alignment is worth more here
+        // than the argument against ornament.
+        drawIcon(canvas, PanelIcons.CALENDAR, squareIconX, baseline - EXTRA_ICON_H + 2f, EXTRA_ICON_H)
+        extras.textAlign = align
+        canvas.drawText(extraDateText, 0, extraDateText.length, if (boxed) textLeft else CONTENT_RIGHT - EXTRA_ICON_H - 8f, baseline, extras)
     }
 
     /**
@@ -11261,6 +11452,12 @@ class RearDialView(context: Context) : View(context) {
 
     private val lockThumb = android.graphics.RectF()
     private val noticeShape = android.graphics.Path()
+    private val noticeMiniShape = android.graphics.Path()
+    private val noticeCornerRadii = FloatArray(8)
+    private val glassNoticeMini = android.graphics.RectF()
+    private val glassNoticeCard = android.graphics.RectF()
+    private val glassNoticeRadii = FloatArray(8)
+    private val glassCardRadii = FloatArray(4)
 
     /**
      * The band the media row occupies: the artwork slot, plus the corner the close
@@ -11568,15 +11765,12 @@ class RearDialView(context: Context) : View(context) {
         // the new track has already overwritten it, so what leaves is the bitmap the
         // panel had decoded before — see coverArt, which keeps the one it replaces.
         val cover = sleeveArt(sleeve)
-        val face = android.graphics.RectF(
-            disc.cx - label, disc.cy - label, disc.cx + label, disc.cy + label,
-        )
+        val face = vinylFaceRect
+        face.set(disc.cx - label, disc.cy - label, disc.cx + label, disc.cy + label)
         canvas.save()
-        canvas.clipPath(
-            android.graphics.Path().apply {
-                addCircle(disc.cx, disc.cy, label, android.graphics.Path.Direction.CW)
-            },
-        )
+        vinylClipPath.rewind()
+        vinylClipPath.addCircle(disc.cx, disc.cy, label, android.graphics.Path.Direction.CW)
+        canvas.clipPath(vinylClipPath)
         // Clip first, rotate second: the circle is inscribed in the square, so a square
         // bitmap turned about their shared centre covers it at every angle.
         canvas.rotate(vinylAngle(sleeve), disc.cx, disc.cy)
@@ -11611,6 +11805,8 @@ class RearDialView(context: Context) : View(context) {
     /** The record's body, grooves and label. Anti-aliased — it is the one thing on this
      *  panel that is genuinely round rather than pixel art. */
     private val vinylPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val vinylClipPath = android.graphics.Path()
+    private val vinylFaceRect = android.graphics.RectF()
 
     /** The record's extent, for the layer the spindle is cut out of. */
     private val spindleBounds = android.graphics.RectF()
@@ -11657,7 +11853,7 @@ class RearDialView(context: Context) : View(context) {
         // Monospaced by construction rather than by font: every slot is measured at the
         // width of a zero and the digit is centred in it, so a 1 does not pull the rest
         // of the clock left as it rolls past.
-        val now = java.util.Calendar.getInstance()
+        val now = nowCalendar()
         // The face: 0 the rolling figures, 1 the glass pills, eased between as always-on's fades are.
         // The change of face: [faceT] runs straight across it for the morph (ClockGoo); [analog],
         // eased in and out, carries what only moves — the date, the battery, the weather.
@@ -12059,12 +12255,11 @@ class RearDialView(context: Context) : View(context) {
                             c.drawText(":", px, clockBase, extras)
                         } else {
                             val cSz = typed(CLOCK_SIZE)
+                            textBand.set(px, clockBase - cSz, px + w, clockBase + cSz * 0.35f)
                             rolling(
                                 c, "clock:$i", ch.toString(),
                                 px + (w - extras.measureText(ch.toString())) / 2f, clockBase,
-                                android.graphics.RectF(
-                                    px, clockBase - cSz, px + w, clockBase + cSz * 0.35f,
-                                ),
+                                textBand,
                                 animate = !renderingStaticClockPreview && (!aod || locked),
                             )
                         }
@@ -12457,6 +12652,8 @@ class RearDialView(context: Context) : View(context) {
     /** Go [open] from [from], carrying on at [velocity] (down positive) or preserving live spring velocity if interrupting mid-settle. */
     private fun settleControlCenter(open: Boolean, from: Float, velocity: Float = 0f) {
         ccCaughtSettle = false
+        ccSideAt = 0L
+        ccSideDir = 0f
         val now = SystemClock.uptimeMillis()
         if (!open && from <= 0.001f) {
             ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSettleVelocity = 0f
@@ -12498,19 +12695,25 @@ class RearDialView(context: Context) : View(context) {
     fun openControlCenterBySlide(dir: Float) {
         if (ccOpen || locked || aod) return
         onControlCenterOpening?.invoke()
+        val now = SystemClock.uptimeMillis()
         ccCaughtSettle = false
         ccOpen = true; ccFrom = 1f; ccTo = 1f; ccAt = 0L
-        ccSideAt = SystemClock.uptimeMillis(); ccSideDir = dir; ccSideIn = true
+        ccMotionSpring.snap(1f, now)
+        ccBackdropSpring.snap(1f, now)
+        ccSideAt = now; ccSideDir = dir; ccSideIn = true
         invalidate()
     }
 
     private fun slideOutControlCenter(dir: Float) {
+        val now = SystemClock.uptimeMillis()
         ccCaughtSettle = false
         ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L
+        ccMotionSpring.snap(0f, now)
+        ccBackdropSpring.snap(0f, now)
         if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
         ccGesture = false
         ccPointerId = -1
-        ccSideAt = SystemClock.uptimeMillis(); ccSideDir = dir; ccSideIn = false
+        ccSideAt = now; ccSideDir = dir; ccSideIn = false
         invalidate()
     }
 
@@ -12533,12 +12736,14 @@ class RearDialView(context: Context) : View(context) {
                 if (!ccOpen) onControlCenterOpening?.invoke()
                 ccDragBase = cur
                 ccOpen = false
-                ccFrom = cur; ccTo = cur; ccAt = 0L; ccSideAt = 0L
+                ccFrom = cur; ccTo = cur; ccAt = 0L; ccSideAt = 0L; ccSideDir = 0f
             }
         } else {
             if (!ccOpen && drag != Drag.CC && ccAt == 0L) return
             if (drag != Drag.CC) {
                 val cur = controlCenterProgress(now)
+                ccSideAt = 0L
+                ccSideDir = 0f
                 ccDragBase = cur
                 ccOpen = cur > 0.5f
                 ccFrom = cur; ccTo = cur; ccAt = 0L
@@ -12570,7 +12775,7 @@ class RearDialView(context: Context) : View(context) {
     private fun closeControlCenterNow() {
         if (!ccOpen && ccTo == 0f && ccSideAt == 0L && drag != Drag.CC && drag != Drag.CC_SWITCH && drag != Drag.BRIGHT) return
         ccCaughtSettle = false
-        ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSideAt = 0L
+        ccOpen = false; ccFrom = 0f; ccTo = 0f; ccAt = 0L; ccSideAt = 0L; ccSideDir = 0f
         ccMotionSpring.snap(0f, 0L)
         ccBackdropSpring.snap(0f, 0L)
         if (drag == Drag.CC || drag == Drag.CC_SWITCH || drag == Drag.BRIGHT) drag = Drag.UNDECIDED
@@ -12601,6 +12806,8 @@ class RearDialView(context: Context) : View(context) {
                 ccConsumeUntilUp = false
                 ccCaughtSettle = false
                 val curProgress = controlCenterProgress(now)
+                ccSideAt = 0L
+                ccSideDir = 0f
                 val shown = curProgress > 0.01f
                 val startsPull = !shown && !locked && !aod &&
                     ControlCenter.startsPull(event.x, event.y, CC_LENS_RIGHT, swapped = config.swapTopPulls)
@@ -12630,14 +12837,25 @@ class RearDialView(context: Context) : View(context) {
                 ccOnButton = shown && autoButtonRect(1f).contains(event.x, event.y)
                 ccOnTile = if (shown) (0 until ControlCenterLayout.TILES).firstOrNull { quickTileRect(it, 1f).contains(event.x, event.y) } ?: -1 else -1
                 ccDragBase = if (shown) curProgress else 0f
-                // Freeze settle seamlessly at [curProgress] without snapping to 0 or 1.
-                if (shown && ccAt != 0L) {
-                    ccCaughtSettle = now - ccAt < ccSettleMs
-                    ccOpen = ccTo > 0.5f
+                // Hold the settle at [curProgress] under the finger, springs included.
+                if (shown) {
+                    if (ccAt != 0L) {
+                        ccCaughtSettle = now - ccAt < ccSettleMs
+                        ccOpen = ccTo > 0.5f
+                    }
                     ccFrom = curProgress
                     ccTo = curProgress
                     ccAt = 0L
+                    ccMotionSpring.snap(curProgress, now)
+                    ccBackdropSpring.snap(curProgress, now)
+                } else {
+                    ccFrom = 0f
+                    ccTo = 0f
+                    ccAt = 0L
+                    ccMotionSpring.snap(0f, now)
+                    ccBackdropSpring.snap(0f, now)
                 }
+                invalidate()
                 return true
             }
             android.view.MotionEvent.ACTION_MOVE -> {
@@ -12796,7 +13014,7 @@ class RearDialView(context: Context) : View(context) {
         when (drag) {
             Drag.CC -> {
                 val at = (ccDragBase + ccDy / ControlCenter.TRAVEL).coerceIn(0f, 1f)
-                val v = ccSpeed.at(eventTime)
+                val v = if (lifted) ccSpeed.release(ey, eventTime) else ccSpeed.at(eventTime)
                 val open = ControlCenter.settleDecision(ccOpen, ccDy, at, v, lifted)
                 drag = Drag.UNDECIDED
                 ccDy = 0f
@@ -12824,23 +13042,26 @@ class RearDialView(context: Context) : View(context) {
             else -> {
                 drag = Drag.UNDECIDED
                 ccDragBase = 0f
-                if (!ccOpen) settleControlCenter(false, controlCenterProgress(now))
-                if (ccOnCell) { brightChangedAt = now; invalidate() }
-                val tile = ccOnTile
-                if (backLocked && tile in 1 until 4 && lifted) {
-                    onAskCode?.invoke()
-                } else if ((tile == ControlCenterLayout.SHOT || tile == ControlCenterLayout.RECORD) && lifted) {
-                    onCapture?.invoke(tile == ControlCenterLayout.RECORD)
-                } else if (tile >= 0 && (tile == 0 || quickReachable) && lifted) {
-                    val to = !quickOn[tile]
-                    setQuickOn(tile, to)
-                    onQuick?.invoke(quickNames[tile], to)
-                    invalidate()
-                }
-                if (ccOnButton && !brightUnavailable && lifted) {
-                    brightAuto = !brightAuto
-                    onAutoBrightness?.invoke(brightAuto)
-                    invalidate()
+                if (!ccOpen) {
+                    settleControlCenter(false, controlCenterProgress(now))
+                } else {
+                    if (ccOnCell) { brightChangedAt = now; invalidate() }
+                    val tile = ccOnTile
+                    if (backLocked && tile in 1 until 4 && lifted) {
+                        onAskCode?.invoke()
+                    } else if ((tile == ControlCenterLayout.SHOT || tile == ControlCenterLayout.RECORD) && lifted) {
+                        onCapture?.invoke(tile == ControlCenterLayout.RECORD)
+                    } else if (tile >= 0 && (tile == 0 || quickReachable) && lifted) {
+                        val to = !quickOn[tile]
+                        setQuickOn(tile, to)
+                        onQuick?.invoke(quickNames[tile], to)
+                        invalidate()
+                    }
+                    if (ccOnButton && !brightUnavailable && lifted) {
+                        brightAuto = !brightAuto
+                        onAutoBrightness?.invoke(brightAuto)
+                        invalidate()
+                    }
                 }
             }
         }
@@ -12870,6 +13091,9 @@ class RearDialView(context: Context) : View(context) {
      * centre over a guest. Made on first use, in the panel's face; applyTheme keeps its face.
      */
     private var ccPainter: ControlCenterPainter? = null
+    private val ccTiles = FloatArray(4)
+    private val ccLook = ControlCenterPainter.Look(0f, 0f, false, 0f, ccTiles, false)
+    private val ccButtonGround: () -> Int = { colorFor("bg", config.background or (0xFF shl 24)) }
 
     private fun ccPainter(): ControlCenterPainter =
         ccPainter ?: ControlCenterPainter(PanelType.face(resources, config.theme, config.font), CC_LENS_RIGHT).also { ccPainter = it }
@@ -12886,17 +13110,18 @@ class RearDialView(context: Context) : View(context) {
         if (ccSideAt == 0L && Arrival.of(progress) <= 0.004f) return
         val level = brightShown()
         val auto = if (brightUnavailable) 0f else autoShownNow()
-        val tiles = FloatArray(4) { i -> if (i == 0 || quickReachable) quickShown(i) else 0f }
+        for (i in 0 until 4) ccTiles[i] = if (i == 0 || quickReachable) quickShown(i) else 0f
         val autoStrobe = ControlCenterPainter.autoStrobe(frameNowMs, autoStrobeAt)
         if (autoStrobe > 0f) animating = true
-        val look = ControlCenterPainter.Look(
+        val look = ccLook.update(
             level = level, figureGrow = brightFigureGrow(), unavailable = brightUnavailable,
-            auto = auto, tiles = tiles, reachable = quickReachable, locked = backLocked, recording = recording,
+            auto = auto, tiles = ccTiles, reachable = quickReachable, locked = backLocked, recording = recording,
             autoStrobe = autoStrobe,
         )
         val painter = ccPainter()
         painter.theme = config.theme
         painter.glassEnabled = config.glassOnControlCenter
+        painter.hyperOsLook = config.glassHyperOsControlCenter
         painter.glassStyle = config.glassStyle
         painter.elementOverrides = config.glassElements
         painter.palette = config.materialYouColors
@@ -12919,7 +13144,7 @@ class RearDialView(context: Context) : View(context) {
                 painter.draw(
                     canvas, 1f, look, brightCell, panelLens, SystemClock.elapsedRealtime(),
                     corner = cornerRadius(),
-                    buttonGround = { colorFor("bg", config.background or (0xFF shl 24)) },
+                    buttonGround = ccButtonGround,
                     cellGround = config.background,
                     gravityX = gravityPanelX(), gravityY = gravityPanelY(),
                 )
@@ -12928,7 +13153,7 @@ class RearDialView(context: Context) : View(context) {
                 painter.draw(
                     canvas, progress, look, brightCell, panelLens, SystemClock.elapsedRealtime(),
                     corner = cornerRadius(),
-                    buttonGround = { colorFor("bg", config.background or (0xFF shl 24)) },
+                    buttonGround = ccButtonGround,
                     cellGround = config.background,
                     gravityX = gravityPanelX(), gravityY = gravityPanelY(),
                 )
@@ -13219,10 +13444,11 @@ class RearDialView(context: Context) : View(context) {
             if (config.theme.isGlass) {
                 rollGlass(canvas, "clock:ampm$k", ch, at, full)
             } else {
+                textBand.set(at, CLOCK_BASELINE - CLOCK_SIZE, at + full, CLOCK_BASELINE + CLOCK_SIZE * 0.35f)
                 rolling(
                     canvas, "clock:ampm$k", ch.toString(),
                     at + (full - extras.measureText(ch.toString())) / 2f, CLOCK_BASELINE,
-                    android.graphics.RectF(at, CLOCK_BASELINE - CLOCK_SIZE, at + full, CLOCK_BASELINE + CLOCK_SIZE * 0.35f),
+                    textBand,
                 )
             }
             at += full
@@ -13320,8 +13546,8 @@ class RearDialView(context: Context) : View(context) {
         val titleTint = colorFor("media:title", config.mediaTitleTint)
         val artistTint = colorFor("media:artist", config.mediaArtistTint)
         val overGlow = config.theme.isGlass && config.mediaColorBackground && m.artPath.isNotEmpty()
-        val alpha = { a: Int -> (a * paging).toInt().coerceIn(0, 255) }
-        fun shade(base: Int, a: Int) = (base and 0x00FFFFFF) or (alpha(a) shl 24)
+        fun shade(base: Int, a: Int) =
+            (base and 0x00FFFFFF) or (((a * paging).toInt().coerceIn(0, 255)) shl 24)
 
         // THE SAME, WITHOUT THE SCROLL IN IT. Everything on this page fades in with the
         // paging, which is right for page furniture — the timeline, the arcs, the speaker
@@ -13394,15 +13620,12 @@ class RearDialView(context: Context) : View(context) {
         // against a strip. Here the three are a group centred under a record, which is a
         // different arrangement of the same three things.
         val gh = MediaPage.TRANSPORT_H
-        val widths = listOf(
-            gh * Glyphs.aspect(PanelIcons.PREV, config.theme),
-            gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme),
-            gh * Glyphs.aspect(PanelIcons.NEXT, config.theme),
-        )
-        val total = widths.sum() + MediaPage.TRANSPORT_GAP * 2f
+        val wPrev = gh * Glyphs.aspect(PanelIcons.PREV, config.theme)
+        val wPlay = gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme)
+        val wNext = gh * Glyphs.aspect(PanelIcons.NEXT, config.theme)
+        val total = wPrev + wPlay + wNext + MediaPage.TRANSPORT_GAP * 2f
         val x = cx - total / 2f
         val top = MediaPage.TRANSPORT_CY - gh / 2f
-        val centres = mutableListOf<Float>()
 
         // THE BUTTONS LEAVE WHEN THE LOCK ARRIVES, on the lock's own drum — down and out
         // through the bottom, the same movement the readout's row makes as the slider
@@ -13420,14 +13643,11 @@ class RearDialView(context: Context) : View(context) {
             canvas.translate(0f, lockOut * (Panel.HEIGHT - top + gh))
         }
 
-        val pageCx = floatArrayOf(
-            x + widths[0] / 2f,
-            x + widths[0] + MediaPage.TRANSPORT_GAP + widths[1] / 2f,
-            x + total - widths[2] / 2f,
-        )
+        val prevCx = x + wPrev / 2f
+        val playCx = x + wPrev + MediaPage.TRANSPORT_GAP + wPlay / 2f
+        val nextCx = x + total - wNext / 2f
         val bcy = top + gh / 2f
         extras.color = solid(buttonsTint, 0xFF)
-        val prevCx = pageCx[0]
         val prevX = prevCx - gh * Glyphs.aspect(PanelIcons.PREV, config.theme) / 2f
         fun shadeTransport(c: Canvas, x: Float) {
             if (!overGlow) return
@@ -13439,10 +13659,7 @@ class RearDialView(context: Context) : View(context) {
             extras.color = solid(buttonsTint, 0xFF)
             drawIcon(c, PanelIcons.PREV, prevX, top, gh)
         }
-        centres += prevCx
-
         // The play/pause drum again. Same clip-and-slide as the row's.
-        val playCx = pageCx[1]
         val playX = playCx - gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme) / 2f
         glassButton(canvas, playCx, bcy, gh, alpha = paging) { c ->
             shadeTransport(c, playCx)
@@ -13451,16 +13668,12 @@ class RearDialView(context: Context) : View(context) {
             drawPlayPause(c, playX, top, gh, solid(buttonsTint, 0xFF))
             c.restore()
         }
-        centres += playCx
-
-        val nextCx = pageCx[2]
         val nextX = nextCx - gh * Glyphs.aspect(PanelIcons.NEXT, config.theme) / 2f
         glassButton(canvas, nextCx, bcy, gh, alpha = paging) { c ->
             shadeTransport(c, nextCx)
             extras.color = solid(buttonsTint, 0xFF)
             drawIcon(c, PanelIcons.NEXT, nextX, top, gh)
         }
-        centres += nextCx
         canvas.restore()
 
         // No clocks along the bottom. Elapsed and total are on the playback ring now,
@@ -13475,19 +13688,26 @@ class RearDialView(context: Context) : View(context) {
         // than the last. A glyph on its way off the panel must not still answer.
         if (interactivePage && lockOut <= 0.001f) {
             mediaStripPage = mediaPage
-            mediaStrip = android.graphics.RectF(
-                centres.first() - MediaPage.TRANSPORT_GAP + dx, top + dy,
-                centres.last() + MediaPage.TRANSPORT_GAP + dx, top + gh + dy,
+            mediaStripBox.set(
+                prevCx - MediaPage.TRANSPORT_GAP + dx, top + dy,
+                nextCx + MediaPage.TRANSPORT_GAP + dx, top + gh + dy,
             )
-            mediaCentres = centres.map { it + dx }
+            mediaStrip = mediaStripBox
+            mediaCentres[0] = prevCx + dx
+            mediaCentres[1] = playCx + dx
+            mediaCentres[2] = nextCx + dx
+            mediaCentreCount = 3
             // The scrub area starts below whatever a notification is occupying, so a drag
             // meant for the position cannot begin on a card.
-            scrubBar = android.graphics.RectF(
+            scrubBarBox.set(
                 Panel.CUTOUT_RIGHT + dx, notice + dy,
                 MediaPage.volumeStripLeft(Panel.WIDTH.toFloat()) + dx,
                 MediaPage.dragAreaBottom() + dy,
             )
+            scrubBar = scrubBarBox
         } else {
+            mediaStrip = null
+            mediaCentreCount = 0
             scrubBar = null
         }
         if (m.playing && !aod) animating = true
@@ -13708,6 +13928,7 @@ class RearDialView(context: Context) : View(context) {
     private class Roll(var shown: String, var leaving: String? = null, var at: Long = 0L)
 
     private val rolls = mutableMapOf<String, Roll>()
+    private val textBand = android.graphics.RectF()
 
     /** The last whole second the elapsed clock showed, so an ordinary tick can be told
      *  from a jump. -1 until the first draw, which is neither. */
@@ -13730,11 +13951,10 @@ class RearDialView(context: Context) : View(context) {
         width: Float,
     ) {
         val bandLeft = cx - width / 2f
+        textBand.set(bandLeft, baseline - size, bandLeft + width, baseline + size * 0.35f)
         rolling(
             canvas, key, text, bandLeft, baseline,
-            android.graphics.RectF(
-                bandLeft, baseline - size, bandLeft + width, baseline + size * 0.35f,
-            ),
+            textBand,
             width = width,
             centerFitting = true,
             fitCenterX = cx,
@@ -13861,11 +14081,10 @@ class RearDialView(context: Context) : View(context) {
             // inward ones out past it — the same label at two different distances
             // depending on which way up it was, which is what read as bad alignment.
             val baseline = if (outward) g.cy - radius else g.cy + radius
+            textBand.set(x - advance, baseline - size, x + advance, baseline + size * 0.35f)
             rolling(
                 canvas, key + ":" + i, text[i].toString(), x, baseline,
-                android.graphics.RectF(
-                    x - advance, baseline - size, x + advance, baseline + size * 0.35f,
-                ),
+                textBand,
                 animate = animate,
             )
             canvas.restore()
@@ -13928,12 +14147,12 @@ class RearDialView(context: Context) : View(context) {
         // from three o'clock.
         val span = Math.toDegrees((width / radius).toDouble()).toFloat()
         scratch.set(cx - radius, cy - radius, cx + radius, cy + radius)
-        val path = android.graphics.Path().apply {
-            if (outward) {
-                addArc(scratch, centreDeg - span / 2f, span)
-            } else {
-                addArc(scratch, centreDeg + span / 2f, -span)
-            }
+        val path = curvedPath
+        path.rewind()
+        if (outward) {
+            path.addArc(scratch, centreDeg - span / 2f, span)
+        } else {
+            path.addArc(scratch, centreDeg + span / 2f, -span)
         }
         // Thickened with a stroke over the fill. Restored immediately: `extras` is shared
         // with the clock, the battery, the media row and the transport glyphs, and a
@@ -14499,7 +14718,9 @@ class RearDialView(context: Context) : View(context) {
             textLeft, band.right - discRoom, region.centerY(), config.theme,
         )
         val gh = MediaLayout.GLYPH_H
-        val (prev, play, next) = Triple(row.prev, row.play, row.next)
+        val prev = row.prev
+        val play = row.play
+        val next = row.next
 
         extras.color = tint
         val discCy = row.glyphTop + gh / 2f
@@ -14591,14 +14812,13 @@ class RearDialView(context: Context) : View(context) {
         extras.textSize = typed(MediaLayout.TEXT_SIZE)
         extras.color = colorFor("media:title", config.mediaTitleTint)
         // Only where the row owns them. Off rest the name belongs to the travelling copy
-        if (pagingNow <= 0.001f) rolling(
-            canvas, "row:title", rowTitle, textLeft, baseline,
-            android.graphics.RectF(
+        if (pagingNow <= 0.001f) {
+            textBand.set(
                 textLeft, baseline - MediaLayout.TEXT_SIZE,
                 textLeft + row.textWidth, baseline + MediaLayout.TEXT_SIZE * 0.35f,
-            ),
-            width = row.textWidth,
-        )
+            )
+            rolling(canvas, "row:title", rowTitle, textLeft, baseline, textBand, width = row.textWidth)
+        }
         if (hasArtist) {
             baseline += MediaLayout.LINE
             // Dimmed against the title rather than given a colour of its own. Which of
@@ -14607,14 +14827,13 @@ class RearDialView(context: Context) : View(context) {
             extras.color = (colorFor("media:artist", config.mediaArtistTint) and 0x00FFFFFF) or (MediaLayout.ARTIST_ALPHA shl 24)
             // The artist goes with the title. Left at the panel's weight it would come
             // out bolder than the name of the track above it.
-            if (pagingNow <= 0.001f) rolling(
-                canvas, "row:artist", rowArtist, textLeft, baseline,
-                android.graphics.RectF(
+            if (pagingNow <= 0.001f) {
+                textBand.set(
                     textLeft, baseline - MediaLayout.TEXT_SIZE,
                     textLeft + row.textWidth, baseline + MediaLayout.TEXT_SIZE * 0.35f,
-                ),
-                width = row.textWidth,
-            )
+                )
+                rolling(canvas, "row:artist", rowArtist, textLeft, baseline, textBand, width = row.textWidth)
+            }
         }
         // Back to the panel's weight. `extras` is shared with the clock, the battery and
         // half the media page, and a paint left lighter than it was found is a setting
@@ -14628,7 +14847,7 @@ class RearDialView(context: Context) : View(context) {
         // during it and a mis-tap to lose.
         if (!settled) {
             mediaStrip = null
-            mediaCentres = emptyList()
+            mediaCentreCount = 0
             return
         }
         // Full region height, not the glyph's 24 units. Same reasoning as CAMERA_SLOP:
@@ -14641,16 +14860,20 @@ class RearDialView(context: Context) : View(context) {
         // would walk the targets away from the glyphs — a few pixels on a ten-minute
         // cycle, and a third of the panel for the five seconds a notification is up.
         mediaStripPage = PAGE_READOUT
-        mediaStrip = android.graphics.RectF(
+        mediaStripBox.set(
             prev - MediaLayout.GAP / 2f + dx,
             region.top + dy,
             band.right + dx,
             region.bottom + dy,
         )
-        mediaCentres = row.centres.map { it + dx }
+        mediaStrip = mediaStripBox
+        mediaCentres[0] = prev + gh * Glyphs.aspect(PanelIcons.PREV, config.theme) / 2f + dx
+        mediaCentres[1] = play + gh * Glyphs.aspect(PanelIcons.PAUSE, config.theme) / 2f + dx
+        mediaCentres[2] = next + gh * Glyphs.aspect(PanelIcons.NEXT, config.theme) / 2f + dx
+        mediaCentreCount = 3
     }
 
-    private val covers = MediaCoverCache()
+    private val covers = MediaCoverCache(onDecoded = { postInvalidate() })
     private fun coverArt(path: String) = covers.read(path)
 
     /** ACRNM maker's mark, or the user's image. White mask, tinted at draw time — never
@@ -14692,14 +14915,22 @@ class RearDialView(context: Context) : View(context) {
     private class CachedImage {
         private var key: String? = null
         private var bitmap: android.graphics.Bitmap? = null
+        private var checkedPath: String? = null
+        private var checkedAt = 0L
 
         fun clear() {
             bitmap = null
             key = null
+            checkedPath = null
+            checkedAt = 0L
         }
 
         fun of(path: String?): android.graphics.Bitmap? {
             if (path == null) return null
+            val now = SystemClock.uptimeMillis()
+            if (path == checkedPath && now - checkedAt < 1_000L) return bitmap
+            checkedPath = path
+            checkedAt = now
             val file = java.io.File(path)
             val id = path + ":" + file.lastModified() + ":" + file.length()
             if (id != key) {
@@ -15096,6 +15327,7 @@ class RearDialView(context: Context) : View(context) {
         windowShown = shown
         syncVideo(fresh = shown)
         syncTilt()
+        syncGravity()
     }
 
     /**
@@ -15264,6 +15496,29 @@ class RearDialView(context: Context) : View(context) {
             if (kotlin.math.abs(tilt.x - beforeX) > 0.002f || kotlin.math.abs(tilt.y - beforeY) > 0.002f) invalidate()
         }
         override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
+    }
+
+    private var gravityListening = false
+
+    /**
+     * Reads gravity only while something on the panel is moved by it: the charging liquid and
+     * the control centre's cells. Registered for the whole life of the panel, it was a sensor
+     * stream running through AOD, sleep and the front screen's preview for a picture nobody
+     * could see.
+     */
+    private fun syncGravity() {
+        val want = isAttachedToWindow && displayAwake && windowShown &&
+            (chargeAt != 0L || ccOpen || ccAt != 0L || ccSideAt != 0L || drag == Drag.CC)
+        if (want == gravityListening) return
+        val sensors = context.getSystemService(android.hardware.SensorManager::class.java) ?: return
+        if (want) {
+            val gravity = sensors.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY) ?: return
+            sensors.registerListener(
+                gravityListener, gravity, android.hardware.SensorManager.SENSOR_DELAY_UI)
+        } else {
+            sensors.unregisterListener(gravityListener)
+        }
+        gravityListening = want
     }
 
     /**

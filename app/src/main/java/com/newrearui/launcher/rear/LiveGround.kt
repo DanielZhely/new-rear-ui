@@ -157,22 +157,29 @@ object LiveGround {
             return fract((p3.x + p3.y) * p3.z);
         }""" + SOURCE.substring(to)
     }
-    private val smooth: RuntimeShader? by lazy {
+    private val smooth: RuntimeShader? by lazy { newSmoothShader() }
+    private val smoothPaint: Paint by lazy { Paint().apply { shader = smooth } }
+
+    /** An independent smooth-ground shader, for drawing it away from the UI thread. */
+    internal fun newSmoothShader(): RuntimeShader? =
         try { RuntimeShader(SMOOTH_SOURCE) } catch (e: IllegalArgumentException) {
             android.util.Log.e("NewRearUiRear", "snap ground: the shader does not compile — the plain ground: ${e.message}")
             null
         }
+
+    /** Set [shader]'s uniforms to the smooth ground for [color] at [seconds] on a [width] x [height] card. */
+    internal fun lookSmooth(shader: RuntimeShader, width: Float, height: Float, color: Int, seconds: Float, seed: Float) {
+        shader.setFloatUniform("res", width, height)
+        shader.setFloatUniform("time", seconds)
+        shader.setFloatUniform("seed", seed)
+        shader.setFloatUniform("light", 0f)
+        shader.setColorUniform("tint", color or (0xFF shl 24))
     }
-    private val smoothPaint: Paint by lazy { Paint().apply { shader = smooth } }
 
     /** [frame], of the smooth ground (Rear Moments's). */
     fun smoothFrame(width: Float, height: Float, color: Int, seconds: Float, seed: Float): Paint? {
         val s = smooth ?: return null
-        s.setFloatUniform("res", width, height)
-        s.setFloatUniform("time", seconds)
-        s.setFloatUniform("seed", seed)
-        s.setFloatUniform("light", 0f)
-        s.setColorUniform("tint", color or (0xFF shl 24))
+        lookSmooth(s, width, height, color, seconds, seed)
         return smoothPaint
     }
 

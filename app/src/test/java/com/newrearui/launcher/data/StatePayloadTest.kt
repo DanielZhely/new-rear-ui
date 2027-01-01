@@ -42,4 +42,12 @@ class StatePayloadTest {
     @Test fun `a payload with no config yields defaults`() {
         assertEquals(PanelConfig.DEFAULT, StatePayload.decode("""{"fetchedAt":42}""").config)
     }
+
+    @Test fun `only a payload carrying a config key is treated as carrying one`() {
+        assertFalse(StatePayload.carriesConfig("""{"fetchedAt":42}"""))
+        assertFalse(StatePayload.carriesConfig(""))
+        assertFalse(StatePayload.carriesConfig("{}"))
+        assertFalse(StatePayload.carriesConfig("nonsense"))
+        assertTrue(StatePayload.carriesConfig(StatePayload.encode(state)))
+    }
 }

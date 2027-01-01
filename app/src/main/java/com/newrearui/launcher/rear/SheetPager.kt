@@ -178,6 +178,13 @@ class SheetPager(stride: Float) {
         return target
     }
 
+    /** Directly at page [to], at rest (for opening the static drawer behind a closing app on another page). */
+    fun jump(to: Int) {
+        target = to.coerceIn(0, pages - 1).toFloat()
+        held = false
+        rest()
+    }
+
     /** On the first page, at rest: the sheet has shut. */
     fun reset() {
         target = 0f

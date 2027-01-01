@@ -50,6 +50,13 @@ class ControlCenterModel {
     private var sideDir = 0f
     private var sideIn = false
 
+    /** A finger or settle takes over: an in-flight slide must not reopen or reclose over it. */
+    private fun cancelSide() {
+        sideAt = 0L
+        sideDir = 0f
+        sideIn = false
+    }
+
     // ---- the opening pull ----
 
     private var pulling = false
@@ -188,9 +195,11 @@ class ControlCenterModel {
 
     /** Shut at once, nothing in hand (the rear went dark, the service is going). */
     fun reset() {
+        cancelSide()
         caughtSettle = false
         open = false; dragging = false; pulling = false; dragBase = 0f; dy = 0f
-        from = 0f; to = 0f; settleAt = 0L; sideAt = 0L
+        from = 0f; to = 0f; settleAt = 0L; settleVelocity = 0f
+        chase.reset()
         motionSpring.snap(0f, 0L)
         brightDragging = false
         pressed = ControlCenterLayout.NONE
@@ -200,6 +209,8 @@ class ControlCenterModel {
 
     /** A pull from the top edge, landed at [downY], is under way, the finger at [y]. */
     fun beginPull(downY: Float, y: Float, atMs: Long) {
+        cancelSide()
+        caughtSettle = false
         pulling = true; dragging = true; open = false; dragBase = 0f
         settleAt = 0L; from = 0f; to = 0f
         pullDownY = downY
@@ -221,7 +232,7 @@ class ControlCenterModel {
         if (!pulling) return emptyList()
         pulling = false
         dy = y - pullDownY
-        val v = pullSpeed.at(atMs)
+        val v = pullSpeed.release(y, atMs)
         val at = ControlCenter.progress(false, dy)
         dragging = false
         dragBase = 0f
@@ -230,6 +241,7 @@ class ControlCenterModel {
 
     /** Go [toOpen] from [at], carrying on at [v] (down positive) if it was moving that way. */
     private fun settle(toOpen: Boolean, at: Float, v: Float, atMs: Long): List<Effect> {
+        cancelSide()
         caughtSettle = false
         open = toOpen
         from = at
@@ -265,6 +277,9 @@ class ControlCenterModel {
     fun finger(a: ControlCenterFinger.Action, atMs: Long): List<Effect> = when (a) {
         is ControlCenterFinger.Action.Down -> {
             val cur = progress(atMs)
+            cancelSide()
+            pulling = false
+            dragging = false
             dragBase = cur
             dy = 0f
             chase.snap(0f, atMs)
@@ -273,8 +288,11 @@ class ControlCenterModel {
             if (settleAt != 0L) {
                 caughtSettle = atMs - settleAt < settleMs
                 open = to > 0.5f
-                from = cur; to = cur; settleAt = 0L
+                settleAt = 0L
             }
+            from = cur
+            to = cur
+            motionSpring.snap(cur, atMs)
             pressed = if (a.target == ControlCenterLayout.AUTO || a.target in 0 until ControlCenterLayout.TILES) a.target else ControlCenterLayout.NONE
             emptyList()
         }
@@ -282,6 +300,7 @@ class ControlCenterModel {
             pressed = ControlCenterLayout.NONE
             if (!dragging) {
                 dragBase = progress(atMs)
+                cancelSide()
                 chase.snap(0f, atMs)
             }
             dragging = true
@@ -313,12 +332,16 @@ class ControlCenterModel {
         }
         is ControlCenterFinger.Action.Tap -> {
             pressed = ControlCenterLayout.NONE
-            val effects = if (locked && a.target in 1 until 4) listOf(Effect.Locked) else tap(a.target, atMs)
-            val cur = progress(atMs)
-            if (caughtSettle || (settleAt == 0L && cur > 0.001f && cur < 0.999f)) {
-                effects + settle(open, cur, 0f, atMs)
+            if (!open) {
+                settle(false, progress(atMs), 0f, atMs)
             } else {
-                effects
+                val effects = if (locked && a.target in 1 until 4) listOf(Effect.Locked) else tap(a.target, atMs)
+                val cur = progress(atMs)
+                if (caughtSettle || (settleAt == 0L && cur > 0.001f && cur < 0.999f)) {
+                    effects + settle(open, cur, 0f, atMs)
+                } else {
+                    effects
+                }
             }
         }
         ControlCenterFinger.Action.Back -> {
@@ -363,8 +386,6 @@ class ControlCenterModel {
     }
 
     private fun tap(target: Int, atMs: Long): List<Effect> {
-        // Off the controls a pull that never moved springs back shut; open, it stays.
-        if (!open) settle(false, progress(atMs), 0f, atMs)
         return when (target) {
             ControlCenterLayout.CELL -> { changedAt = atMs; emptyList() }
             ControlCenterLayout.AUTO -> {
@@ -438,18 +459,26 @@ class ControlCenterModel {
     }
 
     /** The control centre as it is to be drawn at [nowMs]. */
-    fun look(nowMs: Long): ControlCenterPainter.Look = ControlCenterPainter.Look(
-        level = shownLevel(nowMs),
-        figureGrow = figureGrow(nowMs),
-        unavailable = unavailable,
-        auto = if (unavailable) 0f else auto.shown(nowMs),
-        tiles = FloatArray(4) { i -> if (i == 0 || reachable) tiles[i].shown(nowMs) else 0f },
-        reachable = reachable,
-        pressed = if (locked && pressed in 1 until 4) ControlCenterLayout.NONE else pressed,
-        recording = recording,
-        locked = locked,
-        autoStrobe = ControlCenterPainter.autoStrobe(nowMs, autoStrobeAt),
-    )
+    fun look(nowMs: Long): ControlCenterPainter.Look {
+        for (i in 0 until 4) {
+            lookTiles[i] = if (i == 0 || reachable) tiles[i].shown(nowMs) else 0f
+        }
+        return lookOut.update(
+            level = shownLevel(nowMs),
+            figureGrow = figureGrow(nowMs),
+            unavailable = unavailable,
+            auto = if (unavailable) 0f else auto.shown(nowMs),
+            tiles = lookTiles,
+            reachable = reachable,
+            pressed = if (locked && pressed in 1 until 4) ControlCenterLayout.NONE else pressed,
+            recording = recording,
+            locked = locked,
+            autoStrobe = ControlCenterPainter.autoStrobe(nowMs, autoStrobeAt),
+        )
+    }
+
+    private val lookTiles = FloatArray(4)
+    private val lookOut = ControlCenterPainter.Look(0f, 0f, false, 0f, lookTiles, false)
 
     companion object {
         const val SIDE_MS = 220L

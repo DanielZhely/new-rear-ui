@@ -76,6 +76,12 @@ class LiquidCellPainter {
     /** The cell's painted outline under ORIGINAL. */
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
+    /** Reused every draw: the cell is drawn each frame while it is visible. */
+    private val glassPath = Path()
+    private val chargeRect = RectF()
+    private val bodyPath = Path()
+    private val skinPath = Path()
+
     /**
      * The paint the discharges are drawn with. ADDITIVE, so overlapping flashes build up
      * the way light does rather than the nearest one simply covering the others.
@@ -144,9 +150,9 @@ class LiquidCellPainter {
         val r = (corner - ChargeOverlay.MARGIN)
             .coerceIn(ChargeOverlay.MIN_CORNER, (right - left) / 2f)
 
-        val glass = android.graphics.Path().apply {
-            addRoundRect(left, top, right, bottom, r, r, android.graphics.Path.Direction.CW)
-        }
+        val glass = glassPath
+        glass.rewind()
+        glass.addRoundRect(left, top, right, bottom, r, r, android.graphics.Path.Direction.CW)
 
         // THE CELL IS A GLASS, so under GLASS it is made of glass.
         //
@@ -159,7 +165,7 @@ class LiquidCellPainter {
         // The ground goes with it. That was there so the liquid had something to sit
         // inside rather than floating over whatever the panel was drawing; a pane does
         // that job better, because it is what a vessel actually does to what is behind it.
-        val chargeRect = android.graphics.RectF(left, top, right, bottom)
+        chargeRect.set(left, top, right, bottom)
         // NO RIM ON THE CELL. Every other pane wants an edge to say where it ends; this
         // one is a vessel whose contents are the point, and a lit outline around a glass
         // of moving liquid is a second thing competing with the first. The liquid's own
@@ -257,7 +263,8 @@ class LiquidCellPainter {
         // full, measured along the down axis.
         val level = (0.5f - fill) * depth
 
-        val body = android.graphics.Path()
+        val body = bodyPath
+        body.rewind()
         if (still) {
             body.addRect(left, cy + level, right, bottom + 1f, android.graphics.Path.Direction.CW)
         } else {
@@ -303,7 +310,8 @@ class LiquidCellPainter {
             if (still) {
                 canvas.drawLine(left, cy + level, right, cy + level, liquidPaint)
             } else {
-                val skin = android.graphics.Path()
+                val skin = skinPath
+                skin.rewind()
                 for (i in 0 until cell.surface.size) {
                     val u = (i / (cell.surface.size - 1f) - 0.5f) * span
                     val d = level + cell.surface.heightAt(i)

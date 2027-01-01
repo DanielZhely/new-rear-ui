@@ -522,6 +522,7 @@ object SettingsRows {
         onChange: (Int) -> Unit,
     ) {
         val context = parent.context
+        if (options.isEmpty()) return
         var current = selected.coerceIn(0, options.size - 1)
         lateinit var row: View
         row = navigation(parent, name, options[current], icon = icon) {

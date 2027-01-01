@@ -29,7 +29,11 @@ class PortalTileService : TileService() {
 
     /** Saved only when it changes: listening happens every time the shade opens. */
     private fun markAdded(added: Boolean) {
-        com.newrearui.launcher.data.ConfigStore(applicationContext).update { config ->
+        val store = com.newrearui.launcher.data.ConfigStore(applicationContext)
+        val stored = TILE_ADDED_FIELD.find(store.raw().orEmpty())
+            ?.groupValues?.get(1)?.toBoolean() ?: false
+        if (stored == added) return
+        store.update { config ->
             if (config.portalTileAdded != added) {
                 com.newrearui.launcher.ui.PortalGuide.settled(config.copy(portalTileAdded = added))
             } else {
@@ -79,7 +83,10 @@ class PortalTileService : TileService() {
         }
     }
 
-    private companion object { const val TAG = "PortalTile" }
+    private companion object {
+        const val TAG = "PortalTile"
+        val TILE_ADDED_FIELD = Regex("(?<!\\\\)\"portalTileAdded\"\\s*:\\s*(true|false)")
+    }
 
     override fun onDestroy() {
         worker.shutdown()

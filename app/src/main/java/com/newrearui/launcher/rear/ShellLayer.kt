@@ -43,23 +43,29 @@ internal object ShellLayer {
      * sheet, frame and cover occlude nothing.
      */
     const val Z_FRAME = Int.MAX_VALUE
-    const val Z_SHEET = Int.MAX_VALUE - 1
+    /** The crossfading app icon above the morphing guest surface during HyperOS-style open/close. */
+    const val Z_CLOSE_ICON = Int.MAX_VALUE - 1
+    /** The guest opening from or closing back into the app drawer: its picture over the drawer sheet while morphing. */
+    const val Z_CLOSE = Int.MAX_VALUE - 2
+    /** Full-screen black backing directly under a confined guest on [Z_CLOSE] so the whole screen (cameras + app) closes as one card. */
+    const val Z_CLOSE_BG = Int.MAX_VALUE - 3
+    const val Z_SHEET = Int.MAX_VALUE - 4
     /**
      * The control centre and the notifications' list over a guest (ShellOverlay): under the sheet, so
      * the back's code asked for over them (a switch, a notification) comes up on top and they wait
      * under it, still open. At one height with the sheet they stood in no set order.
      */
-    const val Z_PANES = Int.MAX_VALUE - 2
-    const val Z_BANNER = Int.MAX_VALUE - 3
-    const val Z_BLOCKER = Int.MAX_VALUE - 4
+    const val Z_PANES = Int.MAX_VALUE - 5
+    const val Z_BANNER = Int.MAX_VALUE - 6
+    const val Z_BLOCKER = Int.MAX_VALUE - 7
     /** A guest's arrival (GuestCover): over every app, under the sheet, so a pull meanwhile still opens over it. */
-    const val Z_COVER = Int.MAX_VALUE - 5
+    const val Z_COVER = Int.MAX_VALUE - 8
     /** The Back chevron over a guest on a private display (BackChevron): over its picture, under the cover. */
-    const val Z_CHEVRON = Int.MAX_VALUE - 6
+    const val Z_CHEVRON = Int.MAX_VALUE - 9
     /** The camera strip beside a guest kept right of the cameras (CameraStrip): over its picture, under the chevron. */
-    const val Z_STRIP = Int.MAX_VALUE - 7
+    const val Z_STRIP = Int.MAX_VALUE - 10
     /** The picture of a guest on a private display (PrivateDisplay): over every app, under the strip beside it. */
-    const val Z_APP = Int.MAX_VALUE - 8
+    const val Z_APP = Int.MAX_VALUE - 11
 
     /** How long [removeAll] waits for a capture holding layers ([lease]) before it lets them go anyway. */
     private const val LEASE_WAIT_MS = 200L
@@ -178,11 +184,12 @@ internal object ShellLayer {
         width: Int, height: Int,
         trusted: Boolean, visible: Boolean = true, alpha: Float = 1f,
         format: Int = PixelFormat.TRANSLUCENT, opaque: Boolean = false,
+        parent: SurfaceControl? = null,
     ): SurfaceControl {
         check(!closed) { "the shell's layers are closed: the process is ending" }
-        // A child of this process's container, never a root of its own (see the class comment).
+        // A child of this process's container (or a caller-provided child container), never a root of its own.
         val layer = SurfaceControl.Builder().setName(name).setBufferSize(width, height)
-            .setFormat(format).setOpaque(opaque).setParent(container(layerStack)).build()
+            .setFormat(format).setOpaque(opaque).setParent(parent ?: container(layerStack)).build()
         try {
             SurfaceControl.Transaction().use { t ->
                 if (trusted) trust(t, layer)?.let { throw Untrusted(it) }
@@ -195,6 +202,34 @@ internal object ShellLayer {
             // Off the container too, not only our handle dropped: a released child is still
             // its child, in SurfaceFlinger's tree, until the container goes.
             remove(layer)
+            throw e
+        }
+    }
+
+    /**
+     * A lightweight container child of [container] at [z]: clips, scales, rounds and fades all
+     * of its child layers as one unified card in SurfaceFlinger (e.g. black camera wing + confined app).
+     */
+    fun createContainer(
+        name: String,
+        layerStack: Int,
+        z: Int,
+        trusted: Boolean = false,
+        visible: Boolean = true,
+    ): SurfaceControl {
+        check(!closed) { "the shell's layers are closed: the process is ending" }
+        val b = SurfaceControl.Builder().setName(name).setParent(container(layerStack))
+        runCatching { SurfaceControl.Builder::class.java.getMethod("setContainerLayer").invoke(b) }
+        val c = b.build()
+        try {
+            SurfaceControl.Transaction().use { t ->
+                if (trusted) trust(t, c)?.let { throw Untrusted(it) }
+                t.setLayer(c, z).setVisibility(c, visible).apply()
+            }
+            live.add(c)
+            return c
+        } catch (e: Throwable) {
+            remove(c)
             throw e
         }
     }

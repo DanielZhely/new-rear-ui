@@ -7,6 +7,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import com.newrearui.launcher.ui.UiType
@@ -71,9 +73,12 @@ class TrimBar(context: Context) : View(context) {
 
     private var thumbs: List<Bitmap?> = emptyList()
     private val detached = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var generation = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun setVideo(uri: Uri, durationMs: Long, startMs: Long, endMs: Long) {
         detached.set(false)
+        val gen = ++generation
         duration = durationMs.coerceAtLeast(1)
         val selected = TrimRange.initial(startMs, endMs, duration)
         this.startMs = selected.first
@@ -81,26 +86,28 @@ class TrimBar(context: Context) : View(context) {
         val appContext = context.applicationContext
         Thread {
             val r = MediaMetadataRetriever()
-            val got = try {
+            val got = ArrayList<Bitmap?>(COUNT)
+            val ok = try {
                 r.setDataSource(appContext, uri)
-                List(COUNT) { i ->
-                    if (detached.get()) null
-                    else r.getScaledFrameAtTime(
+                for (i in 0 until COUNT) {
+                    if (detached.get() || gen != generation) break
+                    got += r.getScaledFrameAtTime(
                         duration * 1000 * (2 * i + 1) / (2 * COUNT),
                         MediaMetadataRetriever.OPTION_CLOSEST_SYNC, THUMB_PX, THUMB_PX,
                     )
                 }
+                true
             } catch (_: Exception) {
-                emptyList()
+                false
             } finally {
-                r.release()
+                runCatching { r.release() }
             }
-            if (detached.get()) {
+            if (!ok || detached.get() || gen != generation) {
                 got.forEach { it?.recycle() }
                 return@Thread
             }
-            post {
-                if (detached.get()) {
+            mainHandler.post {
+                if (detached.get() || gen != generation) {
                     got.forEach { it?.recycle() }
                 } else {
                     thumbs.forEach { it?.recycle() }
@@ -108,7 +115,7 @@ class TrimBar(context: Context) : View(context) {
                     invalidate()
                 }
             }
-        }.start()
+        }.apply { isDaemon = true }.start()
         invalidate()
     }
 
@@ -159,7 +166,7 @@ class TrimBar(context: Context) : View(context) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 dragging = if (abs(e.x - xOf(startMs)) <= abs(e.x - xOf(endMs))) -1 else 1
-                parent.requestDisallowInterceptTouchEvent(true)
+                parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> if (dragging != 0) {
                 val (s, en) = if (dragging < 0) TrimRange.moveStart(startMs, endMs, msOf(e.x), duration)

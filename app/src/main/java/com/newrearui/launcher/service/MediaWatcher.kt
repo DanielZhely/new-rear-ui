@@ -36,6 +36,10 @@ class MediaWatcher(
     private var controller: MediaController? = null
     // Slow lyric lookups should never hold up the next track's local cover.
     private val lyricsIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    // Cache clearing is local file work: never queue it behind a network lookup.
+    private val lyricsClearIo = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "lyrics-cache").apply { isDaemon = true }
+    }
     private val lyricsLock = Any()
     @Volatile private var lyricsGeneration = 0L
     @Volatile private var lyricsEnabled = false
@@ -92,6 +96,7 @@ class MediaWatcher(
         val current = config.load()
         lyricsEnabled = current.showLyrics
         mediaEnabled = current.showMedia
+        if (!current.showLyrics) clearLyricsCache()
         if (stopConfigWatch == null) stopConfigWatch = config.listen {
             val next = config.load()
             val mediaChanged = next.showMedia != mediaEnabled
@@ -141,6 +146,8 @@ class MediaWatcher(
         lyricsIo.shutdownNow()
         stopConfigWatch?.invoke()
         stopConfigWatch = null
+        // Let a queued cache clear finish instead of dropping it with stop().
+        lyricsClearIo.shutdown()
         disconnect()
         sendWithArt = null
     }
@@ -484,15 +491,17 @@ class MediaWatcher(
         }
     }
 
-    private fun disableLyrics() {
-        val clearedGen = synchronized(lyricsLock) { ++lyricsGeneration }
-        runCatching {
-            lyricsIo.execute {
-                synchronized(lyricsLock) {
-                    if (lyricsGeneration == clearedGen) cache.clear()
-                }
-            }
+    private fun clearLyricsCache() {
+        try {
+            lyricsClearIo.execute { runCatching { cache.clear() } }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            Thread(Runnable { runCatching { cache.clear() } }, "lyrics-cache").apply { isDaemon = true }.start()
         }
+    }
+
+    private fun disableLyrics() {
+        synchronized(lyricsLock) { ++lyricsGeneration }
+        clearLyricsCache()
         handler.post {
             lyricsPending = null
             lyricsFor = null

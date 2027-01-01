@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import java.io.File
+import kotlinx.coroutines.isActive
 
 /**
  * Copies a chosen image into the app's own storage, downscaled.
@@ -50,19 +51,45 @@ object ArtImport {
      */
     private const val BACKGROUND_EDGE = 2048
 
+    private val slotGenerations = java.util.concurrent.ConcurrentHashMap<Slot, java.util.concurrent.atomic.AtomicLong>()
+
+    private fun slotGen(slot: Slot): java.util.concurrent.atomic.AtomicLong =
+        slotGenerations.computeIfAbsent(slot) { java.util.concurrent.atomic.AtomicLong(0L) }
+
     /**
      * @return the absolute path of the stored copy, or null if the image could not be
      *   read or decoded. Null must leave any existing art alone: a failed pick should not
      *   also destroy what was already there.
      */
-    suspend fun storeOffMain(context: Context, uri: Uri, slot: Slot = Slot.ART): String? =
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { store(context.applicationContext, uri, slot) }
+    suspend fun storeOffMain(context: Context, uri: Uri, slot: Slot = Slot.ART): String? {
+        val app = context.applicationContext
+        val myGen = slotGen(slot).incrementAndGet()
+        val isPending = slot == Slot.ART_PENDING || slot == Slot.BACKGROUND_PENDING
+        var written: String? = null
+        try {
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val ctx = kotlinx.coroutines.currentCoroutineContext()
+                store(app, uri, slot, cancelled = { !ctx.isActive })
+                    ?.also { written = it }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            if (isPending && written != null && slotGen(slot).get() == myGen) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                    if (slotGen(slot).get() == myGen) {
+                        written?.let { File(it).delete() }
+                    }
+                }
+            }
+            throw e
+        }
+    }
 
-    fun store(context: Context, uri: Uri, slot: Slot = Slot.ART): String? {
+    fun store(context: Context, uri: Uri, slot: Slot = Slot.ART, cancelled: () -> Boolean = { false }): String? {
         val edge = if (slot == Slot.ART || slot == Slot.ART_PENDING) MAX_EDGE else BACKGROUND_EDGE
-        val bitmap = decodeScaled(context, uri, edge) ?: return null
+        val bitmap = runCatching { decodeScaled(context, uri, edge) }.getOrNull() ?: return null
         val file = File(context.filesDir, slot.file)
         return try {
+            if (cancelled()) return null
             AtomicFiles.write(file) {
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw java.io.IOException("Image encoding failed")
             }

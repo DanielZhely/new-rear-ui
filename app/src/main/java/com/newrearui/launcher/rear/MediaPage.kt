@@ -455,9 +455,9 @@ object MediaPage {
         val minutes = (total / 60L) % 60L
         val hours = total / 3600L
         return if (hours > 0L) {
-            "%d:%02d:%02d".format(hours, minutes, seconds)
+            "%d:%02d:%02d".format(java.util.Locale.US, hours, minutes, seconds)
         } else {
-            "%d:%02d".format(minutes, seconds)
+            "%d:%02d".format(java.util.Locale.US, minutes, seconds)
         }
     }
 

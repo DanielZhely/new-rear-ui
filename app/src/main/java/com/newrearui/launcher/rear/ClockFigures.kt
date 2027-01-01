@@ -13,9 +13,9 @@ class ClockFigures(val figures: String, val marker: String?) {
         const val BLANK = ' '
 
         fun of(hour: Int, minute: Int, second: Int, twelve: Boolean): ClockFigures {
-            if (!twelve) return ClockFigures("%02d:%02d:%02d".format(hour, minute, second), null)
+            if (!twelve) return ClockFigures("%02d:%02d:%02d".format(java.util.Locale.US, hour, minute, second), null)
             val h = (hour % 12).let { if (it == 0) 12 else it }
-            return ClockFigures("%2d:%02d:%02d".format(h, minute, second), if (hour < 12) "AM" else "PM")
+            return ClockFigures("%2d:%02d:%02d".format(java.util.Locale.US, h, minute, second), if (hour < 12) "AM" else "PM")
         }
     }
 }

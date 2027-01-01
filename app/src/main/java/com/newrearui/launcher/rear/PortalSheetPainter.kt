@@ -132,6 +132,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         setShadowLayer(4f, 0f, 1.5f, SHADOW)
     }
 
+    /** The face scan's prompt: its own paint so the animated prompt never resizes [text] each frame. */
+    private val facePromptText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        setShadowLayer(4f, 0f, 1.5f, SHADOW)
+    }
+
     /**
      * The panel's face, as RearDialView sets its body text: at [PanelType.BODY] (a variable
      * face takes it on its axis) and [TEXT_SIZE] times the face's [PanelType.Face.scale] —
@@ -154,10 +160,19 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     /** Dome icon/grid spacing scale (0.75..1.35). */
     var domeScale: Float = 1f
 
+    /** App index hidden from the grid/dome while its icon is actively morphing open/closed (-1 = none). */
+    var hiddenApp: Int = -1
+    /** Multiple app indices hidden simultaneously during rapid multi-tap open/retract animations. */
+    var hiddenApps: Set<Int> = emptySet()
+
     private fun applyFace() {
         face.set(text, PanelType.BODY)
         text.textSize = TEXT_SIZE * face.scale
+        face.set(facePromptText, PanelType.BODY)
+        facePromptText.textSize = facePromptSize()
     }
+
+    private fun facePromptSize(): Float = (TEXT_SIZE * face.scale * 1.48f).coerceIn(24f, 35f)
 
     /** The buttons' glyphs (Glyphs.draw sets its colour, style and smoothing). */
     private val glyphPaint = Paint()
@@ -178,9 +193,34 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
     private var cachedLabelsFace: PanelType.Face? = null
     private var cachedLabels: Array<String?> = emptyArray()
 
-    private fun ellipsize(s: String, width: Float): String {
-        if (text.measureText(s) <= width) return s
-        val n = text.breakText(s, true, width - text.measureText("…"), null)
+    private var cachedPromptSrc: String? = null
+    private var cachedPromptWidth = Float.NaN
+    private var cachedPromptSize = Float.NaN
+    private var cachedPromptFace: PanelType.Face? = null
+    private var cachedPromptTheme: PanelTheme? = null
+    private var cachedPrompt: String? = null
+
+    private fun ellipsizedFacePrompt(s: String, width: Float): String {
+        val size = facePromptText.textSize
+        if (s == cachedPromptSrc && width == cachedPromptWidth && size == cachedPromptSize &&
+            face === cachedPromptFace && theme == cachedPromptTheme && cachedPrompt != null) {
+            return cachedPrompt!!
+        }
+        val out = ellipsizeWith(facePromptText, s, width)
+        cachedPromptSrc = s
+        cachedPromptWidth = width
+        cachedPromptSize = size
+        cachedPromptFace = face
+        cachedPromptTheme = theme
+        cachedPrompt = out
+        return out
+    }
+
+    private fun ellipsize(s: String, width: Float): String = ellipsizeWith(text, s, width)
+
+    private fun ellipsizeWith(paint: Paint, s: String, width: Float): String {
+        if (paint.measureText(s) <= width) return s
+        val n = paint.breakText(s, true, width - paint.measureText("…"), null)
         return s.take(n).trimEnd() + "…"
     }
 
@@ -604,10 +644,12 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
                 iconPaint.alpha = (255 * itemAlpha * (if (isAppPressed) 0.86f else 1f)).toInt().coerceIn(0, 255)
                 // The icon and its name, one piece.
                 grown(canvas, c.centerX + dx, c.centerY + finalDy, finalScale) {
-                    icons.getOrNull(i)?.let { bmp ->
-                        val ic = PortalSheet.icon(c, nf)
-                        setSquareIconRect(iconRect, ic.left + dx, ic.top + finalDy, ic.right + dx, ic.bottom + finalDy, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
-                        canvas.drawBitmap(bmp, null, iconRect, iconPaint)
+                    if (i != hiddenApp && i !in hiddenApps) {
+                        icons.getOrNull(i)?.let { bmp ->
+                            val ic = PortalSheet.icon(c, nf)
+                            setSquareIconRect(iconRect, ic.left + dx, ic.top + finalDy, ic.right + dx, ic.bottom + finalDy, bmp.width.toFloat() / bmp.height.coerceAtLeast(1))
+                            canvas.drawBitmap(bmp, null, iconRect, iconPaint)
+                        }
                     }
                     if (nf > 0.02f && i < labels.size) {
                         val controlColor = text.color
@@ -686,11 +728,9 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
             scanner.draw(canvas, k.centerX, cy, aspect, ink, accent, look.unlocking)
         }
         if (look.unlocking >= 0f) return
-        val size = text.textSize
-        text.textSize = (size * 1.48f).coerceIn(24f, 35f)
-        canvas.drawText(ellipsize(look.facePrompt.orEmpty(), k.infoRight - k.infoLeft),
-            k.centerX, 351f + dy, text)
-        text.textSize = size
+        facePromptText.color = ink
+        canvas.drawText(ellipsizedFacePrompt(look.facePrompt.orEmpty(), k.infoRight - k.infoLeft),
+            k.centerX, 351f + dy, facePromptText)
         val key = k.faceKey
         grown(canvas, key.centerX, key.centerY + dy, g) {
             buttonRect.set(key.left, key.top + dy, key.right, key.bottom + dy)
@@ -873,6 +913,7 @@ class PortalSheetPainter(var theme: PanelTheme, face: PanelType.Face) {
         val draw: (Canvas) -> Unit = { c ->
             grown(c, area.centerX, area.centerY + dy, g) {
                 for (t in tiles) {
+                    if (t.app == hiddenApp || t.app in hiddenApps) continue
                     val bmp = icons.getOrNull(t.app) ?: continue
                     iconPaint.alpha = (255 * t.alpha).toInt().coerceIn(0, 255)
                     // Turned as the ball turns it: narrower along the way out from the middle.

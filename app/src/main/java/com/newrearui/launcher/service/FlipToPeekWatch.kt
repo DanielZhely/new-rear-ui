@@ -259,6 +259,16 @@ class FlipToPeekWatch(
         }
     }
 
+    private fun sleepIfStillCurrent(token: Int): Boolean {
+        if (!current(token)) return false
+        bridge.setDozing(true)
+        if (!current(token) || !bridge.sleepDisplay()) {
+            bridge.setDozing(false)
+            return false
+        }
+        return true
+    }
+
     private fun sleepPeek(reason: String) {
         if (worker.isShutdown) return
         Log.i(TAG, "flip-to-peek: $reason — turning rear screen off")
@@ -268,9 +278,8 @@ class FlipToPeekWatch(
             worker.execute {
                 try {
                     if (!signalPeek(token, start = false)) return@execute
-                    if (bridge.guestOnTop() == true || bridge.isPocketed() || !current(token)) return@execute
-                    bridge.setDozing(true)
-                    if (current(token)) bridge.sleepDisplay()
+                    if (bridge.guestOnTop() == true || bridge.isPocketed()) return@execute
+                    sleepIfStillCurrent(token)
                 } finally {
                     if (wakeToken.get() == token && wakeLock.isHeld) {
                         runCatching { wakeLock.release() }

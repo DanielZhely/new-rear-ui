@@ -143,7 +143,7 @@ private fun isDevicePluggedIn(activity: MainActivity): Boolean {
 }
 
 private fun visibleWidgetOrder(activity: MainActivity, widgets: WidgetsConfig): List<Pair<WidgetId, String>> =
-    WidgetLayout.visibleIds(widgets.forMainScreen(activity.previewConfigForUi().activeMainScreen), isDevicePluggedIn(activity)).map { it to widgetDisplayName(it) }
+    WidgetLayout.visibleIds(widgets.forMainScreen(activity.uiConfigState.value.activeMainScreen), isDevicePluggedIn(activity)).map { it to widgetDisplayName(it) }
 
 private fun focusWidgetInPreview(activity: MainActivity, widgets: WidgetsConfig, id: WidgetId) {
     if (!widgets.fullscreen || !widgets.fullscreenCarousel) return
@@ -1854,8 +1854,27 @@ private fun InlineTextSetting(
 ) {
     var draft by remember { mutableStateOf(value) }
     var focused by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    val latestValue = rememberUpdatedState(value)
+    val latestCommit = rememberUpdatedState(onCommit)
     LaunchedEffect(value, focused) {
         if (!focused && value != draft) draft = value
+    }
+    fun flushPending() {
+        val text = pending ?: return
+        pending = null
+        if (text != latestValue.value) latestCommit.value(text)
+    }
+    LaunchedEffect(pending) {
+        val text = pending ?: return@LaunchedEffect
+        delay(250)
+        if (pending == text) {
+            pending = null
+            if (text != latestValue.value) latestCommit.value(text)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { flushPending() }
     }
     Column(
         modifier = Modifier
@@ -1867,12 +1886,16 @@ private fun InlineTextSetting(
             onValueChange = { typed ->
                 val clean = typed.take(maxLen)
                 draft = clean
-                onCommit(clean)
+                pending = clean
             },
             label = label,
             modifier = Modifier
                 .fillMaxWidth()
-                .onFocusChanged { focused = it.isFocused },
+                .onFocusChanged { state ->
+                    val wasFocused = focused
+                    focused = state.isFocused
+                    if (wasFocused && !state.isFocused) flushPending()
+                },
         )
     }
 }

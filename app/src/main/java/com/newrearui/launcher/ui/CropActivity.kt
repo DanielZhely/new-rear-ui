@@ -40,60 +40,68 @@ class CropActivity : Activity() {
         // Not over the lock screen: what was taken there is thrown away (the shell does not ask first, to be quick).
         if (getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true) { runCatching { shot(this).delete() }; finish(); return }
         val file = shot(this)
-        val bmp = runCatching { read(file) }.onFailure { Log.w(TAG, "crop: ${it.message}") }.getOrNull()
-        if (bmp == null) { Log.w(TAG, "crop: no screenshot to cut from"); finish(); return }
-        val view = CropView(this, bmp)
-        rootView = view
-        loadedShot = bmp
-        // The cross: everything goes the same nice way, the piece with it, and then this is over.
-        view.onClose = { view.leave(keep = false); view.postDelayed({ done() }, CropView.LEAVE_MS) }
-        view.onSend = { piece, where ->
-            view.leave(keep = true)
-            val pressed = android.os.SystemClock.uptimeMillis()
-            val cb = Runnable { done() }
-            pendingFrameCallback = cb
-            ShareFlyView.onFirstFrame = cb
-            view.postDelayed(cb, 3500L)
-            val sharedWithLoaded = piece === bmp
-            if (sharedWithLoaded) compressingShot = true
-            Thread {
-                val out = File(cacheDir, "front-piece.png")
-                val ok = try {
-                    runCatching {
-                        out.outputStream().use { piece.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                    }.isSuccess
-                } finally {
-                    if (sharedWithLoaded) {
-                        compressingShot = false
-                        if (activityDestroyed && !bmp.isRecycled) bmp.recycle()
-                    } else if (!piece.isRecycled) {
-                        piece.recycle()
-                    }
+        Thread {
+            val bmp = runCatching { read(file) }.onFailure { Log.w(TAG, "crop: ${it.message}") }.getOrNull()
+            runOnUiThread {
+                if (activityDestroyed || isFinishing || isDestroyed) {
+                    bmp?.takeIf { !it.isRecycled }?.recycle()
+                    return@runOnUiThread
                 }
-                val wait = CropView.LEAVE_MS - 60L - (android.os.SystemClock.uptimeMillis() - pressed)
-                if (wait > 0) Thread.sleep(wait)
-                runOnUiThread {
-                    if (ok && !isFinishing && !isDestroyed) {
-                        val started = runCatching {
-                            val contentUri = androidx.core.content.FileProvider.getUriForFile(
-                                this,
-                                "${packageName}.fileprovider",
-                                out,
-                            )
-                            startActivity(
-                                Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/png")
-                                    .putExtra(Intent.EXTRA_STREAM, contentUri)
-                                    .putExtra(ShareActivity.EXTRA_FROM, floatArrayOf(where.left, where.top, where.right, where.bottom))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                            )
-                        }.isSuccess
-                        if (!started) done()
-                    } else done()
+                if (bmp == null) { Log.w(TAG, "crop: no screenshot to cut from"); finish(); return@runOnUiThread }
+                val view = CropView(this, bmp)
+                rootView = view
+                loadedShot = bmp
+                // The cross: everything goes the same nice way, the piece with it, and then this is over.
+                view.onClose = { view.leave(keep = false); view.postDelayed({ done() }, CropView.LEAVE_MS) }
+                view.onSend = { piece, where ->
+                    view.leave(keep = true)
+                    val pressed = android.os.SystemClock.uptimeMillis()
+                    val cb = Runnable { done() }
+                    pendingFrameCallback = cb
+                    ShareFlyView.onFirstFrame = cb
+                    view.postDelayed(cb, 3500L)
+                    val sharedWithLoaded = piece === bmp
+                    if (sharedWithLoaded) compressingShot = true
+                    Thread {
+                        val out = File(cacheDir, "front-piece.png")
+                        val ok = try {
+                            runCatching {
+                                out.outputStream().use { piece.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            }.isSuccess
+                        } finally {
+                            if (sharedWithLoaded) {
+                                compressingShot = false
+                                if (activityDestroyed && !bmp.isRecycled) bmp.recycle()
+                            } else if (!piece.isRecycled) {
+                                piece.recycle()
+                            }
+                        }
+                        val wait = CropView.LEAVE_MS - 60L - (android.os.SystemClock.uptimeMillis() - pressed)
+                        if (wait > 0) Thread.sleep(wait)
+                        runOnUiThread {
+                            if (ok && !isFinishing && !isDestroyed) {
+                                val started = runCatching {
+                                    val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                                        this,
+                                        "${packageName}.fileprovider",
+                                        out,
+                                    )
+                                    startActivity(
+                                        Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/png")
+                                            .putExtra(Intent.EXTRA_STREAM, contentUri)
+                                            .putExtra(ShareActivity.EXTRA_FROM, floatArrayOf(where.left, where.top, where.right, where.bottom))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                                    )
+                                }.isSuccess
+                                if (!started) done()
+                            } else if (!activityDestroyed && !isDestroyed) done()
+                        }
+                    }.start()
                 }
-            }.start()
-        }
-        setContentView(view)
-        window.insetsController?.hide(android.view.WindowInsets.Type.systemBars())
+                setContentView(view)
+                window.insetsController?.hide(android.view.WindowInsets.Type.systemBars())
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     override fun onDestroy() {
@@ -115,7 +123,7 @@ class CropActivity : Activity() {
     @Volatile private var activityDestroyed = false
 
     private fun done() {
-        if (isFinishing) return
+        if (isFinishing || isDestroyed || activityDestroyed) return
         runCatching { shot(this).delete() }
         finish()
         overridePendingTransition(0, 0)

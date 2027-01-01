@@ -89,6 +89,18 @@ internal object TaskShaper {
             true
         }
 
+    /**
+     * Force-hidden is sticky on the task until an organizer clears it or the task goes. A
+     * hidden camera task reused by the next launch stays invisible, so clear it first.
+     */
+    fun setHidden(task: Int, hidden: Boolean): Boolean =
+        transact(task) { a, transaction, token, _ ->
+            val tokenClass = a.token.type
+            val setHidden = a.wct.getMethod("setHidden", tokenClass, Boolean::class.javaPrimitiveType)
+            setHidden.invoke(transaction, token, hidden)
+            true
+        }
+
     private fun transact(task: Int, change: (Api, Any, Any, (Int) -> Any?) -> Boolean): Boolean {
         val a = api ?: return false
         return try {

@@ -153,11 +153,16 @@ class SnapPanel(private val host: Host) {
         items = items.filterNot { it.key == key }
         pager.pages = items.size.coerceAtLeast(1)
         views.remove(key)
+        scrolls.remove(key)
+        if (zoomKey == key) { zoomAt = 0L; zoomKey = "" }
         if (free == key) free = ""
         host.redraw()
     }
 
     fun close(nowMs: Long) { if (slide.heading) { slide.show(false, nowMs); free = ""; host.redraw() } }
+
+    /** The view is going: let the ground probe's renderer and thread go. */
+    fun release() { probe.close() }
 
     // ---- brought in from the right on the clock page: the view hands the drag over ----------
     fun grab(x: Float, nowMs: Long) = slide.grab(x, nowMs)
@@ -223,10 +228,12 @@ class SnapPanel(private val host: Host) {
     }
 
     private fun wordsGround(canvas: Canvas, nowMs: Long, ask: Boolean, color: Int = SharedPhotos.TEXT_COLOR) {
-        val ground = LiveGround.smoothFrame(w, h, color, (nowMs % 3_600_000L) / 1000f, 4.3f)
+        val seconds = (nowMs % 3_600_000L) / 1000f
+        val seed = 4.3f
+        val ground = LiveGround.smoothFrame(w, h, color, seconds, seed)
         if (ground != null) {
             canvas.drawRect(0f, 0f, w, h, ground)
-            if (ask) probe.ask(ground, nowMs)
+            if (ask) probe.ask(color, seconds, seed, nowMs)
             animating = true
         } else {
             paint.shader = null; paint.style = Paint.Style.FILL
@@ -407,20 +414,34 @@ class SnapPanel(private val host: Host) {
         val bottom = h - 26f - BUTTON - 16f
         val textLeft = left + BAR_ROOM
         val wide = right - textLeft
-        var size = host.textSize
-        var lines: List<String>
-        if (size <= 0f) {
-            size = TEXT_MAX
-            while (true) {
-                t.textSize = host.typed(size)
-                val fit = ((bottom - top) / (size * LINE)).toInt().coerceAtLeast(1)
-                lines = wrap(item.text, t, wide, 400)
-                if (lines.size <= fit || size <= TEXT_MIN) break
-                size = (size - 4f).coerceAtLeast(TEXT_MIN)
-            }
-        } else {
+        val setting = host.textSize
+        val key = WrapKey(item.text, setting, host.typed(1f), wide)
+        val cached = wrapped[key]
+        val size: Float
+        val lines: List<String>
+        if (cached != null) {
+            size = cached.size
+            lines = cached.lines
             t.textSize = host.typed(size)
-            lines = wrap(item.text, t, wide, 400)
+        } else {
+            var chosen = setting
+            var wrappedLines: List<String> = emptyList()
+            if (chosen <= 0f) {
+                chosen = TEXT_MAX
+                while (true) {
+                    t.textSize = host.typed(chosen)
+                    val fit = ((bottom - top) / (chosen * LINE)).toInt().coerceAtLeast(1)
+                    wrappedLines = wrap(item.text, t, wide, 400)
+                    if (wrappedLines.size <= fit || chosen <= TEXT_MIN) break
+                    chosen = (chosen - 4f).coerceAtLeast(TEXT_MIN)
+                }
+            } else {
+                t.textSize = host.typed(chosen)
+                wrappedLines = wrap(item.text, t, wide, 400)
+            }
+            size = chosen
+            lines = wrappedLines
+            wrapped[key] = Wrapped(size, lines)
         }
         val step = size * LINE
         val tall = lines.size * step
@@ -457,6 +478,12 @@ class SnapPanel(private val host: Host) {
 
     /** How far down each card's words have been moved, by key; and, for the card in front, how far they can be and are. */
     private val scrolls = HashMap<String, Float>()
+    private data class WrapKey(val text: String, val textSize: Float, val scale: Float, val wide: Float)
+    private data class Wrapped(val size: Float, val lines: List<String>)
+    /** Wrapped words by text, size setting, type scale and width, so the card does not re-measure every frame. */
+    private val wrapped = object : LinkedHashMap<WrapKey, Wrapped>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WrapKey, Wrapped>?): Boolean = size > 8
+    }
     private var scrollMax = 0f
     private var scrollNow = 0f
 

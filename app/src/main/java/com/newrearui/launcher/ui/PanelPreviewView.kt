@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RenderEffect
 import android.graphics.Shader
+import android.os.Handler
+import android.os.Looper
 import android.util.AttributeSet
 import android.widget.FrameLayout
 import androidx.core.graphics.drawable.toBitmap
@@ -122,7 +124,7 @@ class PanelPreviewView @JvmOverloads constructor(
     private var faking = false
 
     private fun fakeMedia() {
-        if (faking) return
+        if (faking || !isAttachedToWindow) return
         faking = true
         playFake()
     }
@@ -133,20 +135,18 @@ class PanelPreviewView @JvmOverloads constructor(
      * is a seek, not a new arrival.
      */
     @Volatile private var cachedFakeCover: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private fun playFake() {
         removeCallbacks(fakeAgain)
-        if (!faking || realMedia) return
+        if (!faking || realMedia || !isAttachedToWindow) return
         val art = cachedFakeCover ?: ""
         if (art.isEmpty()) {
-            java.util.concurrent.Executors.newSingleThreadExecutor().let { ex ->
-                ex.execute {
-                    val path = fakeCover()
-                    cachedFakeCover = path
-                    post { if (faking && !realMedia && path.isNotEmpty()) playFake() }
-                }
-                ex.shutdown()
-            }
+            Thread {
+                val path = fakeCover()
+                cachedFakeCover = path
+                mainHandler.post { if (faking && !realMedia && path.isNotEmpty() && isAttachedToWindow) playFake() }
+            }.apply { isDaemon = true }.start()
         }
         dial.showMedia(
             active = true, title = "Apple", artist = "Bladee", playing = true, artPath = art,
@@ -160,7 +160,7 @@ class PanelPreviewView @JvmOverloads constructor(
         super.onAttachedToWindow()
         dial.invalidate()
         invalidate()
-        if (!realMedia) post { if (!realMedia) fakeMedia() }
+        if (!realMedia) post { if (!realMedia && isAttachedToWindow) fakeMedia() }
     }
 
     override fun onDetachedFromWindow() {
@@ -181,8 +181,9 @@ class PanelPreviewView @JvmOverloads constructor(
      * takes a cover (MediaWatcher writes the real one to one). Empty if it cannot be written.
      */
     private fun fakeCover(): String = runCatching {
-        val file = java.io.File(context.cacheDir, "preview-cover.jpg")
-        if (!file.exists()) context.resources.openRawResource(com.newrearui.launcher.R.raw.preview_cover).use { input ->
+        val app = context.applicationContext
+        val file = java.io.File(app.cacheDir, "preview-cover.jpg")
+        if (!file.exists()) app.resources.openRawResource(com.newrearui.launcher.R.raw.preview_cover).use { input ->
             file.outputStream().use { input.copyTo(it) }
         }
         file.path

@@ -12,6 +12,7 @@ object UpgradeIdentity {
 
     /** Retain the ambient artwork colour while removing the obsolete account schema. */
     fun config(raw: String): String {
+        if ("\"ambientBodyColor\"" in raw || "\"accounts\"" !in raw) return raw
         val root = runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return raw
         if ("ambientBodyColor" in root) return raw
         val styles = root["accounts"] as? JsonArray ?: return raw
@@ -26,7 +27,7 @@ object UpgradeIdentity {
 
     /** Only access already granted to this app's own listener may be transferred. */
     fun previousListener(granted: String, packageName: String, current: String): String? {
-        val components = granted.trim().split(':').filter { it.isNotBlank() }
+        val components = granted.trim().split(':').map { it.trim() }.filter { it.isNotBlank() }
         val normalizedCurrent = normalizeComponent(packageName, current)
         if (components.any { normalizeComponent(packageName, it) == normalizedCurrent }) return null
         return components.firstOrNull {

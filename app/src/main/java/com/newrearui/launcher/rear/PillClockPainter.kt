@@ -81,7 +81,8 @@ class PillClockPainter {
     private val wash = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.PLUS }
     private val washRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.PLUS; style = Paint.Style.STROKE }
     /** What [wash] and [washRim] were last built for: the dial and the colour. */
-    private var washKey = FloatArray(4) { Float.NaN }
+    private val washKey = FloatArray(3) { Float.NaN }
+    private var washInk = 0
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
     private var shadowBlur = -1f
     /** This frame's hour hand, in degrees: where the lamp lies, for the hands over it. */
@@ -393,8 +394,8 @@ class PillClockPainter {
      */
     private fun caught(canvas: Canvas, dial: PillClock.Dial, ink: Int, outline: Path) {
         val k = washKey
-        if (k[0] != dial.cx || k[1] != dial.cy || k[2] != dial.r || k[3] != ink.toFloat()) {
-            k[0] = dial.cx; k[1] = dial.cy; k[2] = dial.r; k[3] = ink.toFloat()
+        if (k[0] != dial.cx || k[1] != dial.cy || k[2] != dial.r || washInk != ink) {
+            k[0] = dial.cx; k[1] = dial.cy; k[2] = dial.r; washInk = ink
             val stops = floatArrayOf(0f, 0.45f, 1f)
             wash.shader = android.graphics.RadialGradient(
                 dial.cx, dial.cy, dial.r * CATCH_REACH,

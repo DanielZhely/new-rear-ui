@@ -87,6 +87,8 @@ private val icon: (String) -> Bitmap?,
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val dest = RectF()
     private val shape = android.graphics.Path()
+    private val cornerRadii = FloatArray(4)
+    private val cornerRadii8 = FloatArray(8)
     /**
      * The face the paints were set to. ONLY WHEN IT CHANGES: PanelType's set clears the weight
      * and puts it back, and a paint then builds its font again — twice a row, every frame, it
@@ -145,9 +147,21 @@ private val icon: (String) -> Bitmap?,
         val rawTr = if (square) 0f else fitted + (r - fitted) * away
         // Quantize animated top-right radius so scrolling doesn't compile 40+ one-off lens shaders.
         val tr = if (square || away <= 0f || away >= 1f) rawTr else (kotlin.math.round(rawTr / 4f) * 4f)
-        val radii = if (square) floatArrayOf(0f, 0f, 0f, r) else floatArrayOf(r, tr, r, r)
-        if (square) shape.addRoundRect(rect, floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, r, r), android.graphics.Path.Direction.CW)
-        else shape.addRoundRect(rect, floatArrayOf(r, r, tr, tr, r, r, r, r), android.graphics.Path.Direction.CW)
+        val radii = cornerRadii
+        if (square) {
+            radii[0] = 0f; radii[1] = 0f; radii[2] = 0f; radii[3] = r
+            cornerRadii8[0] = 0f; cornerRadii8[1] = 0f
+            cornerRadii8[2] = 0f; cornerRadii8[3] = 0f
+            cornerRadii8[4] = 0f; cornerRadii8[5] = 0f
+            cornerRadii8[6] = r; cornerRadii8[7] = r
+        } else {
+            radii[0] = r; radii[1] = tr; radii[2] = r; radii[3] = r
+            cornerRadii8[0] = r; cornerRadii8[1] = r
+            cornerRadii8[2] = tr; cornerRadii8[3] = tr
+            cornerRadii8[4] = r; cornerRadii8[5] = r
+            cornerRadii8[6] = r; cornerRadii8[7] = r
+        }
+        shape.addRoundRect(rect, cornerRadii8, android.graphics.Path.Direction.CW)
         when {
             st.isGlass -> pane(canvas, shape, rect, r, radii, alpha, l)
             st.isModernFlat -> RearThemeLook.drawModernCard(
@@ -324,7 +338,10 @@ private val icon: (String) -> Bitmap?,
         shape.rewind()
         shape.addOval(dest, android.graphics.Path.Direction.CW)
         when {
-            st.isGlass -> pane(canvas, shape, dest, r, floatArrayOf(r, r, r, r), c.alpha, look)
+            st.isGlass -> {
+                cornerRadii[0] = r; cornerRadii[1] = r; cornerRadii[2] = r; cornerRadii[3] = r
+                pane(canvas, shape, dest, r, cornerRadii, c.alpha, look)
+            }
             st.isModernFlat -> RearThemeLook.drawModernCard(
                 canvas,
                 shape,

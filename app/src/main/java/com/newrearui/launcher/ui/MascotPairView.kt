@@ -58,21 +58,53 @@ class MascotPairView @JvmOverloads constructor(
         }
     }
 
+    private var windowVisible = false
+    private var tickerOn = false
     private val tick = object : Runnable {
         override fun run() {
+            if (!canTick()) {
+                tickerOn = false
+                return
+            }
             invalidate()
             postDelayed(this, FRAME_MS)
         }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
+    private fun canTick(): Boolean = isAttachedToWindow && windowVisible && isShown
+
+    private fun startTicker() {
+        if (tickerOn || !canTick()) return
+        tickerOn = true
+        removeCallbacks(tick)
         postDelayed(tick, FRAME_MS)
     }
 
-    override fun onDetachedFromWindow() {
+    private fun stopTicker() {
+        tickerOn = false
         removeCallbacks(tick)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        windowVisible = windowVisibility == VISIBLE
+        startTicker()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopTicker()
         super.onDetachedFromWindow()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        windowVisible = visibility == VISIBLE
+        if (windowVisible) startTicker() else stopTicker()
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) startTicker() else stopTicker()
     }
 
     /**

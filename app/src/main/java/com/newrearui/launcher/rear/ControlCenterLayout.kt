@@ -52,24 +52,43 @@ object ControlCenterLayout {
         return RectF(r.left + dx, r.top + dy, r.right - dx, r.bottom - dy)
     }
 
+    private fun grownInto(left: Float, top: Float, right: Float, bottom: Float, progress: Float, out: RectF) {
+        val g = Arrival.scale(progress)
+        if (kotlin.math.abs(g - 1f) < 0.0005f) {
+            out.set(left, top, right, bottom)
+            return
+        }
+        val dx = (right - left) * (1f - g) / 2f
+        val dy = (bottom - top) * (1f - g) / 2f
+        out.set(left + dx, top + dy, right - dx, bottom - dy)
+    }
+
     /**
      * The brightness cell where it stands, slid down by [progress]: the charging cell's
      * width, short of the bottom by the round button under it.
      */
-    fun cellRect(progress: Float, lensRight: Float): RectF {
+    fun cellRect(progress: Float, lensRight: Float): RectF =
+        RectF().also { cellRectInto(progress, lensRight, it) }
+
+    /** [cellRect] into [out], for callers drawing frame by frame. */
+    fun cellRectInto(progress: Float, lensRight: Float, out: RectF) {
         val w = ChargeOverlay.width(Panel.WIDTH.toFloat())
         val left = lensRight + ChargeOverlay.MARGIN
         val shift = shift(progress)
         val bottom = Panel.HEIGHT - ChargeOverlay.MARGIN - w - BUTTON_GAP
-        return grown(RectF(left, ChargeOverlay.MARGIN + shift, left + w, bottom + shift), progress)
+        grownInto(left, ChargeOverlay.MARGIN + shift, left + w, bottom + shift, progress, out)
     }
 
     /** The automatic-brightness button under the cell: a disc as wide as the cell. */
-    fun autoRect(progress: Float, lensRight: Float): RectF {
+    fun autoRect(progress: Float, lensRight: Float): RectF =
+        RectF().also { autoRectInto(progress, lensRight, it) }
+
+    /** [autoRect] into [out]. */
+    fun autoRectInto(progress: Float, lensRight: Float, out: RectF) {
         val w = ChargeOverlay.width(Panel.WIDTH.toFloat())
         val left = lensRight + ChargeOverlay.MARGIN
         val top = Panel.HEIGHT - ChargeOverlay.MARGIN - w + shift(progress)
-        return grown(RectF(left, top, left + w, top + w), progress)
+        grownInto(left, top, left + w, top + w, progress, out)
     }
 
     /**
@@ -77,7 +96,11 @@ object ControlCenterLayout {
      * in the top two rows, the screenshot and the recording in the bottom one: one gap between them,
      * the same to the brightness, the panel's top, right and bottom.
      */
-    fun tileRect(i: Int, progress: Float, lensRight: Float): RectF {
+    fun tileRect(i: Int, progress: Float, lensRight: Float): RectF =
+        RectF().also { tileRectInto(i, progress, lensRight, it) }
+
+    /** [tileRect] into [out]. */
+    fun tileRectInto(i: Int, progress: Float, lensRight: Float, out: RectF) {
         val g = ChargeOverlay.MARGIN
         val left = lensRight + ChargeOverlay.MARGIN + ChargeOverlay.width(Panel.WIDTH.toFloat()) + g
         val right = Panel.WIDTH - g
@@ -88,7 +111,7 @@ object ControlCenterLayout {
         val shift = shift(progress)
         val x = left + col * (w + g)
         val y = g + row * (h + g) + shift
-        return grown(RectF(x, y, x + w, y + h), progress)
+        grownInto(x, y, x + w, y + h, progress, out)
     }
 
     /** What a finger at [x], [y] lands on, the centre open: [CELL], [AUTO], a tile's index, or [NONE]. */

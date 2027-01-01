@@ -102,9 +102,19 @@ class VideoPlayback(private val onFrame: () -> Unit, private val onLost: () -> U
     fun open(path: String, reverse: String?): Boolean {
         val f = fwd
         if (f != null && f.path == path && rev?.path == reverse) return false
+        val switchedClip = f != null && f.path != path
         // Another clip: the old one's frame is not this one's to fade from.
-        if (f != null && f.path != path) drop() else close()
-        val slept = path == sleptPath
+        if (switchedClip) drop() else close()
+        val slept = !switchedClip && path == sleptPath
+        val sameClip = (f != null && f.path == path) || slept
+        if (!sameClip) {
+            // Even with no decoder open (after a sleep), another clip must not fade in over the old still.
+            still = null
+            fadeFrom = null
+            sleptPath = null
+            sleptAtMs = 0L
+            sleptBackward = false
+        }
         try {
             val forward = Decoder(path, fromMs = if (slept && !sleptBackward) sleptAtMs else 0L).also { it.start() }
             fwd = forward
@@ -118,6 +128,12 @@ class VideoPlayback(private val onFrame: () -> Unit, private val onLost: () -> U
             Log.w(TAG, "could not open $path", e)
             close()
             return false
+        }
+        if (slept) {
+            // The sleep has been resumed: a later open of the same clip is an ordinary one.
+            sleptPath = null
+            sleptAtMs = 0L
+            sleptBackward = false
         }
         return true
     }

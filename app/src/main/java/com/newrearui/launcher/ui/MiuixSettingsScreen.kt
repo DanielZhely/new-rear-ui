@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
@@ -91,10 +93,10 @@ import com.newrearui.launcher.rear.RearThemeLook
 import com.newrearui.launcher.rear.Weather
 import com.newrearui.launcher.service.UpdateCheck
 import com.newrearui.launcher.ui.glass.Silk
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
+import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.*
 import top.yukonga.miuix.kmp.extra.SuperArrow
 import top.yukonga.miuix.kmp.extra.SuperSwitch
@@ -112,6 +114,7 @@ private const val TAB_MEDIA = 4
 private const val TAB_PORTAL = 5
 private const val TAB_AOD = 6
 private const val TAB_WIDGETS = 7
+private const val TAB_STATUS = 8
 
 /**
  * Root composable for the front-screen settings UI.
@@ -144,10 +147,11 @@ fun MiuixSettingsApp(activity: MainActivity) {
                 R.drawable.ic_tab_portal to "Apps",
                 R.drawable.ic_tab_aod to "AOD",
                 R.drawable.ic_tab_widgets to "Widgets",
+                R.drawable.ic_tab_status to "Status",
             )
         }
-        var selectedTab by remember { mutableIntStateOf(TAB_GENERAL) }
-        var searchQuery by remember { mutableStateOf("") }
+        var selectedTab by rememberSaveable { mutableStateOf(TAB_GENERAL) }
+        var searchQuery by rememberSaveable { mutableStateOf("") }
         var pendingScrollKey by remember { mutableStateOf<String?>(null) }
         var pendingSearchPreview by remember { mutableStateOf<Int?>(null) }
         val listState = rememberLazyListState()
@@ -184,11 +188,15 @@ fun MiuixSettingsApp(activity: MainActivity) {
             }
         }
 
+        var shownTab by remember { mutableStateOf<Int?>(null) }
         LaunchedEffect(selectedTab) {
+            val previousTab = shownTab
+            shownTab = selectedTab
             val preview = pendingSearchPreview
             activity.onTabChanged(selectedTab, resetPreviewSurface = preview == null)
+            if (selectedTab == TAB_STATUS) activity.refreshStatusPub()
             preview?.let { activity.setPreviewSurface(it) }
-            if (pendingScrollKey == null) {
+            if (pendingScrollKey == null && previousTab != null && previousTab != selectedTab) {
                 listState.scrollToItem(0)
             }
         }
@@ -213,8 +221,10 @@ fun MiuixSettingsApp(activity: MainActivity) {
                     listState.scrollToItem(0)
                 }
             } finally {
-                pendingScrollKey = null
-                pendingSearchPreview = null
+                if (pendingScrollKey == key) {
+                    pendingScrollKey = null
+                    pendingSearchPreview = null
+                }
             }
         }
 
@@ -321,6 +331,7 @@ fun MiuixSettingsApp(activity: MainActivity) {
                             TAB_PORTAL -> portalTabItems(activity)
                             TAB_AOD -> aodTabItems(activity)
                             TAB_WIDGETS -> widgetsTabItems(activity)
+                            TAB_STATUS -> statusTabItems(activity)
                         }
                     }
                 }
@@ -492,12 +503,16 @@ private fun MiuixPinnedHeader(
     compactForIme: Boolean = false,
 ) {
     val previewConfig = activity.previewConfigForUi()
-    val appIcon = remember(activity) {
-        runCatching {
-            activity.packageManager.getApplicationIcon(activity.applicationInfo)
-                .toBitmap(96, 96)
-                .asImageBitmap()
-        }.getOrNull()
+    var appIcon by remember(activity) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(activity) {
+        appIcon = withContext(Dispatchers.IO) {
+            runCatching {
+                val app = activity.applicationContext
+                app.packageManager.getApplicationIcon(app.applicationInfo)
+                    .toBitmap(96, 96)
+                    .asImageBitmap()
+            }.getOrNull()
+        }
     }
     val appName = remember(activity) {
         activity.applicationInfo.loadLabel(activity.packageManager).toString()
@@ -514,14 +529,17 @@ private fun MiuixPinnedHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (appIcon != null) {
+            val icon = appIcon
+            if (icon != null) {
                 Image(
-                    bitmap = appIcon,
+                    bitmap = icon,
                     contentDescription = null,
                     modifier = Modifier
                         .size(34.dp)
                         .clip(miuixShape(9.dp)),
                 )
+            } else {
+                Spacer(Modifier.size(34.dp))
             }
             Text(
                 text = appName,
@@ -779,7 +797,7 @@ private fun expectedTabItemKeys(
             addAll(
                 listOf(
                     "general_control", "general_security", "general_look", "general_backdrop", "general_weather",
-                    "general_notifications", "general_behavior", "general_about",
+                    "general_notifications", "general_behavior",
                 ),
             )
             if (BuildConfig.DEBUG) add("general_debug")
@@ -805,6 +823,7 @@ private fun expectedTabItemKeys(
             "widget_1_fitness", "widget_2_weather", "widget_3_charging",
             "widget_4_clock_timer", "widget_5_system", "widget_6_note", "widget_7_timer",
         )
+        TAB_STATUS -> listOf("status_overview", "status_checks", "status_backup", "status_tools")
         else -> emptyList()
     }
     return prefix + tabKeys
@@ -1304,10 +1323,10 @@ private fun LazyListScope.generalTabItems(
 
     item(key = "general_look") {
         MiuixSectionCard(title = "Appearance") {
-            val themes = listOf(PanelTheme.GLASS, PanelTheme.MATERIAL_YOU, PanelTheme.MIUIX)
+            val themes = listOf(PanelTheme.GLASS, PanelTheme.MATERIAL_YOU)
             MiuixPillsRow(
                 label = "Design",
-                options = listOf("Glass", "Material", "HyperOS"),
+                options = listOf("Glass", "Material"),
                 selectedIndex = themes.indexOf(config.theme).coerceAtLeast(0),
                 onSelect = { idx ->
                     activity.writeConfig { RearThemeLook.applyThemePreset(activity, it, themes[idx]) }
@@ -1859,9 +1878,23 @@ private fun LazyListScope.generalTabItems(
             ) {
                 var placeText by remember { mutableStateOf(config.weatherPlace) }
                 var placeFocused by remember { mutableStateOf(false) }
-                LaunchedEffect(config.weatherPlace, placeFocused, geocoding) {
-                    if (!placeFocused && config.weatherPlace != placeText && !geocoding) {
+                var pendingPlace by remember { mutableStateOf<String?>(null) }
+                LaunchedEffect(config.weatherPlace, placeFocused, geocoding, pendingPlace) {
+                    if (!placeFocused && pendingPlace == null && config.weatherPlace != placeText && !geocoding) {
                         placeText = config.weatherPlace
+                    }
+                }
+                LaunchedEffect(pendingPlace) {
+                    val text = pendingPlace ?: return@LaunchedEffect
+                    delay(300)
+                    pendingPlace = null
+                    activity.onPlaceTyped(text.trim())
+                }
+                DisposableEffect(Unit) {
+                    onDispose {
+                        val text = pendingPlace
+                        pendingPlace = null
+                        if (text != null) activity.onPlaceTyped(text.trim())
                     }
                 }
                 Column(
@@ -1875,12 +1908,22 @@ private fun LazyListScope.generalTabItems(
                         onValueChange = { typed ->
                             val capped = typed.take(40)
                             placeText = capped
-                            activity.onPlaceTyped(capped.trim())
+                            pendingPlace = capped
                         },
                         label = "Place",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { placeFocused = it.isFocused },
+                            .onFocusChanged { state ->
+                                val wasFocused = placeFocused
+                                placeFocused = state.isFocused
+                                if (wasFocused && !state.isFocused) {
+                                    val text = pendingPlace
+                                    if (text != null) {
+                                        pendingPlace = null
+                                        activity.onPlaceTyped(text.trim())
+                                    }
+                                }
+                            },
                     )
                     val statusPrefix = when {
                         geocoding -> "Finding place… · "
@@ -2071,66 +2114,18 @@ private fun LazyListScope.generalTabItems(
         }
     }
 
-    item(key = "general_about") {
-        MiuixSectionCard(title = "System & About") {
-            MiuixArrowRow("Setup & permissions", "Check Shizuku, battery optimization and autostart") {
-                activity.activeDialog.value = ActiveDialog.SetupChecklist
-            }
-            MiuixArrowRow("Export / Import settings", "Copy or restore your configuration as JSON") {
-                activity.activeDialog.value = ActiveDialog.ConfigTransfer
-            }
-            MiuixArrowRow("Troubleshooting & reset") { activity.activeDialog.value = ActiveDialog.Advanced }
-        }
-    }
-
     if (BuildConfig.DEBUG) {
         item(key = "general_debug") {
-            MiuixDebugCard(activity = activity, config = config)
+            MiuixDebugCard(activity)
         }
     }
 }
 
 @Composable
-private fun MiuixDebugCard(activity: MainActivity, config: PanelConfig) {
-    var debugOpen by remember { mutableStateOf(false) }
+private fun MiuixDebugCard(activity: MainActivity) {
     MiuixSectionCard(title = "Developer") {
-        MiuixSwitchRow(
-            title = "Demo mode",
-            checked = config.demoMode,
-            onCheckedChange = { on -> activity.writeConfig { it.copy(demoMode = on) } },
-        )
         MiuixArrowRow("Send fake notifications") {
             activity.sendFakeNotificationsPub()
-        }
-        MiuixSwitchRow(
-            title = "Debug inspector",
-            checked = debugOpen,
-            onCheckedChange = { debugOpen = it },
-        )
-        if (debugOpen) {
-            val payload = remember(config) {
-                val raw = StatePayload.encode(PanelState.EMPTY, config)
-                try {
-                    val pretty = Json { prettyPrint = true }
-                    pretty.encodeToString(JsonElement.serializer(), Json.parseToJsonElement(raw))
-                } catch (_: Exception) {
-                    raw
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Payload",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                Text(payload, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
         }
     }
 }
@@ -2771,6 +2766,19 @@ private fun LazyListScope.glassTabItems(activity: MainActivity) {
             )
         }
         MiuixSectionCard(title = "Per-element · Control Center") {
+            MiuixSwitchRow(
+                title = "HyperOS control center",
+                summary = if (config.glassHyperOsControlCenter) {
+                    "Classic HyperOS tiles and colored icons instead of glass"
+                } else {
+                    "Glass tiles; enabled buttons stay HyperOS style"
+                },
+                checked = config.glassHyperOsControlCenter,
+                onCheckedChange = { on ->
+                    activity.setGlassPreviewTarget(GlassElementKey.QS_BRIGHTNESS)
+                    activity.writeConfig { it.copy(glassHyperOsControlCenter = on) }
+                },
+            )
             GlassElementOverrideRow(activity, config, GlassElementKey.QS_BRIGHTNESS, "Brightness slider", config.glassOnControlCenter, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.QS_AUTO, "Auto-brightness button", config.glassOnControlCenter, keys)
             GlassElementOverrideRow(activity, config, GlassElementKey.QS_TILE_0, "Primary tile (Silent / DND / Torch)", config.glassOnControlCenter, keys)
@@ -3601,7 +3609,10 @@ private fun LazyListScope.mediaTabItems(activity: MainActivity) {
                         checked = config.showLyrics,
                         color = config.mediaLyricsTint,
                         onCheckedChange = { on ->
-                            if (!on) LyricsCache(java.io.File(activity.filesDir, "lyrics")).clear()
+                            if (!on) {
+                                val dir = java.io.File(activity.applicationContext.filesDir, "lyrics")
+                                Thread { LyricsCache(dir).clear() }.apply { isDaemon = true }.start()
+                            }
                             activity.writeConfig { it.copy(showLyrics = on) }
                         },
                         onPickColor = {

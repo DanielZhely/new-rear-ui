@@ -38,117 +38,184 @@ class ClipExport(private val context: Context) {
     private var transformer: Transformer? = null
     private var output: File? = null
     private var reversed: File? = null
+    @Volatile private var activeToken: Any? = null
     @Volatile private var cancelled = false
+    @Volatile private var reversing = false
     private val main = Handler(Looper.getMainLooper())
 
     fun start(
         source: Uri, startMs: Long, endMs: Long, crop: FloatArray,
         onProgress: (Int) -> Unit, onDone: (File, File?, List<Float>) -> Unit, onError: (String) -> Unit,
     ) {
-        cancelled = false
-        // The rear display's pixels and the parallax margin around them, in real footage.
-        val (w, h) = RearSize.pixels(context).let { (dw, dh) ->
-            val grow = 1f + 2f * com.newrearui.launcher.rear.Parallax.MARGIN
-            even((dw * grow).toInt()) to even((dh * grow).toInt())
+        if (transformer != null || reversing) {
+            onError("A clip is already being prepared")
+            return
         }
-        val out = VideoFiles.newClip(context).also { output = it }
-        val item = EditedMediaItem.Builder(
-            MediaItem.Builder().setUri(source).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder()
-                    .setStartPositionMs(startMs).setEndPositionMs(endMs).build(),
-            ).build(),
-        )
-            .setRemoveAudio(true)
-            .setEffects(Effects(emptyList(), listOf(
-                Crop(crop[0], crop[1], crop[2], crop[3]),
-                Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT),
-            )))
-            .build()
-        val encoders = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setiFrameIntervalSeconds(0.5f).build())
-            .build()
-        val t = Transformer.Builder(context)
-            .setVideoMimeType(MimeTypes.VIDEO_H264)
-            .setEncoderFactory(encoders)
-            .addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    finish()
-                    if (cancelled) VideoFiles.discard(out) else reverse(out, onProgress, onDone)
-                }
-                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                    finish()
-                    VideoFiles.discard(out)
-                    if (!cancelled) onError(exportException.message ?: "The video could not be processed")
-                }
-            })
-            .build()
-        transformer = t
-        // HDR made SDR: left as HDR, Media3 falls back to 10-bit HEVC when there is no H.264
-        // HDR encoder, and the panel draws frames as sRGB — a phone's HDR clip came out washed.
-        val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
-            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-            .build()
-        t.start(composition, out.path)
-        val holder = ProgressHolder()
-        main.post(object : Runnable {
-            override fun run() {
-                val now = transformer ?: return
-                if (now.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress * FORWARD_SHARE / 100)
-                main.postDelayed(this, PROGRESS_MS)
+        val token = Any()
+        activeToken = token
+        cancelled = false
+        output = null
+        reversed = null
+        var created: File? = null
+        var t: Transformer? = null
+        try {
+            // The rear display's pixels and the parallax margin around them, in real footage.
+            val (w, h) = RearSize.pixels(context).let { (dw, dh) ->
+                val grow = 1f + 2f * com.newrearui.launcher.rear.Parallax.MARGIN
+                even((dw * grow).toInt()) to even((dh * grow).toInt())
             }
-        })
+            val out = VideoFiles.newClip(context).also {
+                created = it
+                output = it
+            }
+            val item = EditedMediaItem.Builder(
+                MediaItem.Builder().setUri(source).setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs).setEndPositionMs(endMs).build(),
+                ).build(),
+            )
+                .setRemoveAudio(true)
+                .setEffects(Effects(emptyList(), listOf(
+                    Crop(crop[0], crop[1], crop[2], crop[3]),
+                    Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT),
+                )))
+                .build()
+            val encoders = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setiFrameIntervalSeconds(0.5f).build())
+                .build()
+            val built = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
+                .setEncoderFactory(encoders)
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (activeToken !== token) return
+                        transformer = null
+                        output = null
+                        if (cancelled) {
+                            activeToken = null
+                            VideoFiles.discard(out)
+                        } else {
+                            reverse(token, out, onProgress, onDone)
+                        }
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        if (activeToken !== token) return
+                        transformer = null
+                        activeToken = null
+                        output = null
+                        VideoFiles.discard(out)
+                        if (!cancelled) onError(exportException.message ?: "The video could not be processed")
+                    }
+                })
+                .build()
+            t = built
+            transformer = built
+            // HDR made SDR: left as HDR, Media3 falls back to 10-bit HEVC when there is no H.264
+            // HDR encoder, and the panel draws frames as sRGB — a phone's HDR clip came out washed.
+            val composition = Composition.Builder(EditedMediaItemSequence.Builder(item).build())
+                .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+                .build()
+            built.start(composition, out.path)
+            if (activeToken === token) {
+                val holder = ProgressHolder()
+                main.post(object : Runnable {
+                    override fun run() {
+                        if (activeToken !== token) return
+                        val now = transformer ?: return
+                        if (now.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(holder.progress * FORWARD_SHARE / 100)
+                        main.postDelayed(this, PROGRESS_MS)
+                    }
+                })
+            }
+        } catch (e: Exception) {
+            val current = activeToken === token
+            if (current) {
+                activeToken = null
+                transformer = null
+                output = null
+            }
+            created?.let(VideoFiles::discard)
+            runCatching { t?.cancel() }
+            if (current && !cancelled) onError(e.message ?: "The video could not be processed")
+        }
     }
 
-    @Volatile private var reversing = false
-
     /** The clip played backwards, on a thread of its own; then everything back on main. */
-    private fun reverse(clip: File, onProgress: (Int) -> Unit, onDone: (File, File?, List<Float>) -> Unit) {
-        if (cancelled) { VideoFiles.discard(clip); return }
-        val back = VideoFiles.newClip(context).also { reversed = it }
+    private fun reverse(
+        token: Any,
+        clip: File,
+        onProgress: (Int) -> Unit,
+        onDone: (File, File?, List<Float>) -> Unit,
+    ) {
+        if (activeToken !== token || cancelled) {
+            if (activeToken === token) activeToken = null
+            VideoFiles.discard(clip)
+            return
+        }
+        val back = runCatching { VideoFiles.newClip(context) }.getOrNull()
+        if (back == null) {
+            activeToken = null
+            main.post {
+                if (cancelled) VideoFiles.discard(clip)
+                else onDone(clip, null, emptyList())
+            }
+            return
+        }
+        reversed = back
         reversing = true
         Thread {
+            var ok = false
+            var cells: List<Float> = emptyList()
             try {
-                val ok = ReverseExport.run(
-                    clip, back,
-                    onProgress = { p -> main.post { if (!cancelled) onProgress(FORWARD_SHARE + p * (100 - FORWARD_SHARE) / 100) } },
-                    cancelled = { cancelled },
-                )
-                if (cancelled) {
-                    VideoFiles.discard(back); VideoFiles.discard(clip)
-                    return@Thread
+                ok = try {
+                    ReverseExport.run(
+                        clip, back,
+                        onProgress = { p ->
+                            main.post {
+                                if (activeToken === token && !cancelled) {
+                                    onProgress(FORWARD_SHARE + p * (100 - FORWARD_SHARE) / 100)
+                                }
+                            }
+                        },
+                        cancelled = { cancelled || activeToken !== token },
+                    )
+                } catch (_: Throwable) {
+                    false
                 }
-                val cells = luminance(clip)
-                main.post {
-                    if (cancelled) {
-                        VideoFiles.discard(back); VideoFiles.discard(clip)
-                        return@post
-                    }
-                    if (!ok) VideoFiles.discard(back)
-                    onDone(clip, back.takeIf { ok }, cells)
-                }
-            } finally {
+                if (!cancelled && activeToken === token) cells = luminance(clip)
+            } catch (_: Throwable) {
+                ok = false
+                cells = emptyList()
+            }
+            main.post {
                 reversing = false
-                if (cancelled) {
+                if (cancelled || activeToken !== token) {
+                    if (activeToken === token) activeToken = null
+                    reversed = null
                     VideoFiles.discard(back)
                     VideoFiles.discard(clip)
+                    return@post
                 }
+                activeToken = null
+                reversed = null
+                if (!ok) VideoFiles.discard(back)
+                onDone(clip, back.takeIf { ok }, cells)
             }
         }.start()
     }
 
     fun cancel() {
         cancelled = true
-        transformer?.cancel()
-        finish()
+        activeToken = null
+        val t = transformer
+        transformer = null
+        runCatching { t?.cancel() }
         if (!reversing) {
             output?.let(VideoFiles::discard)
             reversed?.let(VideoFiles::discard)
         }
-    }
-
-    private fun finish() {
-        transformer = null
-        main.removeCallbacksAndMessages(null)
+        output = null
+        reversed = null
     }
 
     /** The clip's middle frame, in the panel's brightness cells. */

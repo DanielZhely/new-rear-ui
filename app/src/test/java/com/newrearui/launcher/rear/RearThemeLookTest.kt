@@ -20,6 +20,21 @@ class RearThemeLookTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun `a wallpaper file replaced in place gets a new seed cache stamp`() {
+        val file = java.io.File.createTempFile("wallpaper", ".png")
+        try {
+            file.writeBytes(ByteArray(16))
+            val before = RearThemeLook.fileStamp(file.absolutePath)
+            file.writeBytes(ByteArray(32))
+            file.setLastModified(file.lastModified() + 2000L)
+            val after = RearThemeLook.fileStamp(file.absolutePath)
+            org.junit.Assert.assertNotEquals(before, after)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
     fun `changing Material You colors keeps the selected image wallpaper`() {
         val backdrop = ArtConfig(imagePath = "wallpaper.jpg", panX = 0.3f, zoom = 1.4f)
         val original = PanelConfig(

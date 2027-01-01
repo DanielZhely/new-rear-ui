@@ -159,6 +159,9 @@ class ShizukuBridge(private val context: Context) {
         }
     }
 
+    /** True when the privileged `:rear` Shizuku user service Binder is currently bound and alive. */
+    fun isServiceBound(): Boolean = runCatching { service?.asBinder()?.pingBinder() == true }.getOrDefault(false)
+
     fun status(): Status {
         val running = try { Shizuku.pingBinder() } catch (_: Exception) { false }
         val granted = try {

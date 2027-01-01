@@ -396,6 +396,10 @@ class MainActivity : ComponentActivity() {
     internal val uiHasActivityPermission = mutableStateOf(false)
     private var glassPreviewKey: String? = null
 
+    private var pendingPermAskAtMs = 0L
+    private var pendingPermFallbackTitle: String? = null
+    private var pendingPermFallbackMsg: String? = null
+
     internal fun refreshActivityPermission() {
         uiHasActivityPermission.value = checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) ==
             PackageManager.PERMISSION_GRANTED
@@ -407,7 +411,11 @@ class MainActivity : ComponentActivity() {
         ) {
             uiHasActivityPermission.value = true
             sendBroadcast(Intent(RearPanelService.ACTION_REFRESH_STEPS).setPackage(packageName))
+            refreshStatusPub()
         } else {
+            pendingPermAskAtMs = android.os.SystemClock.elapsedRealtime()
+            pendingPermFallbackTitle = "Physical Activity permission needed"
+            pendingPermFallbackMsg = "Android won't show the prompt again because it was denied earlier. Allow Physical activity under App info -> Permissions so Mi Fitness & step widgets can count steps."
             askActivityRecognition.launch(android.Manifest.permission.ACTIVITY_RECOGNITION)
         }
     }
@@ -418,7 +426,57 @@ class MainActivity : ComponentActivity() {
         uiHasActivityPermission.value = granted
         if (granted) {
             sendBroadcast(Intent(RearPanelService.ACTION_REFRESH_STEPS).setPackage(packageName))
+        } else if (android.os.SystemClock.elapsedRealtime() - pendingPermAskAtMs < 350L &&
+            !shouldShowRequestPermissionRationale(android.Manifest.permission.ACTIVITY_RECOGNITION)
+        ) {
+            toastForStatus("Enable Physical activity in Permissions")
+            openAppSettingsPub()
         }
+        refreshStatusPub()
+    }
+
+    internal fun requestLocationPermissionPub() {
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+            refreshStatusPub()
+        } else {
+            pendingPermAskAtMs = android.os.SystemClock.elapsedRealtime()
+            askLocationStatus.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+
+    private val askLocationStatus = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted && android.os.SystemClock.elapsedRealtime() - pendingPermAskAtMs < 350L &&
+            !shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        ) {
+            toastForStatus("Enable Location in Permissions")
+            openAppSettingsPub()
+        }
+        refreshStatusPub()
+    }
+
+    internal fun requestCameraPermissionPub() {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            uiFaceCameraAllowed.value = true
+            refreshStatusPub()
+        } else {
+            pendingPermAskAtMs = android.os.SystemClock.elapsedRealtime()
+            askCameraStatus.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    private val askCameraStatus = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        uiFaceCameraAllowed.value = granted
+        if (!granted && android.os.SystemClock.elapsedRealtime() - pendingPermAskAtMs < 350L &&
+            !shouldShowRequestPermissionRationale(android.Manifest.permission.CAMERA)
+        ) {
+            toastForStatus("Enable Camera in Permissions")
+            openAppSettingsPub()
+        }
+        refreshStatusPub()
     }
 
     internal fun onTabChanged(tab: Int, resetPreviewSurface: Boolean = true) {
@@ -726,15 +784,117 @@ class MainActivity : ComponentActivity() {
         buildSetupRows(autoOpen = false)
     }
 
+    internal fun rebindNotificationRelayPub() {
+        runCatching {
+            android.service.notification.NotificationListenerService.requestRebind(
+                android.content.ComponentName(this, com.newrearui.launcher.service.NotificationRelay::class.java),
+            )
+            toastForStatus("Rebinding notification relay…")
+        }.onFailure {
+            discloseNotificationAccessPub()
+        }
+        lifecycleScope.launch {
+            delay(800)
+            refreshStatusPub()
+        }
+    }
+
+    internal fun openSystemSettingPub(action: String) {
+        val opened = runCatching { startActivity(Intent(action)) }.isSuccess
+        if (!opened) openAppSettingsPub()
+    }
+
+    internal fun openAppSettingsPub() {
+        runCatching {
+            startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", packageName, null),
+                ),
+            )
+        }
+    }
+
+    internal fun repairBrokenAssetsPub(): Int {
+        var repaired = 0
+        fun valid(path: String?) = !path.isNullOrBlank() && java.io.File(path).let { it.isFile && it.canRead() }
+        fun fixFont(font: PanelFont?): PanelFont? {
+            if (font == null) return null
+            if (font.files.all { valid(it.path) }) return font
+            repaired++
+            return null
+        }
+        fun fixFrame(frame: com.newrearui.launcher.data.WidgetFrame): com.newrearui.launcher.data.WidgetFrame =
+            frame.copy(font = fixFont(frame.font))
+        writeConfig { cfg ->
+            val safeBackdrop = cfg.backdrop.let { b ->
+                if (b.imagePath != null && !valid(b.imagePath)) {
+                    repaired++
+                    b.copy(imagePath = null)
+                } else b
+            }
+            val safeArt = cfg.art.let { a ->
+                if (a.imagePath != null && !valid(a.imagePath)) {
+                    repaired++
+                    ArtConfig()
+                } else a
+            }
+            val safeVideo = cfg.video.let { v ->
+                val clipOk = v.clipPath == null || valid(v.clipPath)
+                if (!clipOk) repaired++
+                val clip = if (clipOk) v.clipPath else null
+                val rev = if (clip != null) v.reversePath?.takeIf(::valid) else null
+                v.copy(clipPath = clip, reversePath = rev)
+            }
+            val safeWidgets = cfg.widgets.let { w ->
+                w.copy(
+                    font = fixFont(w.font),
+                    charging = w.charging.copy(frame = fixFrame(w.charging.frame)),
+                    weather = w.weather.copy(frame = fixFrame(w.weather.frame)),
+                    clockTimer = w.clockTimer.copy(frame = fixFrame(w.clockTimer.frame)),
+                    system = w.system.copy(frame = fixFrame(w.system.frame)),
+                    timer = w.timer.copy(frame = fixFrame(w.timer.frame)),
+                    note = w.note.copy(frame = fixFrame(w.note.frame)),
+                    fitness = w.fitness.copy(frame = fixFrame(w.fitness.frame)),
+                )
+            }
+            val safeKind = when (cfg.backdropKind) {
+                BackdropKind.IMAGE -> if (safeBackdrop.imagePath != null) BackdropKind.IMAGE else BackdropKind.SHADER
+                BackdropKind.VIDEO -> if (safeVideo.clipPath != null) BackdropKind.VIDEO else BackdropKind.SHADER
+                else -> cfg.backdropKind
+            }
+            cfg.copy(
+                backdrop = safeBackdrop,
+                art = safeArt,
+                video = safeVideo,
+                font = fixFont(cfg.font),
+                fitnessMainScreenFont = fixFont(cfg.fitnessMainScreenFont),
+                widgets = safeWidgets,
+                backdropKind = safeKind,
+            )
+        }
+        if (repaired > 0) {
+            toastForStatus("Repaired $repaired missing asset reference${if (repaired == 1) "" else "s"}")
+            refreshStatusPub()
+        }
+        return repaired
+    }
+
     internal fun healStatusPub() {
+        val serviceWasDown = !RearPanelService.isRunning
         RearPanelService.start(this)
         refreshStatusPub()
         var status = uiShizukuState.value
         if (status.running && status.granted) {
             graph.bridge.bind()
-            lifecycleScope.launch {
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching {
+                    if (graph.bridge.panelAlive() == false) {
+                        graph.bridge.ensureOnRear()
+                    }
+                }
                 delay(900)
-                refreshStatusPub()
+                withContext(Dispatchers.Main) { refreshStatusPub() }
             }
         }
         refreshStatusPub()
@@ -763,9 +923,22 @@ class MainActivity : ComponentActivity() {
             return
         }
         val config = uiConfigState.value
-        if (!Setup.notificationAccess(this) && (config.showNotifications || config.showMedia)) {
+        val notifNeeded = config.showNotifications || config.showMedia
+        if (!Setup.notificationAccess(this) && notifNeeded) {
             discloseNotificationAccessPub()
             refreshStatusPub()
+            return
+        }
+        if (Setup.notificationAccess(this) && notifNeeded && !com.newrearui.launcher.service.RelayWatch.connected) {
+            rebindNotificationRelayPub()
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED &&
+            (config.activeMainScreen == PanelConfig.MAIN_SCREEN_MI_FITNESS ||
+                PanelConfig.MAIN_SCREEN_MI_FITNESS in config.enabledMainScreens ||
+                config.widgets.fitness.frame.enabled)
+        ) {
+            requestActivityRecognition()
             return
         }
         if (Setup.xiaomiRearAppInstalled(this) == true) {
@@ -778,11 +951,14 @@ class MainActivity : ComponentActivity() {
             refreshStatusPub()
             return
         }
+        if (repairBrokenAssetsPub() > 0) {
+            return
+        }
         if (Setup.panelAllowed(this, status)) {
             graph.bridge.show(WeatherPoll.payload(PanelState.EMPTY, loadConfig()))
         }
         refreshStatusPub()
-        toastForStatus("Everything looks good")
+        toastForStatus(if (serviceWasDown) "Restarted background service" else "Diagnostics complete — healed")
     }
 
     private fun refreshControl(steps: List<Setup.Step>) {

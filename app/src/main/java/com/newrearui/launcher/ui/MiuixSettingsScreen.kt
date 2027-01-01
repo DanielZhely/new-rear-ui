@@ -6,12 +6,17 @@ import android.text.format.DateFormat
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -66,7 +71,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -155,9 +162,26 @@ fun MiuixSettingsApp(activity: MainActivity) {
         var pendingScrollKey by remember { mutableStateOf<String?>(null) }
         var pendingSearchPreview by remember { mutableStateOf<Int?>(null) }
         val listState = rememberLazyListState()
+        val statusListState = rememberLazyListState()
         val backdrop = rememberLayerBackdrop()
         val config = activity.uiConfigState.value
         val shizukuStatus = activity.uiShizukuState.value
+        val isStatusPage = selectedTab == TAB_STATUS && searchQuery.isBlank()
+        // Pre-warm status checks off the UI thread so entering Status renders immediately with zero stutter.
+        val (statusChecks, statusEnvLoaded) = rememberStatusChecks(activity)
+        var statusScanNonce by remember { mutableIntStateOf(0) }
+        var statusEntranceTick by remember { mutableIntStateOf(0) }
+        val statusTransition by animateFloatAsState(
+            targetValue = if (isStatusPage) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.92f, stiffness = 400f),
+            label = "statusHeaderTransition",
+        )
+        val darkTheme = isSystemInDarkTheme()
+        val pageSurfaceBg by animateColorAsState(
+            targetValue = if (isStatusPage && darkTheme) Color.Black else MiuixTheme.colorScheme.surface,
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+            label = "pageSurfaceBg",
+        )
         val focusManager = LocalFocusManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
         val density = LocalDensity.current
@@ -194,9 +218,15 @@ fun MiuixSettingsApp(activity: MainActivity) {
             shownTab = selectedTab
             val preview = pendingSearchPreview
             activity.onTabChanged(selectedTab, resetPreviewSurface = preview == null)
-            if (selectedTab == TAB_STATUS) activity.refreshStatusPub()
             preview?.let { activity.setPreviewSurface(it) }
-            if (pendingScrollKey == null && previousTab != null && previousTab != selectedTab) {
+            if (selectedTab == TAB_STATUS) {
+                statusScanNonce++
+                statusEntranceTick++
+                if (pendingScrollKey == null) statusListState.scrollToItem(0)
+                // Let the initial spring transition frames run at full frame rate before polling Shizuku/Setup.
+                delay(160)
+                activity.refreshStatusPub()
+            } else if (pendingScrollKey == null && previousTab != null && previousTab != selectedTab) {
                 listState.scrollToItem(0)
             }
         }
@@ -210,15 +240,17 @@ fun MiuixSettingsApp(activity: MainActivity) {
                 activity.setPreviewSurface(MainActivity.PREVIEW_AUTO)
             }
             try {
+                val targetList = if (selectedTab == TAB_STATUS) statusListState else listState
+                if (selectedTab == TAB_STATUS) delay(60)
                 val idx = expectedTabItemKeys(
                     tab = selectedTab,
                     config = config,
                     hasRecoveryIssue = !shizukuStatus.running || !shizukuStatus.granted || shizukuStatus.rearDisplayId < 0,
                 ).indexOf(key)
                 if (idx >= 0) {
-                    listState.animateScrollToItem(idx)
+                    targetList.animateScrollToItem(idx)
                 } else {
-                    listState.scrollToItem(0)
+                    targetList.scrollToItem(0)
                 }
             } finally {
                 if (pendingScrollKey == key) {
@@ -268,70 +300,139 @@ fun MiuixSettingsApp(activity: MainActivity) {
                 modifier = Modifier
                     .fillMaxSize()
                     .layerBackdrop(backdrop)
-                    .background(MiuixTheme.colorScheme.surface)
+                    .background(pageSurfaceBg)
                     .padding(top = paddingValues.calculateTopPadding()),
             ) {
-                MiuixPinnedHeader(
-                    activity = activity,
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { searchQuery = it },
-                    compactForIme = imeVisible,
-                )
+                // Smoothly collapse the pinned preview + search header when entering Status without
+                // detaching PanelPreviewView (zero AndroidView re-inflation hitch on tab switches).
+                val headerAlpha = (1f - statusTransition * 1.55f).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            val collapsedHeight = (placeable.height * (1f - statusTransition))
+                                .roundToInt()
+                                .coerceAtLeast(0)
+                            layout(placeable.width, collapsedHeight) {
+                                if (collapsedHeight > 0) {
+                                    placeable.placeWithLayer(0, 0) {
+                                        alpha = headerAlpha
+                                        translationY = -placeable.height * 0.16f * statusTransition
+                                        val s = 1f - 0.03f * statusTransition
+                                        scaleX = s
+                                        scaleY = s
+                                        clip = true
+                                    }
+                                }
+                            }
+                        },
+                ) {
+                    MiuixPinnedHeader(
+                        activity = activity,
+                        searchQuery = searchQuery,
+                        onSearchQueryChange = { searchQuery = it },
+                        compactForIme = imeVisible,
+                        previewAlpha = headerAlpha,
+                    )
+                }
 
-                LazyColumn(
-                    state = listState,
+                AnimatedContent(
+                    targetState = isStatusPage,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .imePadding(),
-                    contentPadding = PaddingValues(
-                        start = 16.dp,
-                        top = 12.dp,
-                        end = 16.dp,
-                        bottom = paddingValues.calculateBottomPadding() + 16.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (searchQuery.isNotBlank()) {
-                        settingsSearchItems(
-                            query = searchQuery,
-                            onPickSuggestion = { searchQuery = it },
-                            onPickResult = { result ->
-                                searchQuery = ""
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                result.entry.expandWidget?.let { wid ->
-                                    activity.uiWidgetSectionTab.value = (result.entry.widgetSectionTab ?: 0).coerceIn(0, 1)
-                                    activity.uiExpandedWidgetId.value = wid
-                                }
-                                pendingSearchPreview = result.entry.previewSurface
-                                pendingScrollKey = result.entry.sectionKey
-                                selectedTab = result.entry.tab
-                            },
-                        )
-                    } else {
-                        recoveryStatusItems(activity)
-
-                        when (selectedTab) {
-                            TAB_GENERAL -> {
-                                creditsAndUpdateItems(activity)
-                                generalTabItems(activity, onOpenGlassTab = { selectedTab = TAB_GLASS })
-                            }
-                            TAB_SCREENS -> screensTabItems(
+                    transitionSpec = {
+                        if (targetState) {
+                            (fadeIn(tween(280, delayMillis = 45, easing = FastOutSlowInEasing)) +
+                                slideInVertically(spring(dampingRatio = 0.88f, stiffness = 310f)) { (it * 0.06f).roundToInt() } +
+                                scaleIn(initialScale = 0.96f, animationSpec = spring(dampingRatio = 0.88f, stiffness = 310f))) togetherWith
+                                (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                    scaleOut(targetScale = 0.98f, animationSpec = tween(170)))
+                        } else {
+                            (fadeIn(tween(260, delayMillis = 40, easing = FastOutSlowInEasing)) +
+                                slideInVertically(spring(dampingRatio = 0.90f, stiffness = 340f)) { -(it * 0.04f).roundToInt() }) togetherWith
+                                (fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                    scaleOut(targetScale = 0.95f, animationSpec = tween(170)))
+                        }
+                    },
+                    label = "statusPageTransition",
+                ) { onStatus ->
+                    if (onStatus) {
+                        LazyColumn(
+                            state = statusListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                top = 6.dp,
+                                end = 16.dp,
+                                bottom = paddingValues.calculateBottomPadding() + 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            statusTabItems(
                                 activity = activity,
-                                onOpenClockTab = { selectedTab = TAB_CLOCK },
-                                onOpenWeatherSettings = {
-                                    pendingScrollKey = "general_weather"
-                                    selectedTab = TAB_GENERAL
-                                },
+                                checks = statusChecks,
+                                envLoaded = statusEnvLoaded,
+                                scanNonce = statusScanNonce,
+                                onRequestScan = { statusScanNonce++ },
+                                entranceTick = statusEntranceTick,
                             )
-                            TAB_GLASS -> glassTabItems(activity)
-                            TAB_CLOCK -> clockTabItems(activity)
-                            TAB_MEDIA -> mediaTabItems(activity)
-                            TAB_PORTAL -> portalTabItems(activity)
-                            TAB_AOD -> aodTabItems(activity)
-                            TAB_WIDGETS -> widgetsTabItems(activity)
-                            TAB_STATUS -> statusTabItems(activity)
+                        }
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                top = 12.dp,
+                                end = 16.dp,
+                                bottom = paddingValues.calculateBottomPadding() + 16.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (searchQuery.isNotBlank()) {
+                                settingsSearchItems(
+                                    query = searchQuery,
+                                    onPickSuggestion = { searchQuery = it },
+                                    onPickResult = { result ->
+                                        searchQuery = ""
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        result.entry.expandWidget?.let { wid ->
+                                            activity.uiWidgetSectionTab.value = (result.entry.widgetSectionTab ?: 0).coerceIn(0, 1)
+                                            activity.uiExpandedWidgetId.value = wid
+                                        }
+                                        pendingSearchPreview = result.entry.previewSurface
+                                        pendingScrollKey = result.entry.sectionKey
+                                        selectedTab = result.entry.tab
+                                    },
+                                )
+                            } else {
+                                recoveryStatusItems(activity)
+
+                                when (selectedTab) {
+                                    TAB_GENERAL -> {
+                                        creditsAndUpdateItems(activity)
+                                        generalTabItems(activity, onOpenGlassTab = { selectedTab = TAB_GLASS })
+                                    }
+                                    TAB_SCREENS -> screensTabItems(
+                                        activity = activity,
+                                        onOpenClockTab = { selectedTab = TAB_CLOCK },
+                                        onOpenWeatherSettings = {
+                                            pendingScrollKey = "general_weather"
+                                            selectedTab = TAB_GENERAL
+                                        },
+                                    )
+                                    TAB_GLASS -> glassTabItems(activity)
+                                    TAB_CLOCK -> clockTabItems(activity)
+                                    TAB_MEDIA -> mediaTabItems(activity)
+                                    TAB_PORTAL -> portalTabItems(activity)
+                                    TAB_AOD -> aodTabItems(activity)
+                                    TAB_WIDGETS -> widgetsTabItems(activity)
+                                }
+                            }
                         }
                     }
                 }
@@ -501,6 +602,7 @@ private fun MiuixPinnedHeader(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     compactForIme: Boolean = false,
+    previewAlpha: Float = 1f,
 ) {
     val previewConfig = activity.previewConfigForUi()
     var appIcon by remember(activity) { mutableStateOf<ImageBitmap?>(null) }
@@ -566,6 +668,7 @@ private fun MiuixPinnedHeader(
                     },
                     update = { preview ->
                         if (preview.config != previewConfig) preview.config = previewConfig
+                        if (preview.alpha != previewAlpha) preview.alpha = previewAlpha
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -789,7 +892,7 @@ private fun expectedTabItemKeys(
     config: PanelConfig,
     hasRecoveryIssue: Boolean,
 ): List<String> {
-    val prefix = if (hasRecoveryIssue) listOf("card_recovery") else emptyList()
+    val prefix = if (hasRecoveryIssue && tab != TAB_STATUS) listOf("card_recovery") else emptyList()
     val tabKeys = when (tab) {
         TAB_GENERAL -> buildList {
             add("card_credits")
@@ -823,7 +926,7 @@ private fun expectedTabItemKeys(
             "widget_1_fitness", "widget_2_weather", "widget_3_charging",
             "widget_4_clock_timer", "widget_5_system", "widget_6_note", "widget_7_timer",
         )
-        TAB_STATUS -> listOf("status_overview", "status_checks", "status_backup", "status_tools")
+        TAB_STATUS -> listOf("status_overview", "status_checks", "status_tools")
         else -> emptyList()
     }
     return prefix + tabKeys

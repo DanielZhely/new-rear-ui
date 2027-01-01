@@ -129,6 +129,13 @@ sealed class ActiveDialog {
         val initial: Set<String>,
         val onSave: (Set<String>) -> Unit,
     ) : ActiveDialog()
+    data class StatusIssue(
+        val title: String,
+        val detail: String,
+        val fixLabel: String,
+        val isPermission: Boolean,
+        val onFix: () -> Unit,
+    ) : ActiveDialog()
     data class RearReport(val text: String) : ActiveDialog()
     data class ChoicePicker(
         val title: String,
@@ -267,6 +274,38 @@ fun MiuixDialogHost(activity: MainActivity) {
                     dialog.onSave(picked)
                 },
             )
+            is ActiveDialog.StatusIssue -> MiuixDialogShell(
+                title = dialog.title,
+                onDismiss = dismiss,
+                buttons = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MiuixButton(
+                            text = "Close",
+                            onClick = dismiss,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiuixButton(
+                            text = dialog.fixLabel,
+                            primary = true,
+                            onClick = {
+                                dismiss()
+                                dialog.onFix()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                },
+            ) {
+                Text(
+                    text = dialog.detail,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
             is ActiveDialog.RearReport -> MiuixDialogShell(
                 title = "Rear-display report — copied",
                 onDismiss = dismiss,

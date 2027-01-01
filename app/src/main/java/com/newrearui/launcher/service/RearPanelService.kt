@@ -226,6 +226,7 @@ class RearPanelService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         // The type must be passed here as well as declared in the manifest — they are
         // two separate assertions and the framework checks both. specialUse rather than
         // dataSync: see the manifest for why the six-hour cap on dataSync would take the
@@ -1204,6 +1205,7 @@ class RearPanelService : Service() {
     private var media: MediaWatcher? = null
 
     override fun onDestroy() {
+        isRunning = false
         val app = Graph.of(this)
         app.bridge.onConnected = {}
         app.repository.onFetchCompleted = null
@@ -1259,6 +1261,7 @@ class RearPanelService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        @Volatile var isRunning = false
         const val ACTION_REFRESH_STEPS = "com.newrearui.launcher.REFRESH_STEPS"
         /** Keep the rear AOD visible briefly after the front is unlocked, then sleep it. */
         private const val AOD_SLEEP_AFTER_UNLOCK_MS = 5_000L
